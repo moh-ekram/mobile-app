@@ -542,7 +542,7 @@ fun HomeScreen(
                     color = SlateText
                 )
                 TextButton(
-                    onClick = { onNavigate("admin") },
+                    onClick = { onNavigate("manage_words") },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     modifier = Modifier.height(26.dp)
                 ) {

@@ -1,0 +1,269 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated learner profile and admin/suspension flags stored at /users/{userId}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "authMethod": { "type": "string", "enum": ["google", "email", "phone"] },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "isAdmin": { "type": "boolean" },
+        "isSuspended": { "type": "boolean" },
+        "dailyWordGoal": { "type": "integer" },
+        "targetExam": { "type": "string" },
+        "bio": { "type": "string" },
+        "lastActiveAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "authMethod", "role", "isAdmin", "isSuspended"]
+    },
+    "ProgressSummary": {
+      "title": "ProgressSummary",
+      "description": "Synchronized learning counters and quiz stats at /users/{userId}/sync/progress",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "totalWords": { "type": "integer" },
+        "knowCount": { "type": "integer" },
+        "confusionCount": { "type": "integer" },
+        "dontKnowCount": { "type": "integer" },
+        "unratedCount": { "type": "integer" },
+        "streakDays": { "type": "integer" },
+        "quizCompleted": { "type": "integer" },
+        "quizTotalScore": { "type": "integer" },
+        "lastBackupTimestamp": { "type": "integer" },
+        "lastCloudSyncTimestamp": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId"]
+    },
+    "UserCourse": {
+      "title": "UserCourse",
+      "description": "Course metadata synchronized per user at /users/{userId}/courses/{courseId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "columnHeadersJson": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title"]
+    },
+    "UserWord": {
+      "title": "UserWord",
+      "description": "Vocabulary word and flashcard/quiz progress at /users/{userId}/words/{wordId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "word": { "type": "string" },
+        "meaning": { "type": "string" },
+        "group": { "type": "string" },
+        "status": { "type": "string" },
+        "courseId": { "type": "string" },
+        "timesReviewed": { "type": "integer" },
+        "lastReviewedAt": { "type": "integer" },
+        "isReported": { "type": "boolean" },
+        "reportReason": { "type": "string" },
+        "lastQuizStatus": { "type": "string" },
+        "quizCorrectCount": { "type": "integer" },
+        "quizIncorrectCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "word", "status", "courseId"]
+    },
+    "UserQuestionProgress": {
+      "title": "UserQuestionProgress",
+      "description": "Question Bank progress at /users/{userId}/qbProgress/{questionId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "bankName": { "type": "string" },
+        "status": { "type": "string" },
+        "timesAnswered": { "type": "integer" },
+        "lastAnsweredAt": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "status"]
+    },
+    "UserArticle": {
+      "title": "UserArticle",
+      "description": "Saved reading article at /users/{userId}/articles/{articleId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "author": { "type": "string" },
+        "courseId": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "wordCount": { "type": "integer" },
+        "sourceUrl": { "type": "string" },
+        "websiteName": { "type": "string" },
+        "publishedDate": { "type": "string" },
+        "faviconUrl": { "type": "string" },
+        "coverImageUrl": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title"]
+    },
+    "UserBookProgress": {
+      "title": "UserBookProgress",
+      "description": "Offline book reading position sync at /users/{userId}/books/{bookId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "lastReadPage": { "type": "integer" },
+        "totalPages": { "type": "integer" },
+        "lastOpenedAt": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "lastReadPage"]
+    },
+    "UserExamEnrollment": {
+      "title": "UserExamEnrollment",
+      "description": "Enrolled exam course state at /users/{userId}/examEnrollments/{courseId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "isEnrolled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "isEnrolled"]
+    },
+    "UserExamAttempt": {
+      "title": "UserExamAttempt",
+      "description": "Exam attempt marksheet at /users/{userId}/examAttempts/{attemptId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "examId": { "type": "string" },
+        "examCourseId": { "type": "string" },
+        "examTitle": { "type": "string" },
+        "obtainedMarks": { "type": "number" },
+        "totalMarks": { "type": "number" },
+        "correctCount": { "type": "integer" },
+        "wrongCount": { "type": "integer" },
+        "skippedCount": { "type": "integer" },
+        "answersJson": { "type": "string" },
+        "attemptedAt": { "type": "integer" }
+      },
+      "required": ["id", "userId", "examId"]
+    },
+    "ExamLeaderboardEntry": {
+      "title": "ExamLeaderboardEntry",
+      "description": "Participant score for a running exam at /examLeaderboards/{examId}/entries/{userId}",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "examId": { "type": "string" },
+        "examCourseId": { "type": "string" },
+        "participantName": { "type": "string" },
+        "obtainedMarks": { "type": "number" },
+        "totalMarks": { "type": "number" },
+        "correctCount": { "type": "integer" },
+        "wrongCount": { "type": "integer" },
+        "skippedCount": { "type": "integer" },
+        "durationSecondsUsed": { "type": "integer" },
+        "passed": { "type": "boolean" },
+        "attemptedAt": { "type": "integer" }
+      },
+      "required": ["userId", "examId", "participantName", "obtainedMarks"]
+    },
+    "CourseLeaderboardEntry": {
+      "title": "CourseLeaderboardEntry",
+      "description": "Aggregated course standings at /examCourseLeaderboards/{courseId}/entries/{userId}",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "courseId": { "type": "string" },
+        "participantName": { "type": "string" },
+        "totalObtainedMarks": { "type": "number" },
+        "totalPossibleMarks": { "type": "number" },
+        "examsParticipated": { "type": "integer" },
+        "avgAccuracyPercent": { "type": "integer" },
+        "totalDurationSeconds": { "type": "integer" }
+      },
+      "required": ["userId", "courseId", "participantName"]
+    },
+    "GlobalAppConfig": {
+      "title": "GlobalAppConfig",
+      "description": "Admin-managed app defaults and notices at /appConfig/global",
+      "type": "object",
+      "properties": {
+        "defaultDailyWordGoal": { "type": "integer" },
+        "defaultFlipAnimation": { "type": "boolean" },
+        "defaultHaptic": { "type": "boolean" },
+        "maintenanceNotice": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultDailyWordGoal"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User account profiles, admin directory, and suspension state"
+    },
+    "/users/{userId}/sync/{docId}": {
+      "schema": { "$ref": "#/entities/ProgressSummary" },
+      "description": "Per-user aggregated study progress summary"
+    },
+    "/users/{userId}/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/UserCourse" },
+      "description": "Per-user synchronized vocabulary courses"
+    },
+    "/users/{userId}/words/{wordId}": {
+      "schema": { "$ref": "#/entities/UserWord" },
+      "description": "Per-user vocabulary word statuses and quiz counts"
+    },
+    "/users/{userId}/qbProgress/{questionId}": {
+      "schema": { "$ref": "#/entities/UserQuestionProgress" },
+      "description": "Per-user Question Bank attempt statuses"
+    },
+    "/users/{userId}/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/UserArticle" },
+      "description": "Per-user saved reading articles"
+    },
+    "/users/{userId}/books/{bookId}": {
+      "schema": { "$ref": "#/entities/UserBookProgress" },
+      "description": "Per-user book reading page progress"
+    },
+    "/users/{userId}/examEnrollments/{courseId}": {
+      "schema": { "$ref": "#/entities/UserExamEnrollment" },
+      "description": "Per-user exam course enrollment flags"
+    },
+    "/users/{userId}/examAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/UserExamAttempt" },
+      "description": "Per-user saved exam marksheets and answer scripts"
+    },
+    "/examLeaderboards/{examId}/entries/{userId}": {
+      "schema": { "$ref": "#/entities/ExamLeaderboardEntry" },
+      "description": "Running exam participant rankings"
+    },
+    "/examCourseLeaderboards/{courseId}/entries/{userId}": {
+      "schema": { "$ref": "#/entities/CourseLeaderboardEntry" },
+      "description": "Course-wide participant rankings"
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/GlobalAppConfig" },
+      "description": "Global application defaults controlled by verified primary admin"
+    }
+  }
+}

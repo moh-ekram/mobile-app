@@ -56,6 +56,9 @@ import com.example.data.model.VocabularyWordEntity
 import com.example.data.parser.ArticleParser
 import com.example.data.parser.ParsedArticleItem
 import com.example.data.pdf.ArticleRichContentParser
+import com.example.ui.components.MinimalAllToggleTile
+import com.example.ui.components.MinimalOptionGrid
+import com.example.ui.components.MinimalStatusIconButton
 import com.example.ui.theme.*
 import java.util.Locale
 import android.content.ClipboardManager
@@ -1384,71 +1387,51 @@ fun ArticleReaderView(
             ) {
                 tokenToWordsMap.clear()
                 val seenKeys = mutableSetOf<String>()
+                fun highlightCell(raw: String, weight: FontWeight) = buildPlaceHighlightedAnnotatedString(
+                    content = raw,
+                    place1MultiMap = place1MultiMap,
+                    place2MultiMap = place2MultiMap,
+                    place3MultiMap = place3MultiMap,
+                    matchMode = readerMatchMode,
+                    minWordLengthSetting = readerMinWordLength,
+                    isExtraBold = isExtraBold,
+                    isNightMode = isReaderNightMode,
+                    latinFontFamily = selectedLatinFont,
+                    baseFontWeight = weight,
+                    seenKeys = seenKeys,
+                    parseInlineLinks = true,
+                    tokenToWordsMap = tokenToWordsMap
+                )
+
                 parsedBlocks.map { block ->
-                    val blockAnnotated = when (block) {
-                        is ArticleContentBlock.Heading -> buildPlaceHighlightedAnnotatedString(
-                            content = block.text,
-                            place1MultiMap = place1MultiMap,
-                            place2MultiMap = place2MultiMap,
-                            place3MultiMap = place3MultiMap,
-                            matchMode = readerMatchMode,
-                            minWordLengthSetting = readerMinWordLength,
-                            isExtraBold = isExtraBold,
-                            isNightMode = isReaderNightMode,
-                            latinFontFamily = selectedLatinFont,
-                            baseFontWeight = FontWeight.Bold,
-                            seenKeys = seenKeys,
-                            parseInlineLinks = true,
-                            tokenToWordsMap = tokenToWordsMap
+                    when (block) {
+                        is ArticleContentBlock.Heading -> RenderedReaderBlock(
+                            block = block,
+                            text = highlightCell(block.text, FontWeight.Bold)
                         )
-                        is ArticleContentBlock.BulletItem -> buildPlaceHighlightedAnnotatedString(
-                            content = block.text,
-                            place1MultiMap = place1MultiMap,
-                            place2MultiMap = place2MultiMap,
-                            place3MultiMap = place3MultiMap,
-                            matchMode = readerMatchMode,
-                            minWordLengthSetting = readerMinWordLength,
-                            isExtraBold = isExtraBold,
-                            isNightMode = isReaderNightMode,
-                            latinFontFamily = selectedLatinFont,
-                            baseFontWeight = FontWeight.Normal,
-                            seenKeys = seenKeys,
-                            parseInlineLinks = true,
-                            tokenToWordsMap = tokenToWordsMap
+                        is ArticleContentBlock.BulletItem -> RenderedReaderBlock(
+                            block = block,
+                            text = highlightCell(block.text, FontWeight.Normal)
                         )
-                        is ArticleContentBlock.Blockquote -> buildPlaceHighlightedAnnotatedString(
-                            content = block.text,
-                            place1MultiMap = place1MultiMap,
-                            place2MultiMap = place2MultiMap,
-                            place3MultiMap = place3MultiMap,
-                            matchMode = readerMatchMode,
-                            minWordLengthSetting = readerMinWordLength,
-                            isExtraBold = isExtraBold,
-                            isNightMode = isReaderNightMode,
-                            latinFontFamily = selectedLatinFont,
-                            baseFontWeight = FontWeight.Normal,
-                            seenKeys = seenKeys,
-                            parseInlineLinks = true,
-                            tokenToWordsMap = tokenToWordsMap
+                        is ArticleContentBlock.Blockquote -> RenderedReaderBlock(
+                            block = block,
+                            text = highlightCell(block.text, FontWeight.Normal)
                         )
-                        is ArticleContentBlock.Paragraph -> buildPlaceHighlightedAnnotatedString(
-                            content = block.text,
-                            place1MultiMap = place1MultiMap,
-                            place2MultiMap = place2MultiMap,
-                            place3MultiMap = place3MultiMap,
-                            matchMode = readerMatchMode,
-                            minWordLengthSetting = readerMinWordLength,
-                            isExtraBold = isExtraBold,
-                            isNightMode = isReaderNightMode,
-                            latinFontFamily = selectedLatinFont,
-                            baseFontWeight = FontWeight.Normal,
-                            seenKeys = seenKeys,
-                            parseInlineLinks = true,
-                            tokenToWordsMap = tokenToWordsMap
+                        is ArticleContentBlock.Paragraph -> RenderedReaderBlock(
+                            block = block,
+                            text = highlightCell(block.text, FontWeight.Normal)
                         )
-                        is ArticleContentBlock.ImageBlock -> AnnotatedString("")
+                        is ArticleContentBlock.TableBlock -> RenderedReaderBlock(
+                            block = block,
+                            tableHeaders = block.headers.map { highlightCell(it, FontWeight.Bold) },
+                            tableRows = block.rows.map { row ->
+                                row.map { cell -> highlightCell(cell, FontWeight.Normal) }
+                            }
+                        )
+                        is ArticleContentBlock.ImageBlock,
+                        is ArticleContentBlock.CodeBlock,
+                        is ArticleContentBlock.DividerBlock -> RenderedReaderBlock(block = block)
                     }
-                    block to blockAnnotated
                 }
             }
 
@@ -1828,7 +1811,9 @@ fun ArticleReaderView(
                                         count = renderedBlocks.size,
                                         key = { idx -> "block_$idx" }
                                     ) { idx ->
-                                        val (block, blockAnnotated) = renderedBlocks[idx]
+                                        val item = renderedBlocks[idx]
+                                        val block = item.block
+                                        val blockAnnotated = item.text
                                         when (block) {
                                             is ArticleContentBlock.Heading -> {
                                                 val hFactor = if (block.level <= 2) 1.18f else 1.08f
@@ -1914,6 +1899,44 @@ fun ArticleReaderView(
                                                     captionFontFamily = if (isBengaliText(block.caption)) AikyaFontFamily else selectedLatinFont,
                                                     captionColor = subtleMuted,
                                                     borderColor = hairlineColor
+                                                )
+                                            }
+
+                                            is ArticleContentBlock.TableBlock -> {
+                                                ArticleReaderTableCard(
+                                                    table = block,
+                                                    headerCells = item.tableHeaders,
+                                                    rowCells = item.tableRows,
+                                                    fontSizeSp = readerFontSize,
+                                                    lineSpacing = readerLineSpacing,
+                                                    latinFontFamily = selectedLatinFont,
+                                                    textColor = textColor,
+                                                    accentColor = accentBlue,
+                                                    borderColor = hairlineColor,
+                                                    isNightMode = isReaderNightMode,
+                                                    onCellTap = { cellText, offset -> handleRichTextTap(cellText, offset) }
+                                                )
+                                            }
+
+                                            is ArticleContentBlock.CodeBlock -> {
+                                                ArticleReaderCodeCard(
+                                                    language = block.language,
+                                                    code = block.code,
+                                                    fontSizeSp = readerFontSize,
+                                                    textColor = textColor,
+                                                    mutedColor = subtleMuted,
+                                                    borderColor = hairlineColor,
+                                                    isNightMode = isReaderNightMode
+                                                )
+                                            }
+
+                                            is ArticleContentBlock.DividerBlock -> {
+                                                HorizontalDivider(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 8.dp, horizontal = 24.dp),
+                                                    thickness = 0.75.dp,
+                                                    color = hairlineColor
                                                 )
                                             }
 
@@ -2216,102 +2239,72 @@ fun ArticleReaderView(
                                     }
                                 }
 
-                                // Rating Action Buttons: ONLY Icons (Know, Review, Don't Know)
+                                // Rating Action Buttons: Minimal Icons Only (Know, Confusion, Don't Know)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    // 1. Know (Icon only)
-                                    val isKnow = latestStatus.equals("know", ignoreCase = true)
-                                    Button(
+                                    val popupUnselectedBg = if (isReaderNightMode) Color(0xFF1E293B) else Color.White
+                                    val popupUnselectedBorder = if (isReaderNightMode) Color(0xFF334155) else Color(0xFFE2E8F0)
+
+                                    fun advanceOrClose() {
+                                        if (popupWordIndex < matchedWordsForPopup.size - 1) {
+                                            popupWordIndex++
+                                        } else {
+                                            matchedWordsForPopup = emptyList()
+                                            popupWordIndex = 0
+                                        }
+                                    }
+
+                                    // 1. Know
+                                    MinimalStatusIconButton(
+                                        icon = Icons.Default.CheckCircle,
+                                        contentDescription = "Know",
+                                        brandColor = EmeraldSuccess,
+                                        isSelected = latestStatus.equals("know", ignoreCase = true),
                                         onClick = {
                                             onRateWord(word.id, "know")
-                                            if (popupWordIndex < matchedWordsForPopup.size - 1) {
-                                                popupWordIndex++
-                                            } else {
-                                                matchedWordsForPopup = emptyList()
-                                                popupWordIndex = 0
-                                            }
+                                            advanceOrClose()
                                         },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(38.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isKnow) Color(0xFF10B981) else if (isReaderNightMode) Color(0xFF064E3B).copy(alpha = 0.45f) else Color(0xFFECFDF5),
-                                            contentColor = if (isKnow) Color.White else if (isReaderNightMode) Color(0xFF6EE7B7) else Color(0xFF047857)
-                                        ),
-                                        border = if (isKnow) null else BorderStroke(1.dp, if (isReaderNightMode) Color(0xFF047857) else Color(0xFFA7F3D0)),
-                                        contentPadding = PaddingValues(0.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "Know",
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                                        height = 44.dp,
+                                        unselectedContainerColor = popupUnselectedBg,
+                                        unselectedBorderColor = popupUnselectedBorder,
+                                        modifier = Modifier.weight(1f)
+                                    )
 
-                                    // 2. Review (Icon only)
-                                    val isConfused = latestStatus.equals("confusion", ignoreCase = true)
-                                    Button(
+                                    // 2. Confusion / Review
+                                    MinimalStatusIconButton(
+                                        icon = Icons.Default.Psychology,
+                                        contentDescription = "Confusion",
+                                        brandColor = AmberWarning,
+                                        isSelected = latestStatus.equals("confusion", ignoreCase = true),
                                         onClick = {
                                             onRateWord(word.id, "confusion")
-                                            if (popupWordIndex < matchedWordsForPopup.size - 1) {
-                                                popupWordIndex++
-                                            } else {
-                                                matchedWordsForPopup = emptyList()
-                                                popupWordIndex = 0
-                                            }
+                                            advanceOrClose()
                                         },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(38.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isConfused) Color(0xFFF59E0B) else if (isReaderNightMode) Color(0xFF78350F).copy(alpha = 0.45f) else Color(0xFFFFFBEB),
-                                            contentColor = if (isConfused) Color.White else if (isReaderNightMode) Color(0xFFFCD34D) else Color(0xFFB45309)
-                                        ),
-                                        border = if (isConfused) null else BorderStroke(1.dp, if (isReaderNightMode) Color(0xFFB45309) else Color(0xFFFDE68A)),
-                                        contentPadding = PaddingValues(0.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Sync,
-                                            contentDescription = "Review",
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
+                                        height = 44.dp,
+                                        unselectedContainerColor = popupUnselectedBg,
+                                        unselectedBorderColor = popupUnselectedBorder,
+                                        modifier = Modifier.weight(1f)
+                                    )
 
-                                    // 3. Don't Know (Icon only)
-                                    val isDontKnow = latestStatus.equals("dont_know", ignoreCase = true)
-                                    Button(
+                                    // 3. Don't Know
+                                    MinimalStatusIconButton(
+                                        icon = Icons.Default.Cancel,
+                                        contentDescription = "Don't Know",
+                                        brandColor = RoseError,
+                                        isSelected = latestStatus.equals("dont_know", ignoreCase = true),
                                         onClick = {
                                             onRateWord(word.id, "dont_know")
-                                            if (popupWordIndex < matchedWordsForPopup.size - 1) {
-                                                popupWordIndex++
-                                            } else {
-                                                matchedWordsForPopup = emptyList()
-                                                popupWordIndex = 0
-                                            }
+                                            advanceOrClose()
                                         },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(38.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isDontKnow) Color(0xFFF43F5E) else if (isReaderNightMode) Color(0xFF881337).copy(alpha = 0.45f) else Color(0xFFFFF1F2),
-                                            contentColor = if (isDontKnow) Color.White else if (isReaderNightMode) Color(0xFFFDA4AF) else Color(0xFFBE123C)
-                                        ),
-                                        border = if (isDontKnow) null else BorderStroke(1.dp, if (isReaderNightMode) Color(0xFFBE123C) else Color(0xFFFECDD3)),
-                                        contentPadding = PaddingValues(0.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Don't Know",
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
+                                        height = 44.dp,
+                                        unselectedContainerColor = popupUnselectedBg,
+                                        unselectedBorderColor = popupUnselectedBorder,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
                         }
@@ -3211,8 +3204,17 @@ private fun buildPlaceHighlightedAnnotatedString(
         val place3Color = if (isNightMode) Color(0xFFFBBF24) else Color(0xFFD97706)
         val linkColor = if (isNightMode) Color(0xFF60A5FA) else Color(0xFF2563EB)
 
+        val codeBg = if (isNightMode) Color(0xFF1E293B) else Color(0xFFF1F5F9)
         for (seg in segments) {
             val isLink = seg.url != null
+            val segWeight = if (seg.isBold) FontWeight.Bold else baseFontWeight
+            val segStyle = if (seg.isItalic) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal
+            val segDecoration = when {
+                isLink && seg.isStrikethrough -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                isLink -> TextDecoration.Underline
+                seg.isStrikethrough -> TextDecoration.LineThrough
+                else -> TextDecoration.None
+            }
             if (isLink) {
                 pushStringAnnotation(tag = "LINK_URL", annotation = seg.url!!)
             }
@@ -3238,8 +3240,14 @@ private fun buildPlaceHighlightedAnnotatedString(
                         SpanStyle(
                             color = highlightColor,
                             fontWeight = targetWeight,
-                            fontFamily = if (isBengali) AikyaFontFamily else latinFontFamily,
-                            textDecoration = if (isLink) TextDecoration.Underline else TextDecoration.None,
+                            fontStyle = segStyle,
+                            background = if (seg.isCode) codeBg else Color.Unspecified,
+                            fontFamily = when {
+                                seg.isCode && !isBengali -> FontFamily.Monospace
+                                isBengali -> AikyaFontFamily
+                                else -> latinFontFamily
+                            },
+                            textDecoration = segDecoration,
                             fontSynthesis = FontSynthesis.All
                         )
                     ) {
@@ -3250,10 +3258,16 @@ private fun buildPlaceHighlightedAnnotatedString(
                     val isBengali = isBengaliText(token)
                     withStyle(
                         SpanStyle(
-                            fontFamily = if (isBengali) AikyaFontFamily else latinFontFamily,
-                            fontWeight = baseFontWeight,
+                            fontFamily = when {
+                                seg.isCode && !isBengali -> FontFamily.Monospace
+                                isBengali -> AikyaFontFamily
+                                else -> latinFontFamily
+                            },
+                            fontWeight = segWeight,
+                            fontStyle = segStyle,
+                            background = if (seg.isCode) codeBg else Color.Unspecified,
                             color = if (isLink) linkColor else Color.Unspecified,
-                            textDecoration = if (isLink) TextDecoration.Underline else TextDecoration.None
+                            textDecoration = segDecoration
                         )
                     ) {
                         append(token)
@@ -3307,6 +3321,191 @@ private fun ArticleReaderImageCard(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(0.92f)
             )
+        }
+    }
+}
+
+private data class RenderedReaderBlock(
+    val block: ArticleContentBlock,
+    val text: AnnotatedString = AnnotatedString(""),
+    val tableHeaders: List<AnnotatedString> = emptyList(),
+    val tableRows: List<List<AnnotatedString>> = emptyList()
+)
+
+@Composable
+private fun ArticleReaderTableCard(
+    table: ArticleContentBlock.TableBlock,
+    headerCells: List<AnnotatedString>,
+    rowCells: List<List<AnnotatedString>>,
+    fontSizeSp: Float,
+    lineSpacing: Float,
+    latinFontFamily: FontFamily,
+    textColor: Color,
+    accentColor: Color,
+    borderColor: Color,
+    isNightMode: Boolean,
+    onCellTap: (AnnotatedString, Int) -> Unit
+) {
+    val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val allRawRows = buildList {
+        if (table.headers.isNotEmpty()) add(table.headers)
+        addAll(table.rows)
+    }
+    if (allRawRows.isEmpty()) return
+
+    val headerBg = if (isNightMode) accentColor.copy(alpha = 0.16f) else Color(0xFFEEF2FF)
+    val zebraBg = if (isNightMode) Color.White.copy(alpha = 0.04f) else Color(0xFFF8FAFC)
+    val cellFontSp = (fontSizeSp * 0.88f).coerceIn(11f, 18f)
+    val cellLineHeightSp = (cellFontSp * lineSpacing.coerceAtMost(1.45f))
+
+    val colWeights = remember(table) {
+        (0 until colCount).map { colIdx ->
+            val maxLen = allRawRows.maxOfOrNull { it.getOrNull(colIdx).orEmpty().length } ?: 6
+            (maxLen / 8f).coerceIn(0.9f, 3.0f)
+        }
+    }
+    val colWidthsDp = remember(table, fontSizeSp) {
+        (0 until colCount).map { colIdx ->
+            val maxLen = allRawRows.maxOfOrNull { it.getOrNull(colIdx).orEmpty().length } ?: 6
+            (maxLen * (cellFontSp * 0.62f) + 24f).coerceIn(92f, 220f).dp
+        }
+    }
+
+    val useHorizontalScroll = colCount >= 4
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.Transparent,
+        border = BorderStroke(0.8.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .clip(RoundedCornerShape(8.dp))
+    ) {
+        val contentModifier = if (useHorizontalScroll) {
+            Modifier.horizontalScroll(rememberScrollState())
+        } else {
+            Modifier.fillMaxWidth()
+        }
+
+        Column(modifier = contentModifier) {
+            @Composable
+            fun renderTableRow(
+                cells: List<AnnotatedString>,
+                rawCells: List<String>,
+                isHeader: Boolean,
+                bgColor: Color,
+                showBottomDivider: Boolean
+            ) {
+                Row(
+                    modifier = Modifier
+                        .let { if (useHorizontalScroll) it else it.fillMaxWidth() }
+                        .height(IntrinsicSize.Min)
+                        .background(bgColor)
+                ) {
+                    for (colIdx in 0 until colCount) {
+                        val cellText = cells.getOrElse(colIdx) { AnnotatedString(rawCells.getOrNull(colIdx).orEmpty()) }
+                        val rawCell = rawCells.getOrNull(colIdx).orEmpty()
+                        val cellModifier = if (useHorizontalScroll) {
+                            Modifier.width(colWidthsDp[colIdx])
+                        } else {
+                            Modifier.weight(colWeights[colIdx])
+                        }
+                        Box(
+                            modifier = cellModifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            ClickableText(
+                                text = cellText,
+                                style = TextStyle(
+                                    fontSize = cellFontSp.sp,
+                                    lineHeight = cellLineHeightSp.sp,
+                                    fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
+                                    color = textColor,
+                                    fontFamily = if (isBengaliText(rawCell)) AikyaFontFamily else latinFontFamily
+                                ),
+                                onClick = { offset -> onCellTap(cellText, offset) }
+                            )
+                        }
+                        if (colIdx < colCount - 1) {
+                            Box(
+                                modifier = Modifier
+                                    .width(0.8.dp)
+                                    .fillMaxHeight()
+                                    .background(borderColor)
+                            )
+                        }
+                    }
+                }
+                if (showBottomDivider) {
+                    HorizontalDivider(thickness = 0.8.dp, color = borderColor)
+                }
+            }
+
+            if (table.hasHeaderRow && headerCells.isNotEmpty()) {
+                renderTableRow(
+                    cells = headerCells,
+                    rawCells = table.headers,
+                    isHeader = true,
+                    bgColor = headerBg,
+                    showBottomDivider = rowCells.isNotEmpty()
+                )
+            }
+
+            rowCells.forEachIndexed { rIdx, rCells ->
+                renderTableRow(
+                    cells = rCells,
+                    rawCells = table.rows.getOrElse(rIdx) { emptyList() },
+                    isHeader = false,
+                    bgColor = if (rIdx % 2 == 1) zebraBg else Color.Transparent,
+                    showBottomDivider = rIdx < rowCells.lastIndex
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArticleReaderCodeCard(
+    language: String,
+    code: String,
+    fontSizeSp: Float,
+    textColor: Color,
+    mutedColor: Color,
+    borderColor: Color,
+    isNightMode: Boolean
+) {
+    val bgColor = if (isNightMode) Color(0xFF1E293B) else Color(0xFFF8FAFC)
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = bgColor,
+        border = BorderStroke(0.8.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            if (language.isNotBlank()) {
+                Text(
+                    text = language.uppercase(Locale.ROOT),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = mutedColor,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
+            Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                Text(
+                    text = code,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = (fontSizeSp * 0.86f).coerceIn(11f, 16f).sp,
+                    lineHeight = (fontSizeSp * 1.25f).sp,
+                    color = textColor
+                )
+            }
         }
     }
 }
@@ -4455,75 +4654,42 @@ private fun CourseFilterDialog(
                         }
                     }
                 } else {
-                    LazyColumn(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(courses, key = { it.id }) { course ->
-                            val courseIdStr = course.id.toString()
-                            val isSelected = tempSelected.contains(courseIdStr)
-                            val courseWordCount = words.count { it.courseId == course.id }
-
-                            Surface(
-                                onClick = {
-                                    tempSelected = if (isSelected) {
-                                        tempSelected - courseIdStr
-                                    } else {
-                                        tempSelected + courseIdStr
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) IndigoLight else Color(0xFFF8FAFC),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) IndigoPrimary else Color(0xFFE2E8F0)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = course.title,
-                                            fontFamily = selectArticleFontForText(course.title),
-                                            fontSize = 13.5.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) IndigoPrimary else SlateText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "$courseWordCount words",
-                                            fontFamily = PoppinsFontFamily,
-                                            fontSize = 11.sp,
-                                            color = SlateMuted
-                                        )
-                                    }
-
-                                    Checkbox(
-                                        checked = isSelected,
-                                        onCheckedChange = { checked ->
-                                            tempSelected = if (checked) {
-                                                tempSelected + courseIdStr
-                                            } else {
-                                                tempSelected - courseIdStr
-                                            }
-                                        },
-                                        colors = CheckboxDefaults.colors(
-                                            checkedColor = IndigoPrimary,
-                                            checkmarkColor = Color.White
-                                        )
-                                    )
-                                }
+                        val allSelected = tempSelected.size == courses.size
+                        MinimalAllToggleTile(
+                            label = if (allSelected) "All Courses Selected" else "Select All Courses",
+                            selected = allSelected,
+                            onClick = {
+                                tempSelected = if (allSelected) emptySet() else courses.map { it.id.toString() }.toSet()
                             }
-                        }
+                        )
+
+                        MinimalOptionGrid(
+                            items = courses,
+                            columns = 2,
+                            itemLabel = { it.title },
+                            itemSubtitle = { course ->
+                                val courseWordCount = words.count { it.courseId == course.id }
+                                "$courseWordCount words"
+                            },
+                            isItemSelected = { tempSelected.contains(it.id.toString()) },
+                            onItemClick = { course ->
+                                val courseIdStr = course.id.toString()
+                                tempSelected = if (tempSelected.contains(courseIdStr)) {
+                                    tempSelected - courseIdStr
+                                } else {
+                                    tempSelected + courseIdStr
+                                }
+                            },
+                            showCheckWhenSelected = true,
+                            minTileHeight = 48.dp
+                        )
                     }
                 }
                 }

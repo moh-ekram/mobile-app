@@ -17,6 +17,18 @@ import com.example.R
 import com.example.data.local.AppDatabase
 import kotlinx.coroutines.*
 
+data class WidgetSurfacePalette(
+    val isDark: Boolean,
+    val surfaceDrawableRes: Int,
+    val controlBgRes: Int,
+    val titleColor: Int,
+    val bodyColor: Int,
+    val mutedColor: Int,
+    val placeholderColor: Int,
+    val chevronTint: Int,
+    val dividerColor: Int
+)
+
 class DailyVocabWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(
@@ -83,8 +95,69 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
         const val KEY_ROTATE_ON_HOME_RETURN = "widget_rotate_on_home_return"
         const val KEY_LAST_SHOWN_WORD_ID = "last_widget_word_id"
         const val KEY_PLACE2_DELAY_SECONDS = "widget_place2_delay_seconds"
+        const val KEY_WIDGET_THEME = "widget_theme" // "auto", "light", "warm", "dark"
 
         private var place2Job: Job? = null
+
+        fun getWidgetTheme(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getString(KEY_WIDGET_THEME, "auto") ?: "auto"
+        }
+
+        fun saveWidgetTheme(context: Context, theme: String) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_WIDGET_THEME, theme)
+                .apply()
+        }
+
+        fun resolveSurfacePalette(context: Context): WidgetSurfacePalette {
+            return resolveSurfacePaletteForTheme(context, getWidgetTheme(context))
+        }
+
+        fun resolveSurfacePaletteForTheme(context: Context, themePref: String): WidgetSurfacePalette {
+            val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            val effective = when (themePref) {
+                "light", "warm", "dark" -> themePref
+                else -> if (systemDark) "dark" else "light"
+            }
+            return when (effective) {
+                "dark" -> WidgetSurfacePalette(
+                    isDark = true,
+                    surfaceDrawableRes = R.drawable.widget_surface_dark,
+                    controlBgRes = R.drawable.widget_control_circle_dark,
+                    titleColor = Color.parseColor("#F5F5F7"),
+                    bodyColor = Color.parseColor("#D1D1D6"),
+                    mutedColor = Color.parseColor("#8E8E93"),
+                    placeholderColor = Color.parseColor("#636366"),
+                    chevronTint = Color.parseColor("#AEAEB2"),
+                    dividerColor = Color.parseColor("#1CFFFFFF")
+                )
+                "warm" -> WidgetSurfacePalette(
+                    isDark = false,
+                    surfaceDrawableRes = R.drawable.widget_surface_warm,
+                    controlBgRes = R.drawable.widget_control_circle_light,
+                    titleColor = Color.parseColor("#1F1B18"),
+                    bodyColor = Color.parseColor("#443E38"),
+                    mutedColor = Color.parseColor("#8B837A"),
+                    placeholderColor = Color.parseColor("#B0A89F"),
+                    chevronTint = Color.parseColor("#6D655C"),
+                    dividerColor = Color.parseColor("#143F3B36")
+                )
+                else -> WidgetSurfacePalette(
+                    isDark = false,
+                    surfaceDrawableRes = R.drawable.widget_surface_light,
+                    controlBgRes = R.drawable.widget_control_circle_light,
+                    titleColor = Color.parseColor("#1C1C1E"),
+                    bodyColor = Color.parseColor("#3A3A3C"),
+                    mutedColor = Color.parseColor("#8E8E93"),
+                    placeholderColor = Color.parseColor("#AEAEB2"),
+                    chevronTint = Color.parseColor("#636366"),
+                    dividerColor = Color.parseColor("#12000000")
+                )
+            }
+        }
 
         fun getSelectedCourseIds(context: Context): Set<String> {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -183,13 +256,13 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private fun getWordStatusColorInt(rawStatus: String?): Int {
+        fun getWordStatusColorInt(rawStatus: String?): Int {
             val normalized = com.example.ui.theme.normalizeWordStatus(rawStatus)
             return when (normalized) {
-                "know" -> Color.parseColor("#059669") // EmeraldSuccess
-                "dont_know" -> Color.parseColor("#E11D48") // RoseError
-                "confusion" -> Color.parseColor("#D97706") // AmberWarning
-                else -> Color.parseColor("#4F46E5") // IndigoPrimary default
+                "know" -> Color.parseColor("#34C759") // Calm Apple Green
+                "dont_know" -> Color.parseColor("#FF453A") // Calm Apple Coral Red
+                "confusion" -> Color.parseColor("#FF9F0A") // Calm Apple Amber
+                else -> Color.parseColor("#8E8E93") // Quiet Apple Neutral Gray
             }
         }
 
@@ -373,22 +446,20 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
             val finalTitleSp = config.titleSp * fontFactor
             val finalMeaningSp = config.meaningSp * fontFactor
             val finalExampleSp = config.exampleSp * fontFactor
-            val finalCourseSp = config.courseSp * (0.6f + fontFactor * 0.4f)
-            val finalBadgeSp = config.badgeSp * (0.6f + fontFactor * 0.4f)
-            val finalNextSp = config.nextSp * (0.6f + fontFactor * 0.4f)
+            val finalCourseSp = config.courseSp * (0.65f + fontFactor * 0.35f)
 
             val density = context.resources.displayMetrics.density
-            val hPadPx = (config.hPadDp * density).toInt()
-            val vPadPx = (config.vPadDp * density).toInt()
+            val hPadPx = ((config.hPadDp + 3) * density).toInt()
+            val vPadPx = ((config.vPadDp + 3) * density).toInt()
             views.setViewPadding(R.id.widget_root, hPadPx, vPadPx, hPadPx, vPadPx)
 
-            val headerBottomPx = (config.headerBottomPadDp * density).toInt()
+            val headerBottomPx = ((config.headerBottomPadDp + 2) * density).toInt()
             views.setViewPadding(R.id.widget_header, 0, 0, 0, headerBottomPx)
 
-            val meaningTopPx = (config.meaningTopPadDp * density).toInt()
+            val meaningTopPx = ((config.meaningTopPadDp + 1) * density).toInt()
             views.setViewPadding(R.id.widget_word_meaning, 0, meaningTopPx, 0, 0)
 
-            val exampleTopPx = (config.exampleTopPadDp * density).toInt()
+            val exampleTopPx = ((config.exampleTopPadDp + 2) * density).toInt()
             views.setViewPadding(R.id.widget_word_example, 0, exampleTopPx, 0, 0)
 
             views.setInt(R.id.widget_word_title, "setMaxLines", config.maxTitleLines)
@@ -401,8 +472,24 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(R.id.widget_meaning_placeholder, TypedValue.COMPLEX_UNIT_SP, finalMeaningSp)
             views.setTextViewTextSize(R.id.widget_word_example, TypedValue.COMPLEX_UNIT_SP, finalExampleSp)
             views.setTextViewTextSize(R.id.widget_course_title, TypedValue.COMPLEX_UNIT_SP, finalCourseSp)
-            views.setTextViewTextSize(R.id.widget_next_button, TypedValue.COMPLEX_UNIT_SP, finalNextSp)
-            views.setTextViewTextSize(R.id.widget_prev_button, TypedValue.COMPLEX_UNIT_SP, finalNextSp)
+        }
+
+        private fun applySurfaceTheme(
+            views: RemoteViews,
+            palette: WidgetSurfacePalette,
+            statusDotColor: Int
+        ) {
+            views.setInt(R.id.widget_root, "setBackgroundResource", palette.surfaceDrawableRes)
+            views.setInt(R.id.widget_status_dot, "setColorFilter", statusDotColor)
+            views.setTextColor(R.id.widget_course_title, palette.mutedColor)
+            views.setTextColor(R.id.widget_word_title, palette.titleColor)
+            views.setTextColor(R.id.widget_word_meaning, palette.bodyColor)
+            views.setTextColor(R.id.widget_meaning_placeholder, palette.placeholderColor)
+            views.setTextColor(R.id.widget_word_example, palette.mutedColor)
+            views.setInt(R.id.widget_prev_button, "setBackgroundResource", palette.controlBgRes)
+            views.setInt(R.id.widget_next_button, "setBackgroundResource", palette.controlBgRes)
+            views.setInt(R.id.widget_prev_button, "setColorFilter", palette.chevronTint)
+            views.setInt(R.id.widget_next_button, "setColorFilter", palette.chevronTint)
         }
 
         fun updateAppWidget(
@@ -504,26 +591,26 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
                     if (word != null) {
                         prefs.edit().putString(KEY_LAST_SHOWN_WORD_ID, word.id).apply()
                     }
+                    val palette = resolveSurfacePalette(context)
                     val views = RemoteViews(context.packageName, R.layout.widget_daily_vocab)
 
                     val displayCourse = if (word != null) {
-                        (courseMap[word.courseId]?.title ?: "VOCABULARY").uppercase()
+                        com.example.ui.components.capitalizeEachWord(courseMap[word.courseId]?.title ?: "Vocabulary")
                     } else {
-                        "MEMORIZER"
+                        "Vocabulary"
                     }
 
                     val (displayPlace1, displayPlace2) = extractPlace1AndPlace2(word)
-                    val place1ColorInt = getWordStatusColorInt(word?.status)
+                    val statusDotColor = getWordStatusColorInt(word?.status)
 
-                    // Top: Course title; status tag badge is hidden per user request
+                    // Top: Quiet course label + status dot; status tag badge hidden
                     views.setTextViewText(R.id.widget_course_title, displayCourse)
                     views.setViewVisibility(R.id.widget_badge, View.GONE)
 
-                    // Place 1 (Word): Formatted and colorized according to selected word status
+                    // Place 1 (Word): Calm crisp ink typography
                     views.setTextViewText(R.id.widget_word_title, displayPlace1)
-                    views.setTextColor(R.id.widget_word_title, place1ColorInt)
 
-                    // Place 2 (Meaning) with ViewFlipper animation & delay
+                    // Place 2 (Meaning) with gentle fade transition
                     views.setTextViewText(R.id.widget_word_meaning, displayPlace2)
                     val delaySec = prefs.getFloat(KEY_PLACE2_DELAY_SECONDS, 1.0f)
                     val shouldRevealNow = forceRevealMeaning || delaySec <= 0f
@@ -534,14 +621,15 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
                         views.setDisplayedChild(R.id.widget_meaning_flipper, 0)
                     }
 
-                    // Apply fully responsive typography, paddings, line counts & spacing
+                    // Apply minimal iOS palette, typography, paddings & line counts
+                    applySurfaceTheme(views, palette, statusDotColor)
                     applyResponsiveStyling(context, views, config, prefFontSize)
 
-                    // Apply Widget Size setting & hide example completely if absent to remove empty void
+                    // Apply Widget Size setting & hide example completely if absent
                     val hasExample = word != null && !word.example.isNullOrBlank() && prefWidgetSize != "compact" && config.showExample
                     if (hasExample) {
                         views.setViewVisibility(R.id.widget_word_example, View.VISIBLE)
-                        views.setTextViewText(R.id.widget_word_example, "\"${word?.example?.trim()}\"")
+                        views.setTextViewText(R.id.widget_word_example, "“${word?.example?.trim()}”")
                     } else {
                         views.setViewVisibility(R.id.widget_word_example, View.GONE)
                     }
@@ -582,24 +670,25 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
                     )
                     views.setOnClickPendingIntent(R.id.widget_next_button, nextPendingIntent)
 
-                    // Tapping meaning placeholder opens the app (meaning reveals automatically after selected seconds)
+                    // Tapping meaning placeholder opens the app
                     views.setOnClickPendingIntent(R.id.widget_meaning_placeholder, openAppPendingIntent)
 
-                    // Tapping word title advances to next word
+                    // Tapping word title advances quietly to next word
                     views.setOnClickPendingIntent(R.id.widget_word_title, nextPendingIntent)
 
                     appWidgetManager.updateAppWidget(appWidgetId, views)
                 } catch (e: Exception) {
                     try {
+                        val palette = resolveSurfacePalette(context)
                         val views = RemoteViews(context.packageName, R.layout.widget_daily_vocab)
-                        views.setTextViewText(R.id.widget_course_title, "MEMORIZER")
+                        views.setTextViewText(R.id.widget_course_title, "Vocabulary")
                         views.setTextViewText(R.id.widget_word_title, "Ephemeral")
-                        views.setTextColor(R.id.widget_word_title, Color.parseColor("#1E293B"))
                         views.setTextViewText(R.id.widget_word_meaning, "Lasting for a very short time; fleeting or transient.")
                         views.setViewVisibility(R.id.widget_badge, View.GONE)
                         views.setDisplayedChild(R.id.widget_meaning_flipper, 1)
-                        views.setTextViewText(R.id.widget_word_example, "Tap to open Memorizer")
+                        views.setViewVisibility(R.id.widget_word_example, View.GONE)
 
+                        applySurfaceTheme(views, palette, Color.parseColor("#8E8E93"))
                         applyResponsiveStyling(context, views, config, prefFontSize)
 
                         appWidgetManager.updateAppWidget(appWidgetId, views)

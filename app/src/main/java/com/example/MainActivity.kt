@@ -7,8 +7,11 @@ import android.content.IntentFilter
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -36,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.example.ui.components.DriveConnectOfferSheet
+import com.example.ui.components.DriveRestoreConfirmationSheet
 import com.example.ui.screens.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.MemorizerViewModel
@@ -207,6 +212,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     val currentUser by viewModel.currentUser.collectAsState()
+    val managedUsers by viewModel.managedUsers.collectAsState()
     val currentRoute by viewModel.currentRoute.collectAsState()
     val allCourses by viewModel.allCourses.collectAsState()
     val activeCourseId by viewModel.activeCourseId.collectAsState()
@@ -255,7 +261,38 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     val bookImportStatusText by viewModel.bookImportStatusText.collectAsState()
     val activeBookTarget by viewModel.activeBookTarget.collectAsState()
     val ebookReaderPreferences by viewModel.ebookReaderPreferences.collectAsState()
+    val loginError by viewModel.loginError.collectAsState()
+    val loginInfo by viewModel.loginInfo.collectAsState()
+    val isAuthLoading by viewModel.isAuthLoading.collectAsState()
+    val phoneVerificationId by viewModel.phoneVerificationId.collectAsState()
+    val pendingPhoneNumber by viewModel.pendingPhoneNumber.collectAsState()
+    val isSyncingCloud by viewModel.isSyncingCloud.collectAsState()
+    val lastCloudSyncAt by viewModel.lastCloudSyncAt.collectAsState()
+    val isAdminEmailVerified by viewModel.isAdminEmailVerified.collectAsState()
+    val googleDriveBackupState by viewModel.googleDriveBackupState.collectAsState()
+    val pendingDriveAuthIntent by viewModel.pendingDriveAuthIntent.collectAsState()
+    val allExamCourses by viewModel.allExamCourses.collectAsState()
+    val allExams by viewModel.allExams.collectAsState()
+    val allExamAttempts by viewModel.allExamAttempts.collectAsState()
+    val isImportingExams by viewModel.isImportingExams.collectAsState()
+    val examSyncUrl by viewModel.examSyncUrl.collectAsState()
     val palette = LocalAppPalette.current
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onGoogleDriveAuthResult(result.resultCode, result.data)
+    }
+
+    LaunchedEffect(pendingDriveAuthIntent) {
+        val intent = pendingDriveAuthIntent ?: return@LaunchedEffect
+        viewModel.consumePendingDriveAuthIntent()
+        try {
+            driveAuthLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
+        } catch (e: Exception) {
+            android.util.Log.e("MainActivity", "Failed to launch Google Drive consent intent", e)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -289,17 +326,30 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
         val user = currentUser
         if (user == null) {
             LoginScreen(
-                onLoginSuccess = { /* user state already updated */ },
-                onCredentialsLogin = { id, pass -> viewModel.loginWithCredentials(id, pass) },
-                onGoogleLogin = { viewModel.loginWithGoogle() }
+                errorMessage = loginError,
+                infoMessage = loginInfo,
+                isLoading = isAuthLoading,
+                phoneVerificationId = phoneVerificationId,
+                pendingPhoneNumber = pendingPhoneNumber,
+                onClearMessages = { viewModel.clearLoginError() },
+                onEmailLogin = { email, pass, isSignUp -> viewModel.loginWithEmail(email, pass, isSignUp) },
+                onForgotPassword = { email -> viewModel.sendPasswordReset(email) },
+                onRequestPhoneOtp = { act, phone -> viewModel.requestPhoneOtp(act, phone) },
+                onVerifyPhoneOtp = { code -> viewModel.verifyPhoneOtp(code) },
+                onResendPhoneOtp = { act -> viewModel.resendPhoneOtp(act) },
+                onResetPhoneStep = { viewModel.resetPhoneVerificationStep() },
+                onGoogleLogin = { act -> viewModel.loginWithGoogle(act) },
+                onSkip = { viewModel.skipLoginAsGuest() }
             )
         } else {
         var selectedGameSection by remember { mutableStateOf<String?>(null) }
+        var isExamSessionActive by remember { mutableStateOf(false) }
         var showFlashcardFilterDialog by remember { mutableStateOf(false) }
         var showHomeProfileDialog by remember { mutableStateOf(false) }
 
         LaunchedEffect(currentRoute) {
             if (currentRoute != "games") selectedGameSection = null
+            if (currentRoute != "exam") isExamSessionActive = false
         }
 
         val isArticleReading = activeArticle != null
@@ -309,11 +359,13 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                          currentRoute == "course_quiz" ||
                          currentRoute == "courses" ||
                          currentRoute == "books" ||
+                         (currentRoute == "exam" && isExamSessionActive) ||
                          (currentRoute == "games" && selectedGameSection != null)
         val hideBottomBar = currentRoute == "flashcard" ||
                             currentRoute == "question_bank" ||
                             currentRoute == "course_quiz" ||
                             isArticleReading ||
+                            (currentRoute == "exam" && isExamSessionActive) ||
                             (currentRoute == "games" && selectedGameSection != null)
 
         Box(modifier = Modifier.fillMaxSize()) {
@@ -368,9 +420,10 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                                         "games" -> "Features"
                                         "course_quiz" -> "Quiz test"
                                         "books" -> "Books"
+                                        "exam" -> "Exam"
                                         "confusion_set" -> "Confusion Set"
                                         "courses" -> "Course Library"
-                                        "settings", "admin", "profile" -> "Settings"
+                                        "settings", "manage_words", "profile" -> "Settings"
                                         else -> currentRoute.replaceFirstChar { it.uppercase() }
                                     }
                                     Text(
@@ -464,11 +517,15 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             NavigationItem("home", "Home", Icons.Default.Home),
                             NavigationItem("flashcard", "Flashcard", Icons.Default.Style),
                             NavigationItem("books", "Books", Icons.AutoMirrored.Filled.MenuBook),
+                            NavigationItem("exam", "Exam", Icons.Default.Assignment),
                             NavigationItem("settings", "Settings", Icons.Default.Settings)
                         )
 
                         navItems.forEach { item ->
-                            val selected = currentRoute == item.route || (item.route == "settings" && (currentRoute == "admin" || currentRoute == "profile"))
+                            val selected = when (item.route) {
+                                "settings" -> currentRoute == "settings" || currentRoute == "manage_words" || currentRoute == "profile"
+                                else -> currentRoute == item.route
+                            }
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { viewModel.setRoute(item.route) },
@@ -735,7 +792,35 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             },
                             onBack = { viewModel.setRoute("home") }
                         )
-                        "settings", "admin", "profile" -> SettingsScreen(
+                        "exam" -> ExamScreen(
+                            examCourses = allExamCourses,
+                            exams = allExams,
+                            attempts = allExamAttempts,
+                            isImporting = isImportingExams,
+                            examSyncUrl = examSyncUrl,
+                            onLoadQuestions = { examId -> viewModel.loadQuestionsForExam(examId) },
+                            onImportExcelBytes = { bytes, fileName, replace ->
+                                viewModel.importExamsFromBytes(bytes, fileName, replace)
+                            },
+                            onImportFromUrl = { url, replace ->
+                                viewModel.importExamsFromUrl(url, replace)
+                            },
+                            onToggleCourseEnrollment = { courseId, enrolled ->
+                                viewModel.toggleExamCourseEnrollment(courseId, enrolled)
+                            },
+                            onDeleteCourse = { courseId ->
+                                viewModel.deleteExamCourse(courseId)
+                            },
+                            onUpdateExamStatus = { examId, newStatus ->
+                                viewModel.updateExamStatus(examId, newStatus)
+                            },
+                            onDeleteExam = { examId -> viewModel.deleteExam(examId) },
+                            onRecordAttempt = { exam, attempt -> viewModel.recordExamAttempt(exam, attempt) },
+                            onLoadExamLeaderboard = { exam -> viewModel.loadExamLeaderboard(exam) },
+                            onLoadCourseLeaderboard = { courseId -> viewModel.loadCourseLeaderboard(courseId) },
+                            onActiveExamStateChange = { active -> isExamSessionActive = active }
+                        )
+                        "settings", "manage_words", "profile" -> SettingsScreen(
                             user = currentUser,
                             progress = userProgress,
                             backupDirectoryPath = viewModel.repository.backupManager.getBackupPathString(),
@@ -743,6 +828,8 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             words = allWords,
                             questions = allQuestions,
                             courses = allCourses,
+                            articles = allArticles,
+                            books = allBooks,
                             activeCourseId = activeCourseId,
                             selectedCourseIds = selectedCourseIds,
                             isDarkTheme = isDarkTheme,
@@ -750,6 +837,7 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             isFocusMode = isFocusMode,
                             isHapticEnabled = isHapticEnabled,
                             isSyncingDrive = isSyncingDrive,
+                            isSyncingArticles = isSyncingArticles,
                             driveSyncUrl = driveSyncUrl,
                             driveSyncSummary = driveSyncSummary,
                             driveCourses = driveCourses,
@@ -757,7 +845,8 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             downloadingCourseFileIds = downloadingCourseFileIds,
                             onRefreshDriveCourses = { viewModel.refreshDriveCoursesList() },
                             onDownloadDriveCourse = { item -> viewModel.downloadAndAddDriveCourse(item) },
-                            initialTab = if (currentRoute == "admin") 4 else 0,
+                            initialTab = if (currentRoute == "manage_words") 1 else 0,
+                            initialLibrarySection = if (currentRoute == "manage_words") "vocabulary" else "courses",
                             onToggleDarkTheme = { enable -> viewModel.setDarkTheme(enable) },
                             onToggleFlipAnimation = { enable -> viewModel.setFlipAnimationEnabled(enable) },
                             onToggleFocusMode = { enable -> viewModel.setFocusMode(enable) },
@@ -778,6 +867,7 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             onSelectAllCourses = { viewModel.selectAllCourses() },
                             onDeselectAllCourses = { viewModel.deselectAllCourses() },
                             onSyncFromDrive = { url, preserve -> viewModel.syncCoursesFromDrive(url, preserve) },
+                            onSyncCoursesDirect = { viewModel.syncCoursesFromDrive(driveSyncUrl, true) },
                             onBatchImportFiles = { files, preserve -> viewModel.importMultipleCourseFiles(files, preserve) },
                             onClearDriveSummary = { viewModel.clearDriveSyncSummary() },
                             onCreateCourse = { title, desc, fileContent, isJson -> viewModel.createCourse(title, desc, fileContent, isJson) },
@@ -793,15 +883,44 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             onUpdateStatusForWords = { ids, newStatus -> viewModel.updateStatusForWords(ids, newStatus) },
                             onReportWord = { id, isReported, reason -> viewModel.reportWord(id, isReported, reason) },
                             onDeleteQuestion = { id -> viewModel.deleteQuestionBankItem(id) },
+                            onUpdateQuestion = { updated -> viewModel.updateQuestionBankItem(updated) },
+                            onUpdateQuestionStatus = { qId, status -> viewModel.updateQuestionStatus(qId, status) },
+                            onRenameQuestionBank = { oldName, newName -> viewModel.renameQuestionBank(oldName, newName) },
+                            onDeleteQuestionBank = { bankName -> viewModel.deleteQuestionsByBankName(bankName) },
                             onClearAllQB = { viewModel.clearAllQuestionBank() },
+                            onSyncQuestionBankDirect = { viewModel.importQuestionBankFromUrl(qbSyncUrl, false) },
+                            onSyncArticles = { viewModel.syncArticles(articleSyncUrl) },
+                            onOpenArticle = { art ->
+                                viewModel.selectArticle(art)
+                                viewModel.setRoute("article_reader")
+                            },
+                            onDeleteArticle = { aId -> viewModel.deleteArticle(aId) },
+                            onOpenBook = { bk ->
+                                viewModel.openBookInReader(
+                                    bookId = bk.id,
+                                    pageNumber = bk.lastReadPage.coerceAtLeast(1)
+                                )
+                            },
+                            onReindexBook = { bId -> viewModel.reindexBook(bId) },
+                            onDeleteBook = { bk -> viewModel.deleteBook(bk) },
                             onImportCourse = { content, isJson, cId, title -> viewModel.importCourseFile(content, isJson, cId, title) },
                             onImportQB = { content -> viewModel.importQuestionBankFile(content) },
                             qbSyncUrl = qbSyncUrl,
                             isSyncingQB = isSyncingQB,
+                            isSyncingCloud = isSyncingCloud,
+                            lastCloudSyncAt = lastCloudSyncAt,
+                            onSyncCloudNow = { viewModel.syncCloudNow(showToast = true) },
                             onImportQBFromUrl = { url, clearExisting -> viewModel.importQuestionBankFromUrl(url, clearExisting) },
                             onImportQBBytes = { bytes, fileName, clearExisting -> viewModel.importQuestionBankBytes(bytes, fileName, clearExisting) },
                             onExportQBProgressToUri = { uri -> viewModel.exportQbProgressToUri(uri) },
                             onRestoreQBProgress = { bytes -> viewModel.restoreQbProgressBytes(bytes) },
+                            googleDriveBackupState = googleDriveBackupState,
+                            onConnectGoogleDrive = { viewModel.connectGoogleDriveBackup() },
+                            onDisconnectGoogleDrive = { viewModel.disconnectGoogleDriveBackup() },
+                            onToggleAutoDriveBackup = { enabled -> viewModel.setAutoDriveBackupEnabled(enabled) },
+                            onToggleAutoDriveRestorePrompt = { enabled -> viewModel.setAutoDriveRestorePromptEnabled(enabled) },
+                            onBackupToGoogleDriveNow = { viewModel.backupToGoogleDriveNow() },
+                            onCheckRestoreFromGoogleDrive = { viewModel.checkGoogleDriveBackupForRestore() },
                             onResetData = { viewModel.resetToSample() }
                         )
                     }
@@ -820,6 +939,26 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                         viewModel.updateProfile(name, avatar, exam, goal, bio)
                         showHomeProfileDialog = false
                     }
+                )
+            }
+
+            val pendingManifest = googleDriveBackupState.pendingRestoreOffer
+            if (pendingManifest != null) {
+                DriveRestoreConfirmationSheet(
+                    manifest = pendingManifest,
+                    isRestoring = googleDriveBackupState.isRestoring,
+                    onConfirmRestore = { selected ->
+                        viewModel.confirmRestoreFromGoogleDrive(selected)
+                    },
+                    onDismiss = {
+                        viewModel.dismissGoogleDriveRestoreOffer()
+                    }
+                )
+            } else if (googleDriveBackupState.showPostSignInConnectPrompt) {
+                DriveConnectOfferSheet(
+                    accountEmail = googleDriveBackupState.accountEmail.ifBlank { user.email.orEmpty() },
+                    onConnect = { viewModel.connectGoogleDriveBackup() },
+                    onDismiss = { viewModel.dismissGoogleDriveConnectOffer() }
                 )
             }
         }
@@ -870,6 +1009,7 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                     },
                     onDeleteNote = { id -> viewModel.deleteBookNote(id) },
                     onSearchInBook = { bId, q -> viewModel.searchInsideBook(bId, q) },
+                    onReindexBook = { bId -> viewModel.reindexBook(bId) },
                     onBack = { viewModel.clearActiveBookTarget() }
                 )
             }

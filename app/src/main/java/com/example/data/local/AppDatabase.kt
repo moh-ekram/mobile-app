@@ -23,9 +23,13 @@ import com.example.data.model.*
         BookBookmarkEntity::class,
         BookHighlightEntity::class,
         BookNoteEntity::class,
-        ArticleBookGroupEntity::class
+        ArticleBookGroupEntity::class,
+        ExamCourseEntity::class,
+        ExamEntity::class,
+        ExamQuestionEntity::class,
+        ExamAttemptEntity::class
     ],
-    version = 15,
+    version = 18,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -38,10 +42,152 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun deletedArticleDao(): DeletedArticleDao
     abstract fun archivedWordProgressDao(): ArchivedWordProgressDao
     abstract fun bookDao(): BookDao
+    abstract fun examDao(): ExamDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `exam_courses` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `subtitle` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `isEnrolled` INTEGER NOT NULL,
+                        `sourceUrl` TEXT NOT NULL,
+                        `sourceFileName` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                val alterStatements = listOf(
+                    "ALTER TABLE `exams` ADD COLUMN `courseId` TEXT NOT NULL DEFAULT 'exam_course_general'",
+                    "ALTER TABLE `exams` ADD COLUMN `courseTitle` TEXT NOT NULL DEFAULT 'General Exams'",
+                    "ALTER TABLE `exams` ADD COLUMN `serialNumber` INTEGER NOT NULL DEFAULT 1",
+                    "ALTER TABLE `exams` ADD COLUMN `syllabus` TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE `exams` ADD COLUMN `startTime` TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE `exams` ADD COLUMN `endTime` TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE `exam_attempts` ADD COLUMN `examCourseId` TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE `exam_attempts` ADD COLUMN `answersJson` TEXT NOT NULL DEFAULT '{}'",
+                    "ALTER TABLE `exam_attempts` ADD COLUMN `isRunningAttempt` INTEGER NOT NULL DEFAULT 1",
+                    "ALTER TABLE `exam_attempts` ADD COLUMN `participantUid` TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE `exam_attempts` ADD COLUMN `participantName` TEXT NOT NULL DEFAULT ''"
+                )
+                for (stmt in alterStatements) {
+                    try {
+                        db.execSQL(stmt)
+                    } catch (_: Exception) {
+                    }
+                }
+                // Auto-create enrolled ExamCourse records for any pre-existing exams
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `exam_courses` (
+                        `id`, `title`, `subtitle`, `description`, `isEnrolled`, `sourceUrl`, `sourceFileName`, `createdAt`, `updatedAt`
+                    )
+                    SELECT DISTINCT
+                        `courseId`,
+                        `courseTitle`,
+                        '',
+                        'Imported exam series',
+                        1,
+                        '',
+                        `sourceFileName`,
+                        MIN(`createdAt`),
+                        MAX(`updatedAt`)
+                    FROM `exams`
+                    GROUP BY `courseId`
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `exams` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `subject` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `examDate` TEXT NOT NULL,
+                        `durationMinutes` INTEGER NOT NULL,
+                        `totalMarks` REAL NOT NULL,
+                        `passMarks` REAL NOT NULL,
+                        `marksPerQuestion` REAL NOT NULL,
+                        `negativeMarkPerWrong` REAL NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `sourceFileName` TEXT NOT NULL,
+                        `questionCount` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `exam_questions` (
+                        `id` TEXT NOT NULL,
+                        `examId` TEXT NOT NULL,
+                        `orderIndex` INTEGER NOT NULL,
+                        `question` TEXT NOT NULL,
+                        `opt1` TEXT NOT NULL,
+                        `opt2` TEXT NOT NULL,
+                        `opt3` TEXT NOT NULL,
+                        `opt4` TEXT NOT NULL,
+                        `opt5` TEXT NOT NULL,
+                        `answer` TEXT NOT NULL,
+                        `explanation` TEXT,
+                        `stem` TEXT,
+                        `subject` TEXT NOT NULL,
+                        `marks` REAL NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`examId`) REFERENCES `exams`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_exam_questions_examId` ON `exam_questions` (`examId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `exam_attempts` (
+                        `id` TEXT NOT NULL,
+                        `examId` TEXT NOT NULL,
+                        `examTitle` TEXT NOT NULL,
+                        `attemptedAt` INTEGER NOT NULL,
+                        `totalQuestions` INTEGER NOT NULL,
+                        `answeredCount` INTEGER NOT NULL,
+                        `correctCount` INTEGER NOT NULL,
+                        `wrongCount` INTEGER NOT NULL,
+                        `skippedCount` INTEGER NOT NULL,
+                        `obtainedMarks` REAL NOT NULL,
+                        `totalMarks` REAL NOT NULL,
+                        `passed` INTEGER NOT NULL,
+                        `durationSecondsUsed` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`examId`) REFERENCES `exams`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_exam_attempts_examId` ON `exam_attempts` (`examId`)")
+            }
+        }
+
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                try {
+                    db.execSQL("ALTER TABLE `book_pages` ADD COLUMN `htmlContent` TEXT NOT NULL DEFAULT ''")
+                } catch (_: Exception) {
+                }
+            }
+        }
 
         val MIGRATION_14_15 = object : Migration(14, 15) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -245,7 +391,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "memorizer_database"
                 )
-                    .addMigrations(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+                    .addMigrations(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

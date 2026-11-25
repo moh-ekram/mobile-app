@@ -42,6 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.data.model.*
+import com.example.ui.components.MinimalAllToggleTile
+import com.example.ui.components.MinimalOptionGrid
+import com.example.ui.components.MinimalStatusIconRow
+import com.example.ui.components.buildStandardStatusOptions
 import com.example.ui.theme.*
 import com.example.ui.util.LatexMathParser
 import com.example.ui.util.LatexMathText
@@ -777,62 +781,34 @@ internal fun CourseQuizConfigView(
 
                         AnimatedVisibility(visible = isCourseExpanded) {
                             val isAllCoursesSelected = selectedCourseIds.isEmpty() || "all" in selectedCourseIds
-                            val courseItems = listOf("all" to "All") + courses.map { it.id to it.title }
 
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                courseItems.chunked(2).forEach { rowCourses ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        rowCourses.forEach { (cId, cTitle) ->
-                                            val isSelected = if (cId == "all") {
-                                                isAllCoursesSelected
+                                MinimalAllToggleTile(
+                                    label = "All Courses",
+                                    selected = isAllCoursesSelected,
+                                    onClick = { onCoursesChange(setOf("all")) }
+                                )
+
+                                if (courses.isNotEmpty()) {
+                                    MinimalOptionGrid(
+                                        items = courses,
+                                        columns = 2,
+                                        itemLabel = { it.title },
+                                        isItemSelected = { !isAllCoursesSelected && it.id in selectedCourseIds },
+                                        onItemClick = { course ->
+                                            val cId = course.id
+                                            val newSet = if (isAllCoursesSelected) {
+                                                mutableSetOf(cId)
                                             } else {
-                                                !isAllCoursesSelected && cId in selectedCourseIds
+                                                val s = selectedCourseIds.toMutableSet()
+                                                if (s.contains(cId)) s.remove(cId) else s.add(cId)
+                                                if (s.isEmpty()) mutableSetOf("all") else s
                                             }
-                                            Surface(
-                                                onClick = {
-                                                    if (cId == "all") {
-                                                        onCoursesChange(setOf("all"))
-                                                    } else {
-                                                        val newSet = if (isAllCoursesSelected) {
-                                                            mutableSetOf(cId)
-                                                        } else {
-                                                            val s = selectedCourseIds.toMutableSet()
-                                                            if (s.contains(cId)) s.remove(cId) else s.add(cId)
-                                                            if (s.isEmpty()) mutableSetOf("all") else s
-                                                        }
-                                                        onCoursesChange(newSet)
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = if (isSelected) IndigoLight else Color(0xFFF8FAFC),
-                                                border = BorderStroke(
-                                                    if (isSelected) 1.5.dp else 1.dp,
-                                                    if (isSelected) IndigoPrimary else SlateBorder
-                                                ),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(40.dp)
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                                    Text(
-                                                        text = cTitle,
-                                                        fontFamily = PoppinsFontFamily,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                        color = if (isSelected) IndigoPrimary else SlateText,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        repeat(2 - rowCourses.size) {
-                                            Spacer(modifier = Modifier.weight(1f))
-                                        }
-                                    }
+                                            onCoursesChange(newSet)
+                                        },
+                                        showCheckWhenSelected = true,
+                                        minTileHeight = 40.dp
+                                    )
                                 }
                             }
                         }
@@ -879,62 +855,33 @@ internal fun CourseQuizConfigView(
 
                         AnimatedVisibility(visible = isGroupExpanded) {
                             val isAllGroupsSelected = selectedGroups.isEmpty() || "all" in selectedGroups
-                            val groupItems = listOf("all") + availableGroups
 
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                groupItems.chunked(4).forEach { rowGrps ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        rowGrps.forEach { grp ->
-                                            val isChecked = if (grp == "all") {
-                                                isAllGroupsSelected
+                                MinimalAllToggleTile(
+                                    label = "All Groups",
+                                    selected = isAllGroupsSelected,
+                                    onClick = { onGroupsChange(setOf("all")) }
+                                )
+
+                                if (availableGroups.isNotEmpty()) {
+                                    MinimalOptionGrid(
+                                        items = availableGroups,
+                                        columns = 4,
+                                        itemLabel = { grp -> if (grp.all { it.isDigit() }) "G$grp" else grp },
+                                        isItemSelected = { grp -> !isAllGroupsSelected && grp in selectedGroups },
+                                        onItemClick = { grp ->
+                                            val newSet = if (isAllGroupsSelected) {
+                                                mutableSetOf(grp)
                                             } else {
-                                                !isAllGroupsSelected && grp in selectedGroups
+                                                val s = selectedGroups.toMutableSet()
+                                                if (s.contains(grp)) s.remove(grp) else s.add(grp)
+                                                if (s.isEmpty()) mutableSetOf("all") else s
                                             }
-                                            Surface(
-                                                onClick = {
-                                                    if (grp == "all") {
-                                                        onGroupsChange(setOf("all"))
-                                                    } else {
-                                                        val newSet = if (isAllGroupsSelected) {
-                                                            mutableSetOf(grp)
-                                                        } else {
-                                                            val s = selectedGroups.toMutableSet()
-                                                            if (s.contains(grp)) s.remove(grp) else s.add(grp)
-                                                            if (s.isEmpty()) mutableSetOf("all") else s
-                                                        }
-                                                        onGroupsChange(newSet)
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = if (isChecked) IndigoPrimary else Color(0xFFF8FAFC),
-                                                border = BorderStroke(
-                                                    if (isChecked) 1.5.dp else 1.dp,
-                                                    if (isChecked) IndigoPrimary else SlateBorder
-                                                ),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(38.dp)
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Text(
-                                                        text = if (grp == "all") "All" else grp,
-                                                        fontFamily = PoppinsFontFamily,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = if (isChecked) FontWeight.Bold else FontWeight.Medium,
-                                                        color = if (isChecked) Color.White else SlateText,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        repeat(4 - rowGrps.size) {
-                                            Spacer(modifier = Modifier.weight(1f))
-                                        }
-                                    }
+                                            onGroupsChange(newSet)
+                                        },
+                                        showCheckWhenSelected = true,
+                                        minTileHeight = 40.dp
+                                    )
                                 }
                             }
                         }
@@ -942,8 +889,10 @@ internal fun CourseQuizConfigView(
 
                     HorizontalDivider(color = Color(0xFFF1F5F9), thickness = 1.dp)
 
-                    // 3. STATUS FILTER (Small Icon Buttons matching Flashcard / other pages per user request)
+                    // 3. STATUS FILTER (Minimal icon buttons matching reference)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val palette = LocalAppPalette.current
+                        val isAllStatusesSelected = selectedStatuses.isEmpty() || "all" in selectedStatuses
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -956,73 +905,48 @@ internal fun CourseQuizConfigView(
                                 fontWeight = FontWeight.Bold,
                                 color = SlateText
                             )
-                            val isAllStatusesSelected = selectedStatuses.isEmpty() || "all" in selectedStatuses
-                            Text(
-                                text = if (isAllStatusesSelected) "All Words" else "${selectedStatuses.size} selected",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 11.sp,
-                                color = SlateMuted
-                            )
-                        }
-
-                        val isAllStatusesSelected = selectedStatuses.isEmpty() || "all" in selectedStatuses
-                        val statusList = listOf(
-                            Triple("all", Icons.Default.DoneAll, IndigoPrimary to IndigoLight),
-                            Triple("unrated", Icons.Default.HelpOutline, SlateMuted to Color(0xFFF1F5F9)),
-                            Triple("know", Icons.Default.CheckCircle, EmeraldSuccess to EmeraldLight),
-                            Triple("confusion", Icons.Default.Psychology, AmberWarning to AmberLight),
-                            Triple("dont_know", Icons.Default.Cancel, RoseError to RoseLight)
-                        )
-
-                        // 5 small icon buttons in a single row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            statusList.forEach { (stKey, icon, colorPair) ->
-                                val (brandColor, bgTint) = colorPair
-                                val isSelected = if (stKey == "all") {
-                                    isAllStatusesSelected
-                                } else {
-                                    !isAllStatusesSelected && stKey in selectedStatuses
-                                }
-                                Surface(
-                                    onClick = {
-                                        if (stKey == "all") {
-                                            onStatusesChange(setOf("all"))
-                                        } else {
-                                            val newSet = if (isAllStatusesSelected) {
-                                                mutableSetOf(stKey)
-                                            } else {
-                                                val s = selectedStatuses.toMutableSet()
-                                                if (s.contains(stKey)) s.remove(stKey) else s.add(stKey)
-                                                if (s.isEmpty()) mutableSetOf("all") else s
-                                            }
-                                            onStatusesChange(newSet)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) bgTint else Color(0xFFF8FAFC),
-                                    border = BorderStroke(
-                                        if (isSelected) 1.5.dp else 1.dp,
-                                        if (isSelected) brandColor else SlateBorder
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .testTag("quiz_test_status_$stKey")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = stKey,
-                                            tint = if (isSelected) brandColor else SlateMuted,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
+                            if (!isAllStatusesSelected) {
+                                Text(
+                                    text = "Clear",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = IndigoPrimary,
+                                    modifier = Modifier.clickable { onStatusesChange(setOf("all")) }
+                                )
+                            } else {
+                                Text(
+                                    text = "All Words",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.sp,
+                                    color = SlateMuted
+                                )
                             }
                         }
+
+                        MinimalStatusIconRow(
+                            options = buildStandardStatusOptions(unratedColor = palette.textPrimary),
+                            isOptionSelected = { stKey ->
+                                if (stKey == "all") isAllStatusesSelected
+                                else !isAllStatusesSelected && stKey in selectedStatuses
+                            },
+                            onSelect = { stKey ->
+                                if (stKey == "all") {
+                                    onStatusesChange(setOf("all"))
+                                } else {
+                                    val newSet = if (isAllStatusesSelected) {
+                                        mutableSetOf(stKey)
+                                    } else {
+                                        val s = selectedStatuses.toMutableSet()
+                                        if (s.contains(stKey)) s.remove(stKey) else s.add(stKey)
+                                        if (s.isEmpty()) mutableSetOf("all") else s
+                                    }
+                                    onStatusesChange(newSet)
+                                }
+                            },
+                            buttonHeight = 44.dp,
+                            testTagPrefix = "quiz_test_status"
+                        )
                     }
 
                     HorizontalDivider(color = Color(0xFFF1F5F9), thickness = 1.dp)

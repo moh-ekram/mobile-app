@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
@@ -12,6 +13,7 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -25,11 +27,11 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,6 +43,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -55,6 +60,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +72,8 @@ import androidx.core.content.ContextCompat
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
+import com.example.data.model.ArticleEntity
+import com.example.data.model.BookEntity
 import com.example.data.model.CourseEntity
 import com.example.data.model.QuestionBankEntity
 import com.example.data.model.UserProgressEntity
@@ -75,11 +83,22 @@ import com.example.data.repository.DriveSyncSummary
 import com.example.data.repository.LocalCourseFileInput
 import com.example.data.sync.DiscoveredDriveFile
 import com.example.notification.NotificationHelper
+import com.example.ui.components.MinimalAllToggleTile
+import com.example.ui.components.MinimalOptionGrid
+import com.example.ui.components.MinimalStatusIconRow
+import com.example.ui.components.buildStandardStatusOptions
+import com.example.ui.components.resolveAvailablePlacesForCourse
 import com.example.ui.theme.*
 import com.example.ui.util.ApkShareHelper
+import com.example.ui.util.AutoPronunciationPrefs
 import com.example.widget.DailyVocabWidgetProvider
 import com.example.widget.ConfusionSetWidgetProvider
 import com.example.data.engine.ConfusionSetCacheManager
+import com.example.data.backup.DriveAuthOutcome
+import com.example.data.backup.DriveBackupDomain
+import com.example.data.backup.DriveFolderUploader
+import com.example.data.backup.DriveUploadedFileInfo
+import com.example.data.backup.GoogleDriveBackupUiState
 import com.example.data.engine.ConfusionSimilarityEngine
 import com.example.data.local.AppDatabase
 import org.json.JSONArray
@@ -100,6 +119,8 @@ fun SettingsScreen(
     words: List<VocabularyWordEntity> = emptyList(),
     questions: List<QuestionBankEntity> = emptyList(),
     courses: List<CourseEntity> = emptyList(),
+    articles: List<ArticleEntity> = emptyList(),
+    books: List<BookEntity> = emptyList(),
     activeCourseId: String = "",
     selectedCourseIds: Set<String> = emptySet(),
     isDarkTheme: Boolean = false,
@@ -107,12 +128,14 @@ fun SettingsScreen(
     isFocusMode: Boolean = false,
     isHapticEnabled: Boolean = true,
     isSyncingDrive: Boolean = false,
+    isSyncingArticles: Boolean = false,
     driveSyncUrl: String = "",
     driveSyncSummary: DriveSyncSummary? = null,
     driveCourses: List<DiscoveredDriveFile> = emptyList(),
     isRefreshingDriveCourses: Boolean = false,
     downloadingCourseFileIds: Set<String> = emptySet(),
     initialTab: Int = 0,
+    initialLibrarySection: String = "courses",
     onToggleDarkTheme: (Boolean) -> Unit = {},
     onToggleFlipAnimation: (Boolean) -> Unit = {},
     onToggleFocusMode: (Boolean) -> Unit = {},
@@ -133,6 +156,7 @@ fun SettingsScreen(
     onSelectAllCourses: () -> Unit = {},
     onDeselectAllCourses: () -> Unit = {},
     onSyncFromDrive: (String, Boolean) -> Unit = { _, _ -> },
+    onSyncCoursesDirect: () -> Unit = {},
     onBatchImportFiles: (List<LocalCourseFileInput>, Boolean) -> Unit = { _, _ -> },
     onClearDriveSummary: () -> Unit = {},
     onCreateCourse: (String, String?, String?, Boolean) -> Unit = { _, _, _, _ -> },
@@ -148,15 +172,36 @@ fun SettingsScreen(
     onUpdateStatusForWords: (List<String>, String) -> Unit = { _, _ -> },
     onReportWord: (String, Boolean, String?) -> Unit = { _, _, _ -> },
     onDeleteQuestion: (String) -> Unit = {},
+    onUpdateQuestion: (QuestionBankEntity) -> Unit = {},
+    onUpdateQuestionStatus: (String, String) -> Unit = { _, _ -> },
+    onRenameQuestionBank: (String, String) -> Unit = { _, _ -> },
+    onDeleteQuestionBank: (String) -> Unit = {},
     onClearAllQB: () -> Unit = {},
+    onSyncQuestionBankDirect: () -> Unit = {},
+    onSyncArticles: () -> Unit = {},
+    onOpenArticle: (ArticleEntity) -> Unit = {},
+    onDeleteArticle: (String) -> Unit = {},
+    onOpenBook: (BookEntity) -> Unit = {},
+    onReindexBook: (String) -> Unit = {},
+    onDeleteBook: (BookEntity) -> Unit = {},
     onImportCourse: (String, Boolean, String, String?) -> Unit = { _, _, _, _ -> },
     onImportQB: (String) -> Unit = {},
     qbSyncUrl: String = "",
     isSyncingQB: Boolean = false,
+    isSyncingCloud: Boolean = false,
+    lastCloudSyncAt: Long = 0L,
+    onSyncCloudNow: () -> Unit = {},
     onImportQBFromUrl: (String, Boolean) -> Unit = { _, _ -> },
     onImportQBBytes: (ByteArray, String, Boolean) -> Unit = { _, _, _ -> },
     onExportQBProgressToUri: (Uri) -> Unit = {},
     onRestoreQBProgress: (ByteArray) -> Unit = {},
+    googleDriveBackupState: GoogleDriveBackupUiState = GoogleDriveBackupUiState(),
+    onConnectGoogleDrive: () -> Unit = {},
+    onDisconnectGoogleDrive: () -> Unit = {},
+    onToggleAutoDriveBackup: (Boolean) -> Unit = {},
+    onToggleAutoDriveRestorePrompt: (Boolean) -> Unit = {},
+    onBackupToGoogleDriveNow: () -> Unit = {},
+    onCheckRestoreFromGoogleDrive: () -> Unit = {},
     onResetData: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -273,13 +318,11 @@ fun SettingsScreen(
         }
     }
 
-    // Settings tabs definition: Distinct sections for General, Flashcard Design, Widget, Notification, Vocabulary & Backup
+    // Settings tabs definition: General, Library (Courses, Vocabulary, Q. Bank, Articles, Books), Widgets & Alerts, Backup
     val tabs = listOf(
         SettingsTabItem("General", Icons.Default.Tune),
-        SettingsTabItem("Flashcard Design", Icons.Default.Style),
-        SettingsTabItem("Widget", Icons.Default.Widgets),
-        SettingsTabItem("Notification", Icons.Default.Notifications),
-        SettingsTabItem("Vocabulary", Icons.Default.Translate),
+        SettingsTabItem("Library", Icons.Default.FolderCopy),
+        SettingsTabItem("Widgets & Alerts", Icons.Default.Widgets),
         SettingsTabItem("Backup", Icons.Default.CloudSync)
     )
 
@@ -296,20 +339,20 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(palette.background)
     ) {
-        // Sleek Minimal Scrollable Tab Row with Icons & Labels
+        // Minimal Borderless Tab Row
         ScrollableTabRow(
             selectedTabIndex = pagerState.currentPage,
-            containerColor = palette.surface,
+            containerColor = palette.background,
             contentColor = IndigoPrimary,
             edgePadding = 12.dp,
             indicator = { tabPositions ->
                 TabRowDefaults.SecondaryIndicator(
                     modifier = Modifier.tabIndicatorOffset(tabPositions[pagerState.currentPage]),
                     color = IndigoPrimary,
-                    height = 3.dp
+                    height = 1.5.dp
                 )
             },
-            divider = { HorizontalDivider(color = palette.border.copy(alpha = 0.5f)) }
+            divider = { HorizontalDivider(thickness = 0.5.dp, color = palette.border.copy(alpha = 0.45f)) }
         ) {
             tabs.forEachIndexed { index, tab ->
                 val selected = pagerState.currentPage == index
@@ -322,22 +365,15 @@ fun SettingsScreen(
                     },
                     modifier = Modifier
                         .height(48.dp)
-                        .testTag("settings_tab_${tab.title.lowercase().replace(" ", "_")}"),
+                        .testTag("settings_tab_${tab.title.lowercase().replace(" ", "_").replace(".", "")}"),
                     text = {
                         Text(
                             text = tab.title,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             fontFamily = PoppinsFontFamily,
+                            color = if (selected) IndigoPrimary else palette.textMuted,
                             maxLines = 1
-                        )
-                    },
-                    icon = {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.title,
-                            modifier = Modifier.size(18.dp),
-                            tint = if (selected) (if (palette.isDark) Color(0xFFA5B4FC) else IndigoPrimary) else palette.textMuted
                         )
                     }
                 )
@@ -355,75 +391,68 @@ fun SettingsScreen(
                 0 -> GeneralSettingsTab(
                     user = user,
                     progress = progress,
+                    courses = courses,
+                    activeCourseId = activeCourseId,
+                    words = words,
                     isDarkTheme = isDarkTheme,
-                    isFlipAnimationEnabled = isFlipAnimationEnabled,
-                    isFocusMode = isFocusMode,
-                    isHapticEnabled = isHapticEnabled,
                     onToggleDarkTheme = onToggleDarkTheme,
-                    onToggleFlipAnimation = onToggleFlipAnimation,
-                    onToggleFocusMode = onToggleFocusMode,
-                    onToggleHaptic = onToggleHaptic,
                     onEditProfile = { showEditProfileDialog = true },
                     onUpdateProfile = onUpdateProfile,
                     onLogout = onLogout
                 )
-                1 -> FlashcardDesignTab()
-                2 -> WidgetSettingsTab(
-                    courses = courses,
-                    words = words,
-                    selectedCourseIds = selectedCourseIds,
-                    onToggleCourseSelection = onToggleCourseSelection,
-                    onSelectAllCourses = onSelectAllCourses,
-                    onDeselectAllCourses = onDeselectAllCourses,
-                    onRefreshWidget = onRefreshWidget
-                )
-                3 -> NotificationSettingsTab(
-                    words = words,
-                    courses = courses,
-                    selectedCourseIds = selectedCourseIds
-                )
-                4 -> CoursesSettingsTab(
+                1 -> SettingsContentLibraryTab(
+                    initialSection = initialLibrarySection,
                     courses = courses,
                     activeCourseId = activeCourseId,
-                    selectedCourseIds = selectedCourseIds,
                     words = words,
                     questions = questions,
+                    articles = articles,
+                    books = books,
                     isSyncingDrive = isSyncingDrive,
-                    driveSyncSummary = driveSyncSummary,
-                    driveCourses = driveCourses,
-                    isRefreshingDriveCourses = isRefreshingDriveCourses,
-                    downloadingCourseFileIds = downloadingCourseFileIds,
-                    onRefreshDriveCourses = onRefreshDriveCourses,
-                    onDownloadDriveCourse = onDownloadDriveCourse,
-                    onToggleCourseSelection = onToggleCourseSelection,
-                    onSelectAllCourses = onSelectAllCourses,
-                    onDeselectAllCourses = onDeselectAllCourses,
+                    isSyncingQB = isSyncingQB,
+                    isSyncingArticles = isSyncingArticles,
                     onSelectCourse = onSelectCourse,
+                    onCreateCourse = { title, desc -> onCreateCourse(title, desc, null, false) },
+                    onUpdateCourse = onUpdateCourse,
                     onDeleteCourse = onDeleteCourse,
-                    onCreateCourseClick = { showCreateCourseDialog = true },
-                    onEditCourseClick = { courseBeingEdited = it },
+                    onSyncCourses = onSyncCoursesDirect,
                     onBatchImportClick = { batchFilePicker.launch("*/*") },
-                    onDriveSyncClick = { showDriveSyncDialog = true },
-                    onClearDriveSummary = onClearDriveSummary,
                     onAddWordClick = { showAddWordDialog = true },
                     onEditWordClick = { wordBeingEdited = it },
-                    onDeleteWord = onDeleteWord,
-                    onDeleteWords = onDeleteWords,
-                    onUpdateGroupForWords = onUpdateGroupForWords,
-                    onMoveWordsToCourse = onMoveWordsToCourse,
                     onUpdateStatusForWords = onUpdateStatusForWords,
                     onReportWord = onReportWord,
+                    onDeleteWord = onDeleteWord,
+                    onSyncQuestionBank = onSyncQuestionBankDirect,
+                    onImportQBFileClick = { qbFilePicker.launch("*/*") },
+                    onUpdateQuestion = onUpdateQuestion,
+                    onUpdateQuestionStatus = onUpdateQuestionStatus,
                     onDeleteQuestion = onDeleteQuestion,
+                    onRenameQuestionBank = onRenameQuestionBank,
+                    onDeleteQuestionBank = onDeleteQuestionBank,
                     onClearAllQB = onClearAllQB,
-                    onImportQBClick = { showQbSyncDialog = true },
-                    onImportQBFileClick = { qbFilePicker.launch("*/*") }
+                    onSyncArticles = onSyncArticles,
+                    onOpenArticle = onOpenArticle,
+                    onDeleteArticle = onDeleteArticle,
+                    onOpenBook = onOpenBook,
+                    onReindexBook = onReindexBook,
+                    onDeleteBook = onDeleteBook
                 )
-                5 -> BackupSettingsTab(
+                2 -> WidgetsAndAlertsTab(
+                    courses = courses,
+                    words = words,
+                    onRefreshWidget = onRefreshWidget
+                )
+                3 -> BackupSettingsTab(
+                    user = user,
                     progress = progress,
                     backupDirectoryPath = backupDirectoryPath,
                     customBackupTreeUri = customBackupTreeUri,
                     courses = courses,
                     words = words,
+                    isSyncingCloud = isSyncingCloud,
+                    lastCloudSyncAt = lastCloudSyncAt,
+                    onSyncCloudNow = onSyncCloudNow,
+                    onSignInFromGuest = onLogout,
                     onSelectFolder = { folderPickerLauncher.launch(null) },
                     onManualBackup = onManualBackup,
                     onBackupToDriveDirect = onBackupToDriveDirect,
@@ -434,7 +463,14 @@ fun SettingsScreen(
                     onResetData = { showResetConfirmDialog = true },
                     onImportQBClick = { showQbSyncDialog = true },
                     onExportQBProgress = { qbProgressExportLauncher.launch("qb_progress_${System.currentTimeMillis()}.json") },
-                    onRestoreQBProgress = { qbProgressRestoreLauncher.launch(arrayOf("application/json", "text/*", "*/*")) }
+                    onRestoreQBProgress = { qbProgressRestoreLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+                    googleDriveBackupState = googleDriveBackupState,
+                    onConnectGoogleDrive = onConnectGoogleDrive,
+                    onDisconnectGoogleDrive = onDisconnectGoogleDrive,
+                    onToggleAutoDriveBackup = onToggleAutoDriveBackup,
+                    onToggleAutoDriveRestorePrompt = onToggleAutoDriveRestorePrompt,
+                    onBackupToGoogleDriveNow = onBackupToGoogleDriveNow,
+                    onCheckRestoreFromGoogleDrive = onCheckRestoreFromGoogleDrive
                 )
             }
         }
@@ -530,17 +566,19 @@ fun SettingsScreen(
     if (showRestoreDialog) {
         AlertDialog(
             onDismissRequest = { showRestoreDialog = false },
-            shape = RoundedCornerShape(20.dp),
-            title = { Text("Paste JSON Backup", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            title = { Text("Paste JSON Backup", fontWeight = FontWeight.SemiBold, fontSize = 16.sp) },
             text = {
-                OutlinedTextField(
-                    value = restoreText,
-                    onValueChange = { restoreText = it },
-                    placeholder = { Text("Paste JSON string here...", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth().height(160.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    textStyle = LocalTextStyle.current.copy(fontSize = 11.5.sp)
-                )
+                Column {
+                    TextField(
+                        value = restoreText,
+                        onValueChange = { restoreText = it },
+                        placeholder = { Text("Paste JSON string here...", fontSize = 13.sp, color = palette.textMuted) },
+                        modifier = Modifier.fillMaxWidth().height(150.dp),
+                        colors = minimalTextFieldColors(palette),
+                        textStyle = LocalTextStyle.current.copy(fontSize = 12.5.sp)
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.border.copy(alpha = 0.5f))
+                }
             },
             confirmButton = {
                 Button(
@@ -551,14 +589,14 @@ fun SettingsScreen(
                             restoreText = ""
                         }
                     },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Restore")
+                    Text("Restore", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRestoreDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showRestoreDialog = false }) { Text("Cancel", color = palette.textMuted) }
             }
         )
     }
@@ -566,9 +604,9 @@ fun SettingsScreen(
     if (showResetConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showResetConfirmDialog = false },
-            shape = RoundedCornerShape(20.dp),
-            title = { Text("Reset to Sample Data", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFFE11D48)) },
-            text = { Text("Reset all courses, words, and question banks back to default sample content? Custom progress will be replaced.", fontSize = 12.5.sp) },
+            containerColor = palette.surface,
+            title = { Text("Reset to Sample Data", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color(0xFFDC2626)) },
+            text = { Text("Reset all courses, words, and question banks back to default sample content? Custom progress will be replaced.", fontSize = 13.sp, color = palette.textSecondary) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -576,14 +614,14 @@ fun SettingsScreen(
                         showResetConfirmDialog = false
                         Toast.makeText(context, "Data reset to sample", Toast.LENGTH_SHORT).show()
                     },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48))
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Reset")
+                    Text("Reset", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showResetConfirmDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showResetConfirmDialog = false }) { Text("Cancel", color = palette.textMuted) }
             }
         )
     }
@@ -596,26 +634,24 @@ fun SettingsScreen(
 private fun GeneralSettingsTab(
     user: UserSession?,
     progress: UserProgressEntity?,
+    courses: List<CourseEntity>,
+    activeCourseId: String,
+    words: List<VocabularyWordEntity>,
     isDarkTheme: Boolean,
-    isFlipAnimationEnabled: Boolean,
-    isFocusMode: Boolean,
-    isHapticEnabled: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
-    onToggleFlipAnimation: (Boolean) -> Unit,
-    onToggleFocusMode: (Boolean) -> Unit,
-    onToggleHaptic: (Boolean) -> Unit,
     onEditProfile: () -> Unit,
     onUpdateProfile: (String, String?, String, Int, String) -> Unit,
     onLogout: () -> Unit
 ) {
     val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             onUpdateProfile(
-                user?.displayName ?: "User #1235",
+                user?.displayName ?: "Guest",
                 uri.toString(),
                 user?.targetExam ?: "GRE / IELTS",
                 user?.dailyWordGoal ?: 20,
@@ -624,611 +660,370 @@ private fun GeneralSettingsTab(
         }
     }
 
+    val accountSubtitle = when {
+        user?.authMethod == "email" && !user.email.isNullOrBlank() -> user.email
+        user?.authMethod == "phone" && user.phoneNumber.isNotBlank() -> user.phoneNumber
+        user?.isGoogleUser == true -> user.email ?: "Google account"
+        user?.isGuest == true -> "Guest session"
+        else -> user?.email ?: "Local account"
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(palette.background)
+            .padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(vertical = 16.dp)
     ) {
-        // Centered Beautiful Minimal Profile Section
+        // Minimal borderless Profile header
         item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border),
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("centered_profile_section")
+                    .padding(bottom = 18.dp)
+                    .testTag("centered_profile_section"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 20.dp, horizontal = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    // Centered Profile Avatar with Photo Picker overlay
-                    Box(
-                        modifier = Modifier.size(94.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .size(86.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                            shape = CircleShape,
-                            color = if (palette.isDark) Color(0xFF1E293B) else IndigoLight,
-                            border = BorderStroke(2.dp, IndigoPrimary)
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (!user?.avatarUri.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = user.avatarUri,
-                                        contentDescription = "Profile Photo",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                } else {
-                                    Text(
-                                        text = (user?.displayName?.take(1) ?: "U").uppercase(),
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 32.sp,
-                                        color = IndigoPrimary
-                                    )
-                                }
-                            }
-                        }
-
-                        // Floating Camera Badge Button
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(30.dp)
-                                .clickable {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                            shape = CircleShape,
-                            color = IndigoPrimary,
-                            border = BorderStroke(2.dp, palette.surface),
-                            shadowElevation = 3.dp
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                Icon(
-                                    imageVector = Icons.Default.CameraAlt,
-                                    contentDescription = "Add or change profile picture",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Display Name (Clickable to Edit Profile)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onEditProfile() }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = user?.displayName ?: "Learner",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    if (!user?.avatarUri.isNullOrBlank()) {
+                        AsyncImage(
+                            model = user.avatarUri,
+                            contentDescription = "Profile photo",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
                         )
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit Profile",
-                            tint = IndigoPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Quick Stats Badges
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StatPill(
-                    icon = Icons.Default.LocalFireDepartment,
-                    title = "Streak",
-                    value = "${progress?.streakDays ?: 1}d",
-                    tint = AmberWarning,
-                    modifier = Modifier.weight(1f)
-                )
-                StatPill(
-                    icon = Icons.Default.CheckCircle,
-                    title = "Mastered",
-                    value = "${progress?.knowCount ?: 0}",
-                    tint = EmeraldSuccess,
-                    modifier = Modifier.weight(1f)
-                )
-                StatPill(
-                    icon = Icons.Default.MilitaryTech,
-                    title = "Score",
-                    value = "${progress?.quizTotalScore ?: 0}",
-                    tint = IndigoPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        // Appearance & Behavior Settings
-        item {
-            Text(
-                text = "Preferences",
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
-                color = palette.textPrimary,
-                modifier = Modifier.padding(start = 2.dp, bottom = 2.dp)
-            )
-        }
-
-        item {
-            val context = LocalContext.current
-            val prefs = remember { context.getSharedPreferences("general_user_settings", Context.MODE_PRIVATE) }
-            var autoPlayAudio by remember { mutableStateOf(prefs.getBoolean("auto_play_audio", false)) }
-            var speechRate by remember { mutableStateOf(prefs.getString("speech_rate", "1.0x") ?: "1.0x") }
-            var dailyGoal by remember(user?.dailyWordGoal) { mutableIntStateOf(user?.dailyWordGoal ?: 20) }
-            var cardReviewStyle by remember { mutableStateOf(prefs.getString("card_review_style", "Normal") ?: "Normal") }
-
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border)
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
-                    SettingSwitchRow(
-                        icon = Icons.Default.DarkMode,
-                        title = "Dark Theme",
-                        checked = isDarkTheme,
-                        onCheckedChange = onToggleDarkTheme
-                    )
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-                    SettingSwitchRow(
-                        icon = Icons.Default.FlipCameraAndroid,
-                        title = "Card Flip Animation",
-                        checked = isFlipAnimationEnabled,
-                        onCheckedChange = onToggleFlipAnimation
-                    )
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-                    SettingSwitchRow(
-                        icon = Icons.Default.Vibration,
-                        title = "Haptic Feedback",
-                        checked = isHapticEnabled,
-                        onCheckedChange = onToggleHaptic
-                    )
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-                    SettingSwitchRow(
-                        icon = Icons.Default.VisibilityOff,
-                        title = "Focus Mode",
-                        checked = isFocusMode,
-                        onCheckedChange = onToggleFocusMode
-                    )
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // Auto Pronounce Audio Toggle
-                    SettingSwitchRow(
-                        icon = Icons.Default.VolumeUp,
-                        title = "Auto Pronounce Audio",
-                        checked = autoPlayAudio,
-                        onCheckedChange = {
-                            autoPlayAudio = it
-                            prefs.edit().putBoolean("auto_play_audio", it).apply()
-                        }
-                    )
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // Pronunciation Speed Control with Segmented Buttons
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(palette.textMuted.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Speed, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(18.dp))
-                            Text("Speech Speed", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("0.8x", "1.0x", "1.2x").forEach { speed ->
-                                val isSelected = speechRate == speed
-                                Surface(
-                                    onClick = {
-                                        speechRate = speed
-                                        prefs.edit().putString("speech_rate", speed).apply()
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isSelected) IndigoPrimary else palette.cardBorder.copy(alpha = 0.3f),
-                                    modifier = Modifier.height(28.dp)
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = speed,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (isSelected) Color.White else palette.textPrimary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // Daily Target Stepper Buttons (- / +)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(Icons.Default.Flag, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(18.dp))
-                            Column {
-                                Text("Daily Word Goal", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                Text("$dailyGoal words / day", fontSize = 11.sp, color = palette.textMuted)
-                            }
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            FilledTonalIconButton(
-                                onClick = {
-                                    if (dailyGoal > 5) {
-                                        dailyGoal -= 5
-                                        onUpdateProfile(
-                                            user?.displayName ?: "User #1235",
-                                            user?.avatarUri,
-                                            user?.targetExam ?: "GRE / IELTS",
-                                            dailyGoal,
-                                            user?.bio ?: ""
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.size(28.dp),
-                                shape = CircleShape
-                            ) {
-                                Icon(Icons.Default.Remove, contentDescription = "Decrease", modifier = Modifier.size(14.dp))
-                            }
                             Text(
-                                text = "$dailyGoal",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = IndigoPrimary,
-                                modifier = Modifier.padding(horizontal = 4.dp)
+                                text = (user?.displayName?.take(1) ?: "U").uppercase(),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 24.sp,
+                                color = palette.textPrimary
                             )
-                            FilledTonalIconButton(
-                                onClick = {
-                                    if (dailyGoal < 100) {
-                                        dailyGoal += 5
-                                        onUpdateProfile(
-                                            user?.displayName ?: "User #1235",
-                                            user?.avatarUri,
-                                            user?.targetExam ?: "GRE / IELTS",
-                                            dailyGoal,
-                                            user?.bio ?: ""
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.size(28.dp),
-                                shape = CircleShape
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "Increase", modifier = Modifier.size(14.dp))
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // Review Priority Mode with Buttons
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(Icons.Default.Psychology, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(18.dp))
-                            Text("Learning Style", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("Normal", "Spaced", "Intense").forEach { style ->
-                                val isSelected = cardReviewStyle == style
-                                Surface(
-                                    onClick = {
-                                        cardReviewStyle = style
-                                        prefs.edit().putString("card_review_style", style).apply()
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isSelected) IndigoPrimary else palette.cardBorder.copy(alpha = 0.3f),
-                                    modifier = Modifier.height(28.dp)
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = style,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (isSelected) Color.White else palette.textPrimary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // Question Sheet Font Size Control
-                    val qbPrefs = remember { context.getSharedPreferences("qb_typography_settings", Context.MODE_PRIVATE) }
-                    var qbFontSize by remember { mutableFloatStateOf(qbPrefs.getFloat("qb_q_font_size", 16f)) }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(Icons.Default.FormatSize, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(18.dp))
-                            Text("Question Sheet Font Size", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            FilledTonalIconButton(
-                                onClick = {
-                                    if (qbFontSize > 12f) {
-                                        qbFontSize -= 1f
-                                        qbPrefs.edit().putFloat("qb_q_font_size", qbFontSize).apply()
-                                    }
-                                },
-                                modifier = Modifier.size(28.dp),
-                                shape = CircleShape
-                            ) {
-                                Icon(Icons.Default.Remove, contentDescription = "Decrease", modifier = Modifier.size(14.dp))
-                            }
-                            Text(
-                                text = "${qbFontSize.toInt()} sp",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp,
-                                color = IndigoPrimary,
-                                modifier = Modifier.widthIn(min = 40.dp),
-                                textAlign = TextAlign.Center
-                            )
-                            FilledTonalIconButton(
-                                onClick = {
-                                    if (qbFontSize < 26f) {
-                                        qbFontSize += 1f
-                                        qbPrefs.edit().putFloat("qb_q_font_size", qbFontSize).apply()
-                                    }
-                                },
-                                modifier = Modifier.size(28.dp),
-                                shape = CircleShape
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "Increase", modifier = Modifier.size(14.dp))
-                            }
                         }
                     }
                 }
-            }
-        }
 
-
-        // Share App (APK File)
-        item {
-            ShareAppApkCard(palette = palette)
-        }
-
-        // Logout
-        item {
-            OutlinedButton(
-                onClick = onLogout,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE11D48)),
-                border = BorderStroke(1.dp, Color(0xFFE11D48).copy(alpha = 0.3f))
-            ) {
-                Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Log Out", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            }
-        }
-    }
-}
-
-// ----------------------------------------------------
-// Swipeable Course Card (Right to Edit, Left to Delete)
-// ----------------------------------------------------
-@Composable
-private fun SwipeableCourseCard(
-    course: CourseEntity,
-    isSelected: Boolean,
-    wordCount: Int,
-    flaggedCount: Int,
-    palette: AppPalette,
-    onClick: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    onManageWords: () -> Unit = {}
-) {
-    val coroutineScope = rememberCoroutineScope()
-    val offsetX = remember { Animatable(0f) }
-    val maxDrag = 140f
-    val triggerThreshold = 75f
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-    ) {
-        // Swipe Reveal Action Background
-        val currentOffset = offsetX.value
-        if (currentOffset != 0f) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        if (currentOffset > 0) IndigoPrimary.copy(alpha = 0.9f)
-                        else Color(0xFFE11D48).copy(alpha = 0.9f)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = user?.displayName ?: "Guest",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    .padding(horizontal = 16.dp),
-                contentAlignment = if (currentOffset > 0) Alignment.CenterStart else Alignment.CenterEnd
-            ) {
-                if (currentOffset > 0) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit", tint = Color.White, modifier = Modifier.size(18.dp))
-                        Text("Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text("Delete", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-        }
-
-        // Foreground Course Card
-        Card(
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = palette.surface
-            ),
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .pointerInput(course.id) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            coroutineScope.launch {
-                                val currentVal = offsetX.value
-                                offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                if (currentVal > triggerThreshold) {
-                                    onEdit()
-                                } else if (currentVal < -triggerThreshold) {
-                                    onDelete()
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            coroutineScope.launch {
-                                offsetX.animateTo(0f)
-                            }
-                        },
-                        onHorizontalDrag = { _, dragAmount ->
-                            coroutineScope.launch {
-                                val newOffset = (offsetX.value + dragAmount).coerceIn(-maxDrag, maxDrag)
-                                offsetX.snapTo(newOffset)
-                            }
-                        }
+                    Text(
+                        text = accountSubtitle,
+                        fontSize = 12.5.sp,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                .clickable { onClick() }
-        ) {
+
+                FilledTonalButton(
+                    onClick = onEditProfile,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                        contentColor = IndigoPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Edit",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        // Clean borderless stats row
+        item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                    .padding(vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                MinimalStatColumn(
+                    value = "${progress?.streakDays ?: 1}d",
+                    label = "Streak",
+                    modifier = Modifier.weight(1f)
+                )
+                MinimalStatColumn(
+                    value = "${progress?.knowCount ?: 0}",
+                    label = "Mastered",
+                    modifier = Modifier.weight(1f)
+                )
+                MinimalStatColumn(
+                    value = "${progress?.quizTotalScore ?: 0}",
+                    label = "Score",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        // Appearance section
+        item {
+            Spacer(modifier = Modifier.height(22.dp))
+            Text(
+                text = "APPEARANCE",
+                fontFamily = PoppinsFontFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.8.sp,
+                color = palette.textMuted,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+            SettingSwitchRow(
+                icon = Icons.Default.DarkMode,
+                title = "Dark Theme",
+                checked = isDarkTheme,
+                onCheckedChange = onToggleDarkTheme
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        // Flashcard Auto Pronunciation (Active course available Place labels multi-selectable grid)
+        item {
+            val ctx = LocalContext.current
+            val activeCourse = remember(courses, activeCourseId) {
+                courses.firstOrNull { it.id == activeCourseId } ?: courses.firstOrNull()
+            }
+            val activeCourseWords = remember(words, activeCourse) {
+                if (activeCourse == null) {
+                    words
+                } else {
+                    val matched = words.filter { it.courseId == activeCourse.id }
+                    matched.ifEmpty { words }
+                }
+            }
+            val availablePlaces = remember(activeCourse, activeCourseWords) {
+                resolveAvailablePlacesForCourse(activeCourse, activeCourseWords)
+            }
+            val labelByPlace = remember(availablePlaces) {
+                availablePlaces.associate { it.placeNumber to it.label }
+            }
+
+            var autoPronounceEnabled by remember {
+                mutableStateOf(AutoPronunciationPrefs.isEnabled(ctx))
+            }
+            var selectedPlaces by remember {
+                mutableStateOf(AutoPronunciationPrefs.getSelectedPlaces(ctx))
+            }
+            val activeSummary = remember(autoPronounceEnabled, selectedPlaces, labelByPlace) {
+                val visibleSelected = selectedPlaces.filter { it in labelByPlace.keys }.sorted()
+                if (!autoPronounceEnabled || visibleSelected.isEmpty()) {
+                    val frontLabel = labelByPlace[1] ?: "Place 1"
+                    "Off · $frontLabel speaks on front, others on back"
+                } else {
+                    val parts = mutableListOf<String>()
+                    if (1 in visibleSelected) {
+                        parts.add("Front: ${labelByPlace[1] ?: "Place 1"}")
+                    }
+                    val backLabels = visibleSelected
+                        .filter { it in 2..6 }
+                        .mapNotNull { labelByPlace[it] }
+                    if (backLabels.isNotEmpty()) {
+                        parts.add("Back: ${backLabels.joinToString(", ")}")
+                    }
+                    parts.joinToString(" · ")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                Text(
+                    text = "FLASHCARD AUDIO",
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                    color = palette.textMuted
+                )
+                if (activeCourse != null) {
+                    Text(
+                        text = activeCourse.title,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 12.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable {
+                        val next = !autoPronounceEnabled
+                        if (next && selectedPlaces.none { it in labelByPlace.keys }) {
+                            val defaultPlace = availablePlaces.firstOrNull()?.placeNumber ?: 1
+                            AutoPronunciationPrefs.setSelectedPlaces(ctx, selectedPlaces + defaultPlace)
+                        }
+                        AutoPronunciationPrefs.setEnabled(ctx, next)
+                        autoPronounceEnabled = AutoPronunciationPrefs.isEnabled(ctx)
+                        selectedPlaces = AutoPronunciationPrefs.getSelectedPlaces(ctx)
+                    }
+                    .padding(vertical = 8.dp)
+                    .testTag("settings_auto_pronunciation_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "Auto Pronunciation",
+                    tint = if (autoPronounceEnabled) IndigoPrimary else palette.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = course.title,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        color = palette.textPrimary,
-                        maxLines = 1,
+                        text = "Auto Pronunciation",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = activeSummary,
+                        fontSize = 11.5.sp,
+                        color = if (autoPronounceEnabled) IndigoPrimary else palette.textMuted,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        Text(
-                            text = "$wordCount words",
-                            fontSize = 11.sp,
-                            color = palette.textMuted
-                        )
-                        if (flaggedCount > 0) {
-                            Text(
-                                text = "🚩 $flaggedCount flagged",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFE11D48)
-                            )
-                        }
-                    }
                 }
+                Switch(
+                    checked = autoPronounceEnabled,
+                    onCheckedChange = { next ->
+                        if (next && selectedPlaces.none { it in labelByPlace.keys }) {
+                            val defaultPlace = availablePlaces.firstOrNull()?.placeNumber ?: 1
+                            AutoPronunciationPrefs.setSelectedPlaces(ctx, selectedPlaces + defaultPlace)
+                        }
+                        AutoPronunciationPrefs.setEnabled(ctx, next)
+                        autoPronounceEnabled = AutoPronunciationPrefs.isEnabled(ctx)
+                        selectedPlaces = AutoPronunciationPrefs.getSelectedPlaces(ctx)
+                    },
+                    modifier = Modifier.testTag("settings_auto_pronunciation_switch")
+                )
+            }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Spacer(modifier = Modifier.height(6.dp))
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+            ) {
+                val adaptiveColumns = when {
+                    availablePlaces.size <= 1 -> 1
+                    availablePlaces.size == 2 || availablePlaces.size == 4 -> 2
+                    maxWidth < 340.dp -> 2
+                    else -> 3
+                }
+                MinimalOptionGrid(
+                    items = availablePlaces,
+                    columns = adaptiveColumns,
+                    itemLabel = { option -> option.label },
+                    itemSubtitle = { option -> if (option.placeNumber == 1) "Front" else "Back" },
+                    isItemSelected = { option -> autoPronounceEnabled && option.placeNumber in selectedPlaces },
+                    onItemClick = { option ->
+                        val (nextEnabled, nextPlaces) = AutoPronunciationPrefs.togglePlace(ctx, option.placeNumber)
+                        autoPronounceEnabled = nextEnabled
+                        selectedPlaces = nextPlaces
+                    },
+                    showCheckWhenSelected = true,
+                    spacing = 8.dp,
+                    minTileHeight = 50.dp,
+                    modifier = Modifier.testTag("settings_auto_pronunciation_places_grid")
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        // Share App (APK File) - borderless flat rows
+        item {
+            Spacer(modifier = Modifier.height(22.dp))
+            ShareAppApkCard(palette = palette, accountEmail = user?.email)
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        // Account / Sign Out
+        item {
+            Spacer(modifier = Modifier.height(22.dp))
+            Text(
+                text = "ACCOUNT",
+                fontFamily = PoppinsFontFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.8.sp,
+                color = palette.textMuted,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            if (user?.isGuest == true) {
+                Button(
+                    onClick = onLogout,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_logout_button")
                 ) {
-                    FilledTonalButton(
-                        onClick = onManageWords,
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = IndigoLight,
-                            contentColor = IndigoPrimary
-                        ),
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(13.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Words", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    Text(
+                        text = "Sign In or Switch Account",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onLogout,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_logout_button")
+                ) {
+                    Icon(Icons.Default.Logout, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Sign Out",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFDC2626)
+                    )
                 }
             }
         }
@@ -1236,190 +1031,30 @@ private fun SwipeableCourseCard(
 }
 
 @Composable
-private fun DriveCourseCard(
-    item: DiscoveredDriveFile,
-    cleanTitle: String,
-    extension: String,
-    isAlreadyAdded: Boolean,
-    isDownloading: Boolean,
-    wordCount: Int?,
-    palette: AppPalette,
-    onAddToList: () -> Unit
+private fun MinimalStatColumn(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = palette.surface,
-        border = BorderStroke(
-            1.dp,
-            if (isAlreadyAdded) EmeraldSuccess.copy(alpha = 0.4f) else palette.border
-        ),
-        modifier = Modifier.fillMaxWidth()
+    val palette = LocalAppPalette.current
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // File Type Avatar / Icon
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (isAlreadyAdded) EmeraldSuccess.copy(alpha = 0.12f)
-                            else IndigoPrimary.copy(alpha = 0.12f)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isAlreadyAdded) Icons.Default.School else Icons.Default.Description,
-                        contentDescription = null,
-                        tint = if (isAlreadyAdded) EmeraldSuccess else IndigoPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = cleanTitle,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.5.sp,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = palette.cardBackground,
-                            border = BorderStroke(0.5.dp, palette.border)
-                        ) {
-                            Text(
-                                text = extension,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.textSecondary,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
-                        }
-                        if (isAlreadyAdded && wordCount != null && wordCount > 0) {
-                            Text(
-                                text = "$wordCount words in course",
-                                fontSize = 11.sp,
-                                color = EmeraldSuccess,
-                                fontWeight = FontWeight.Medium
-                            )
-                        } else {
-                            Text(
-                                text = item.title,
-                                fontSize = 10.5.sp,
-                                color = palette.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            // Action: Downloading state vs Added state vs Add to list
-            if (isDownloading) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(IndigoPrimary.copy(alpha = 0.1f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(13.dp),
-                        strokeWidth = 2.dp,
-                        color = IndigoPrimary
-                    )
-                    Text(
-                        text = "Adding...",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = IndigoPrimary
-                    )
-                }
-            } else if (isAlreadyAdded) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = EmeraldSuccess.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.3f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = null,
-                                tint = EmeraldSuccess,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "Added",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = EmeraldSuccess
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = onAddToList,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(palette.cardBackground)
-                    ) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = "Re-download / update",
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                }
-            } else {
-                Button(
-                    onClick = onAddToList,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(13.dp))
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text(
-                        text = "Add to list",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
+        Text(
+            text = value,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textPrimary
+        )
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            color = palette.textMuted
+        )
     }
 }
+
 
 // ----------------------------------------------------
 // TAB 1: Courses & Content Management
@@ -1768,217 +1403,210 @@ private fun CoursesSettingsTab(
         )
     }
 
+    val dividerColor = palette.border.copy(alpha = 0.45f)
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(vertical = 12.dp)
     ) {
-        // Sub-View Pills (Words and QB)
+        // Minimal underline sub-view tabs
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                SubViewChip(
-                    title = "Words",
-                    icon = Icons.Default.Translate,
-                    selected = contentSubView == "words",
-                    onClick = { contentSubView = "words" }
-                )
-                SubViewChip(
-                    title = "QB",
-                    icon = Icons.Default.HelpOutline,
-                    selected = contentSubView == "qb",
-                    onClick = { contentSubView = "qb" }
-                )
+                listOf("words" to "Words", "qb" to "Question Bank").forEach { (key, label) ->
+                    val selected = contentSubView == key
+                    Column(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable { contentSubView = key },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 14.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) IndigoPrimary else palette.textMuted,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 2.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(40.dp)
+                                .height(2.dp)
+                                .background(if (selected) IndigoPrimary else Color.Transparent)
+                        )
+                    }
+                }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+            Spacer(modifier = Modifier.height(10.dp))
         }
 
         // Sub-View: WORDS
         if (contentSubView == "words") {
-            // Header: Title & Add Word Button
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("Course Vocabulary", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = palette.textPrimary)
-                    }
-                    Button(
+                    Text(
+                        text = "Course Vocabulary (${filteredWords.size})",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = palette.textPrimary
+                    )
+                    FilledTonalButton(
                         onClick = onAddWordClick,
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(32.dp)
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                            contentColor = IndigoPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add Word", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Add Word", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
 
-            // Search Bar & Filter Button Row (Points 2, 4, 5, 6)
+            // Borderless Search Bar & Filter Action
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = wordSearchQuery,
-                        onValueChange = { wordSearchQuery = it },
-                        placeholder = { Text("Search word, meaning...", fontSize = 11.5.sp) },
-                        leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.textMuted)
-                        },
-                        trailingIcon = {
+                val hasActiveFilters = selectedCourseFilterForWords != "all" || selectedGroupFilterForWords != "all" || selectedStatusFilters.isNotEmpty()
+                TextField(
+                    value = wordSearchQuery,
+                    onValueChange = { wordSearchQuery = it },
+                    placeholder = { Text("Search word or meaning...", fontSize = 13.5.sp, color = palette.textMuted.copy(alpha = 0.65f)) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = "Search", modifier = Modifier.size(18.dp), tint = palette.textMuted)
+                    },
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             if (wordSearchQuery.isNotEmpty()) {
-                                IconButton(onClick = { wordSearchQuery = "" }, modifier = Modifier.size(22.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(14.dp))
+                                IconButton(onClick = { wordSearchQuery = "" }, modifier = Modifier.size(40.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                                 }
                             }
-                        },
-                        modifier = Modifier.weight(1f).height(44.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = palette.surface,
-                            unfocusedContainerColor = palette.surface,
-                            focusedBorderColor = IndigoPrimary,
-                            unfocusedBorderColor = palette.border
-                        ),
-                        textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
-                        singleLine = true
-                    )
-
-                    // Filter Icon Button beside search bar
-                    val hasActiveFilters = selectedCourseFilterForWords != "all" || selectedGroupFilterForWords != "all" || selectedStatusFilters.isNotEmpty()
-                    Surface(
-                        onClick = { showFilterDialog = true },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (hasActiveFilters) IndigoPrimary else palette.surface,
-                        border = BorderStroke(1.dp, if (hasActiveFilters) IndigoPrimary else palette.border),
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Icon(
-                                Icons.Default.FilterList,
-                                contentDescription = "Filter",
-                                tint = if (hasActiveFilters) Color.White else palette.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            IconButton(onClick = { showFilterDialog = true }, modifier = Modifier.size(44.dp)) {
+                                Icon(
+                                    Icons.Default.FilterList,
+                                    contentDescription = "Filter",
+                                    tint = if (hasActiveFilters) IndigoPrimary else palette.textMuted,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
-                    }
-                }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                    singleLine = true
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
             }
 
-            // Bulk Action Toolbar Bar (Point 7 - ONLY shown when isSelectionMode is active)
+            // Minimal Bulk Action Bar
             if (isSelectionMode) {
                 item {
                     val allFilteredIds = remember(filteredWords) { filteredWords.map { it.id }.toSet() }
                     val areAllSelected = filteredWords.isNotEmpty() && allFilteredIds.all { it in selectedWordIds }
 
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = IndigoPrimary.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, IndigoPrimary.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.clickable {
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clickable {
                                     selectedWordIds = if (areAllSelected) emptySet() else allFilteredIds
                                 }
-                            ) {
-                                Checkbox(
-                                    checked = areAllSelected,
-                                    onCheckedChange = { checked ->
-                                        selectedWordIds = if (checked) allFilteredIds else emptySet()
-                                    },
-                                    modifier = Modifier.size(20.dp),
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = IndigoPrimary,
-                                        uncheckedColor = palette.textMuted
-                                    )
+                        ) {
+                            Checkbox(
+                                checked = areAllSelected,
+                                onCheckedChange = null,
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = IndigoPrimary,
+                                    uncheckedColor = palette.textMuted
                                 )
-                                Text(
-                                    text = if (selectedWordIds.isEmpty()) "Select All (${filteredWords.size})" else "${selectedWordIds.size} / ${filteredWords.size} Selected",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IndigoPrimary
-                                )
-                            }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (selectedWordIds.isEmpty()) "All (${filteredWords.size})" else "${selectedWordIds.size} selected",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary
+                            )
+                        }
 
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (selectedWordIds.isNotEmpty()) {
-                                    Button(
-                                        onClick = { showBulkEditDialog = true },
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(13.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Edit (${selectedWordIds.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-
-                                    Button(
-                                        onClick = { showBulkDeleteConfirm = true },
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(13.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Delete", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        isSelectionMode = false
-                                        selectedWordIds = emptySet()
-                                    },
-                                    modifier = Modifier.size(26.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (selectedWordIds.isNotEmpty()) {
+                                FilledTonalButton(
+                                    onClick = { showBulkEditDialog = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                                        contentColor = IndigoPrimary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 40.dp)
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Exit Selection Mode", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                                    Text("Edit", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                                 }
+                                OutlinedButton(
+                                    onClick = { showBulkDeleteConfirm = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 40.dp)
+                                ) {
+                                    Text("Delete", fontSize = 12.5.sp, color = Color(0xFFDC2626), fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    isSelectionMode = false
+                                    selectedWordIds = emptySet()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)
+                            ) {
+                                Text("Done", fontSize = 12.5.sp, color = palette.textSecondary)
                             }
                         }
                     }
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
                 }
             }
 
-            // Word Cards List
             if (filteredWords.isEmpty()) {
                 item {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.surface,
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.LayersClear, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(36.dp))
-                            Text("No words match this filter", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.textPrimary)
-                            Text("Try changing the filter options or search query.", fontSize = 11.sp, color = palette.textMuted)
-                        }
+                        Text("No matching words", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = palette.textPrimary)
+                        Text("Try adjusting the search or filters.", fontSize = 12.5.sp, color = palette.textMuted)
                     }
                 }
             } else {
@@ -2002,9 +1630,10 @@ private fun CoursesSettingsTab(
                         onEdit = { onEditWordClick(word) },
                         onDelete = { wordPendingDeletion = word },
                         onToggleFlag = {
-                            onReportWord(word.id, !word.isReported, if (!word.isReported) "User flagged in list" else null)
+                            onReportWord(word.id, !word.isReported, if (!word.isReported) "Flagged in list" else null)
                         }
                     )
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
                 }
             }
         }
@@ -2013,160 +1642,174 @@ private fun CoursesSettingsTab(
         if (contentSubView == "qb") {
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Question Bank", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = palette.textPrimary)
+                        Text("Question Bank", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = palette.textPrimary)
                         Text(
-                            text = "${questions.size} questions available",
-                            fontSize = 11.sp,
+                            text = "${questions.size} questions",
+                            fontSize = 12.sp,
                             color = palette.textMuted
                         )
                     }
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Link Import Button
-                        Button(
+                        FilledTonalButton(
                             onClick = onImportQBClick,
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp)
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                                contentColor = IndigoPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 40.dp)
                         ) {
-                            Icon(Icons.Default.Link, contentDescription = "Add Link", modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add Link", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Link", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                         }
-
-                        // File Import Button
-                        IconButton(
+                        OutlinedButton(
                             onClick = onImportQBFileClick,
-                            modifier = Modifier.size(34.dp).clip(CircleShape).background(palette.surface)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 40.dp)
                         ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = "Import File", tint = IndigoPrimary, modifier = Modifier.size(16.dp))
+                            Text("File", fontSize = 12.5.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
                         }
-
                         if (questions.isNotEmpty()) {
-                            IconButton(
+                            OutlinedButton(
                                 onClick = { showClearAllQBConfirm = true },
-                                modifier = Modifier.size(34.dp).clip(CircleShape).background(palette.surface)
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)
                             ) {
-                                Icon(Icons.Default.DeleteSweep, contentDescription = "Clear All", tint = Color(0xFFE11D48), modifier = Modifier.size(16.dp))
+                                Text("Clear", fontSize = 12.5.sp, color = Color(0xFFDC2626), fontWeight = FontWeight.Medium)
                             }
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
             }
 
             if (questions.isEmpty()) {
                 item {
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = palette.surface),
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 36.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(Icons.Default.HelpOutline, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(36.dp))
-                            Text(
-                                "Question Bank is Empty",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = palette.textPrimary
-                            )
-                            Text(
-                                "Google Drive, Google Sheets, বা সরাসরি CSV/JSON লিঙ্ক এড করে কুইজ ও গেমসের প্রশ্ন ইম্পোর্ট করুন।",
-                                fontSize = 12.sp,
-                                color = palette.textSecondary,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = onImportQBClick,
-                                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Add QB Link", fontSize = 12.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = onImportQBFileClick,
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("From File", fontSize = 12.sp)
-                                }
+                        Text(
+                            text = "Question Bank is empty",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = "Import quiz questions from a Google Drive, Google Sheets, CSV/JSON link, or local file.",
+                            fontSize = 12.5.sp,
+                            color = palette.textMuted,
+                            textAlign = TextAlign.Center
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = onImportQBClick,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text("Add Link", color = Color.White, fontWeight = FontWeight.Medium)
+                            }
+                            OutlinedButton(
+                                onClick = onImportQBFileClick,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text("Choose File", color = IndigoPrimary, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
                 }
             } else {
-                // Search box
                 item {
-                    OutlinedTextField(
+                    TextField(
                         value = qbSearchQuery,
                         onValueChange = { qbSearchQuery = it },
-                        placeholder = { Text("Search question or answer...", fontSize = 11.sp) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        placeholder = { Text("Search question or answer...", fontSize = 13.5.sp, color = palette.textMuted.copy(alpha = 0.65f)) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", tint = palette.textMuted, modifier = Modifier.size(18.dp)) },
                         trailingIcon = {
                             if (qbSearchQuery.isNotBlank()) {
-                                IconButton(onClick = { qbSearchQuery = "" }, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(14.dp))
+                                IconButton(onClick = { qbSearchQuery = "" }, modifier = Modifier.size(44.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                                 }
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = minimalTextFieldColors(palette),
+                        textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                        singleLine = true
                     )
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
                 }
 
                 val filtered = if (qbSearchQuery.isBlank()) questions else questions.filter {
                     it.question.contains(qbSearchQuery, ignoreCase = true) ||
-                            it.answer.contains(qbSearchQuery, ignoreCase = true) ||
-                            (!it.explanation.isNullOrBlank() && it.explanation.contains(qbSearchQuery, ignoreCase = true)) ||
-                            (!it.filter1.isNullOrBlank() && it.filter1.contains(qbSearchQuery, ignoreCase = true))
+                        it.answer.contains(qbSearchQuery, ignoreCase = true) ||
+                        (!it.explanation.isNullOrBlank() && it.explanation.contains(qbSearchQuery, ignoreCase = true)) ||
+                        (!it.filter1.isNullOrBlank() && it.filter1.contains(qbSearchQuery, ignoreCase = true))
                 }
 
                 items(filtered.take(60), key = { it.id }) { q ->
-                    Card(
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = palette.surface),
-                        border = BorderStroke(1.dp, palette.border)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(q.question, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Ans: ${q.answer}", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = EmeraldSuccess)
-                                    if (!q.filter1.isNullOrBlank()) {
-                                        Text("• ${q.filter1}", fontSize = 10.sp, color = palette.textMuted)
-                                    }
-                                }
-                                if (!q.explanation.isNullOrBlank()) {
-                                    Text(q.explanation, fontSize = 10.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = q.question,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.5.sp,
+                                color = palette.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Ans: ${q.answer}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = EmeraldSuccess)
+                                if (!q.filter1.isNullOrBlank()) {
+                                    Text("• ${q.filter1}", fontSize = 11.5.sp, color = palette.textMuted)
                                 }
                             }
-                            IconButton(onClick = { onDeleteQuestion(q.id) }, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFE11D48), modifier = Modifier.size(14.dp))
+                            if (!q.explanation.isNullOrBlank()) {
+                                Text(
+                                    text = q.explanation,
+                                    fontSize = 11.5.sp,
+                                    color = palette.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
+                        IconButton(onClick = { onDeleteQuestion(q.id) }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete question", tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                        }
                     }
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
                 }
             }
         }
@@ -2199,37 +1842,269 @@ private fun CoursesSettingsTab(
 }
 
 // ----------------------------------------------------
-// TAB 2: Homescreen Widgets & System Control
+// TAB 1: Unified Widgets & Alerts (Independent Systems)
 // ----------------------------------------------------
 @Composable
-private fun WidgetSettingsTab(
+private fun WidgetsAndAlertsTab(
     courses: List<CourseEntity>,
     words: List<VocabularyWordEntity>,
+    onRefreshWidget: () -> Unit
+) {
+    val palette = LocalAppPalette.current
+    var activeChannel by remember { mutableIntStateOf(0) }
+    val channelTabs = listOf("Daily Widget", "Confusion Widget", "Word Alerts")
+    val dividerColor = palette.border.copy(alpha = 0.45f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+    ) {
+        // Minimal iOS-like 3-channel switcher (keeps each system clearly separated)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            channelTabs.forEachIndexed { idx, label ->
+                val selected = activeChannel == idx
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { activeChannel = idx }
+                        .testTag("widget_alert_subtab_$idx"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontFamily = PoppinsFontFamily,
+                        color = if (selected) IndigoPrimary else palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.7f)
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) IndigoPrimary else Color.Transparent)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+        when (activeChannel) {
+            0 -> DailyWidgetSettingsPanel(
+                courses = courses,
+                words = words,
+                onRefreshWidget = onRefreshWidget
+            )
+            1 -> ConfusionWidgetSettingsPanel(
+                courses = courses,
+                words = words
+            )
+            else -> WordAlertsSettingsPanel(
+                courses = courses,
+                words = words
+            )
+        }
+    }
+}
+
+private fun filterWordsPool(
+    words: List<VocabularyWordEntity>,
+    courseIds: Set<String>,
+    tagFilters: Set<String>
+): List<VocabularyWordEntity> {
+    val byCourse = if (courseIds.isNotEmpty()) {
+        val matched = words.filter { it.courseId in courseIds }
+        matched.ifEmpty { emptyList() }
+    } else {
+        words
+    }
+    return if (tagFilters.isNotEmpty()) {
+        byCourse.filter { word ->
+            tagFilters.any { tag ->
+                if (tag == "flagged") word.isReported else word.status.equals(tag, ignoreCase = true)
+            }
+        }
+    } else {
+        byCourse
+    }
+}
+
+@Composable
+private fun IndependentStatusAndCourseFilterSection(
+    courses: List<CourseEntity>,
+    words: List<VocabularyWordEntity>,
+    selectedStatusFilters: Set<String>,
+    onStatusFiltersChange: (Set<String>) -> Unit,
     selectedCourseIds: Set<String>,
-    onToggleCourseSelection: (String) -> Unit,
-    onSelectAllCourses: () -> Unit,
-    onDeselectAllCourses: () -> Unit,
+    onCourseIdsChange: (Set<String>) -> Unit,
+    poolLabel: String,
+    testTagPrefix: String
+) {
+    val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
+    val matchingCount = remember(words, selectedCourseIds, selectedStatusFilters) {
+        filterWordsPool(words, selectedCourseIds, selectedStatusFilters).size
+    }
+
+    Spacer(modifier = Modifier.height(20.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        MinimalSettingsSectionHeader("STATUS FILTER")
+        if (selectedStatusFilters.isNotEmpty()) {
+            Text(
+                text = "Clear",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = IndigoPrimary,
+                modifier = Modifier
+                    .padding(bottom = 6.dp)
+                    .clickable { onStatusFiltersChange(emptySet()) }
+            )
+        }
+    }
+
+    MinimalStatusIconRow(
+        options = buildStandardStatusOptions(
+            unratedColor = palette.textPrimary,
+            includeAll = true,
+            includeFlagged = true
+        ),
+        isOptionSelected = { key ->
+            if (key == "all") selectedStatusFilters.isEmpty() else key in selectedStatusFilters
+        },
+        onSelect = { key ->
+            val newFilters = if (key == "all") {
+                emptySet()
+            } else {
+                if (key in selectedStatusFilters) selectedStatusFilters - key else selectedStatusFilters + key
+            }
+            onStatusFiltersChange(newFilters)
+        },
+        buttonHeight = 44.dp,
+        spacing = 8.dp,
+        modifier = Modifier
+            .padding(vertical = 6.dp)
+            .testTag("${testTagPrefix}_status_filter")
+    )
+    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+    Spacer(modifier = Modifier.height(20.dp))
+    MinimalSettingsSectionHeader("COURSES · $matchingCount $poolLabel")
+
+    var isCoursesExpanded by remember { mutableStateOf(false) }
+    val selectedCount = selectedCourseIds.size
+    val summaryText = when {
+        courses.isEmpty() -> "No courses"
+        selectedCount == 0 -> "All courses"
+        selectedCount >= courses.size -> "All ${courses.size}"
+        else -> "$selectedCount of ${courses.size}"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable { isCoursesExpanded = !isCoursesExpanded }
+            .padding(vertical = 8.dp)
+            .testTag("${testTagPrefix}_courses_toggle"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("Included Courses", fontSize = 14.sp, color = palette.textPrimary)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(summaryText, fontSize = 13.sp, color = palette.textMuted)
+            Icon(
+                imageVector = if (isCoursesExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = if (isCoursesExpanded) "Collapse" else "Expand",
+                tint = palette.textMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+
+    AnimatedVisibility(
+        visible = isCoursesExpanded,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val allSelected = selectedCourseIds.isEmpty()
+            MinimalAllToggleTile(
+                label = "All Courses",
+                selected = allSelected,
+                onClick = {
+                    onCourseIdsChange(emptySet())
+                }
+            )
+
+            if (courses.isEmpty()) {
+                Text(
+                    text = "No courses in library",
+                    fontSize = 12.5.sp,
+                    color = palette.textMuted,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                MinimalOptionGrid(
+                    items = courses,
+                    columns = 2,
+                    itemLabel = { it.title },
+                    itemSubtitle = { course -> "${words.count { it.courseId == course.id }} words" },
+                    isItemSelected = { it.id in selectedCourseIds },
+                    onItemClick = { course ->
+                        val nextSet = if (course.id in selectedCourseIds) {
+                            selectedCourseIds - course.id
+                        } else {
+                            selectedCourseIds + course.id
+                        }
+                        onCourseIdsChange(nextSet)
+                    },
+                    showCheckWhenSelected = true,
+                    minTileHeight = 46.dp
+                )
+            }
+        }
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+}
+
+@Composable
+private fun DailyWidgetSettingsPanel(
+    courses: List<CourseEntity>,
+    words: List<VocabularyWordEntity>,
     onRefreshWidget: () -> Unit
 ) {
     val context = LocalContext.current
     val palette = LocalAppPalette.current
-    val coroutineScope = rememberCoroutineScope()
     val widgetPrefs = remember { context.getSharedPreferences(DailyVocabWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE) }
+    val dividerColor = palette.border.copy(alpha = 0.45f)
 
-    // --- Confusion Set Widget System Control State ---
-    var cAutoShuffle by remember { mutableStateOf(ConfusionSetWidgetProvider.isAutoShuffleEnabled(context)) }
-    var cIntervalSec by remember { mutableIntStateOf(ConfusionSetWidgetProvider.getShuffleIntervalSeconds(context)) }
-    var cThreshold by remember { mutableIntStateOf(ConfusionSetWidgetProvider.getMinSimilarityThreshold(context)) }
-    var cMaxWords by remember { mutableIntStateOf(ConfusionSetWidgetProvider.getMaxWordsPerGroup(context)) }
-    var cShowMeaning by remember { mutableStateOf(ConfusionSetWidgetProvider.isShowMeaning(context)) }
-    var cColorByStatus by remember { mutableStateOf(ConfusionSetWidgetProvider.isColorByStatus(context)) }
-    var isRecomputingConfusion by remember { mutableStateOf(false) }
-    var cachedConfusionGroupCount by remember { mutableIntStateOf(ConfusionSetCacheManager.getCachedGroupsForWidget(context).size) }
-
-    // --- Daily Vocab Widget State ---
-    var selectedStatusFilters by remember {
-        mutableStateOf(DailyVocabWidgetProvider.getSelectedTagFilters(context))
-    }
+    var selectedCourseIds by remember { mutableStateOf(DailyVocabWidgetProvider.getSelectedCourseIds(context)) }
+    var selectedStatusFilters by remember { mutableStateOf(DailyVocabWidgetProvider.getSelectedTagFilters(context)) }
     var selectedFontSize by remember {
         mutableStateOf(widgetPrefs.getString(DailyVocabWidgetProvider.KEY_WIDGET_FONT_SIZE, "medium") ?: "medium")
     }
@@ -2242,15 +2117,21 @@ private fun WidgetSettingsTab(
     var selectedPlace2Delay by remember {
         mutableFloatStateOf(widgetPrefs.getFloat(DailyVocabWidgetProvider.KEY_PLACE2_DELAY_SECONDS, 1.0f))
     }
+    var selectedWidgetTheme by remember { mutableStateOf(DailyVocabWidgetProvider.getWidgetTheme(context)) }
+    var previewWordIdx by remember { mutableIntStateOf(0) }
 
-    fun persistDailyVocabSettings(
+    fun persistDailyWidget(
+        newCourseIds: Set<String> = selectedCourseIds,
         newStatusFilters: Set<String> = selectedStatusFilters,
         newFontSize: String = selectedFontSize,
         newWidgetSize: String = selectedWidgetSize,
         newRotate10s: Boolean = rotate10s,
-        newPlace2Delay: Float = selectedPlace2Delay
+        newPlace2Delay: Float = selectedPlace2Delay,
+        newTheme: String = selectedWidgetTheme
     ) {
+        DailyVocabWidgetProvider.saveSelectedCourseIds(context, newCourseIds)
         DailyVocabWidgetProvider.saveSelectedTagFilters(context, newStatusFilters)
+        DailyVocabWidgetProvider.saveWidgetTheme(context, newTheme)
         widgetPrefs.edit()
             .putString(DailyVocabWidgetProvider.KEY_WIDGET_FONT_SIZE, newFontSize)
             .putString(DailyVocabWidgetProvider.KEY_WIDGET_SIZE, newWidgetSize)
@@ -2261,888 +2142,721 @@ private fun WidgetSettingsTab(
         onRefreshWidget()
     }
 
-    val wordFilterOptions = listOf(
-        Triple("all", "All", Icons.Default.DoneAll),
-        Triple("know", "Know", Icons.Default.CheckCircle),
-        Triple("confusion", "Confusion", Icons.Default.Psychology),
-        Triple("dont_know", "Don't Know", Icons.Default.Cancel),
-        Triple("unrated", "Unrated", Icons.Default.HelpOutline),
-        Triple("flagged", "Flagged", Icons.Default.Flag)
+    val systemDark = isSystemInDarkTheme()
+    val effectivePreviewTheme = when (selectedWidgetTheme) {
+        "light", "warm", "dark" -> selectedWidgetTheme
+        else -> if (systemDark) "dark" else "light"
+    }
+    val previewSurfaceBg = when (effectivePreviewTheme) {
+        "dark" -> Color(0xFF1C1C1E)
+        "warm" -> Color(0xFFF7F5F0)
+        else -> Color.White
+    }
+    val previewBorderColor = when (effectivePreviewTheme) {
+        "dark" -> Color.White.copy(alpha = 0.14f)
+        "warm" -> Color(0xFF3F3B36).copy(alpha = 0.10f)
+        else -> Color(0xFF0F172A).copy(alpha = 0.08f)
+    }
+    val previewTitleColor = when (effectivePreviewTheme) {
+        "dark" -> Color(0xFFF5F5F7)
+        "warm" -> Color(0xFF1F1B18)
+        else -> Color(0xFF1C1C1E)
+    }
+    val previewBodyColor = when (effectivePreviewTheme) {
+        "dark" -> Color(0xFFD1D1D6)
+        "warm" -> Color(0xFF443E38)
+        else -> Color(0xFF3A3A3C)
+    }
+    val previewMutedColor = Color(0xFF8E8E93)
+    val previewControlBg = if (effectivePreviewTheme == "dark") {
+        Color.White.copy(alpha = 0.10f)
+    } else {
+        Color.Black.copy(alpha = 0.05f)
+    }
+    val samplePreviewWords = remember(words, selectedCourseIds, selectedStatusFilters) {
+        val pool = filterWordsPool(words, selectedCourseIds, selectedStatusFilters)
+        (if (pool.isNotEmpty()) pool else words).take(6)
+    }
+    val activePreviewWord = samplePreviewWords.getOrNull(
+        if (samplePreviewWords.isNotEmpty()) previewWordIdx % samplePreviewWords.size else 0
     )
+    val previewWordText = activePreviewWord?.word?.ifBlank { "Ephemeral" } ?: "Ephemeral"
+    val previewMeaningText = activePreviewWord?.meaning?.ifBlank { "Lasting for a very short time." }
+        ?: "Lasting for a very short time; fleeting or transient."
+    val previewExampleText = activePreviewWord?.example?.takeIf { it.isNotBlank() }
+        ?: "The morning mist was ephemeral."
+    val previewDotColor = when (com.example.ui.theme.normalizeWordStatus(activePreviewWord?.status)) {
+        "know" -> Color(0xFF34C759)
+        "confusion" -> Color(0xFFFF9F0A)
+        "dont_know" -> Color(0xFFFF453A)
+        else -> Color(0xFF8E8E93)
+    }
+    val previewFontMult = when (selectedFontSize) {
+        "small" -> 0.88f
+        "large" -> 1.16f
+        else -> 1.0f
+    }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(vertical = 16.dp)
     ) {
-        // Section Header
         item {
-            Column(modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)) {
-                Text(
-                    text = "Homescreen Widgets",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.textPrimary
-                )
-                Text(
-                    text = "Configure Confusion Set & Daily Vocabulary widgets",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 11.5.sp,
-                    color = palette.textMuted
-                )
-            }
-        }
-
-        // ====================================================
-        // SECTION 1: CONFUSION SET WIDGET SYSTEM CONTROL
-        // ====================================================
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.2.dp, IndigoPrimary.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth().testTag("confusion_widget_settings_card")
+            MinimalSettingsSectionHeader("PREVIEW")
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = previewSurfaceBg,
+                border = BorderStroke(0.75.dp, previewBorderColor),
+                shadowElevation = if (effectivePreviewTheme == "dark") 0.dp else 1.5.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(15.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Header with Icon & Active Badge
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(if (palette.isDark) Color(0xFF312E81) else Color(0xFFEEF2FF)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Psychology,
-                                    contentDescription = "Confusion Set Widget",
-                                    tint = IndigoPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Confusion Set Widget",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = "System Control & Auto Shuffling",
-                                    fontSize = 11.sp,
-                                    color = palette.textMuted
-                                )
-                            }
-                        }
-
-                        // Status Badge
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (cAutoShuffle) EmeraldSuccess.copy(alpha = 0.15f) else palette.border.copy(alpha = 0.3f),
-                            border = BorderStroke(1.dp, if (cAutoShuffle) EmeraldSuccess else palette.border)
-                        ) {
-                            Text(
-                                text = if (cAutoShuffle) "${cIntervalSec}s Auto" else "Manual",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (cAutoShuffle) EmeraldSuccess else palette.textMuted,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // 1. Auto-Shuffle Toggle
-                    SettingSwitchRow(
-                        icon = Icons.Default.Shuffle,
-                        title = "Auto Shuffle Groups",
-                        subtitle = "Automatically rotate to new confusion group on homescreen",
-                        checked = cAutoShuffle,
-                        onCheckedChange = { checked ->
-                            cAutoShuffle = checked
-                            ConfusionSetWidgetProvider.setAutoShuffleEnabled(context, checked)
-                        }
-                    )
-
-                    // 2. Interval Selection (if auto shuffle enabled)
-                    if (cAutoShuffle) {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(
-                                text = "Shuffle Interval",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary
-                            )
-                            val intervals = listOf(
-                                5 to "5s (Fast)",
-                                10 to "10s (Standard)",
-                                15 to "15s",
-                                30 to "30s",
-                                60 to "1m"
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                intervals.forEach { (sec, label) ->
-                                    val isSelected = cIntervalSec == sec
-                                    FilterChip(
-                                        selected = isSelected,
-                                        onClick = {
-                                            cIntervalSec = sec
-                                            ConfusionSetWidgetProvider.setShuffleIntervalSeconds(context, sec)
-                                        },
-                                        label = {
-                                            Text(
-                                                text = label,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = IndigoPrimary,
-                                            selectedLabelColor = Color.White
-                                        ),
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // 3. Similarity Threshold Selector
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Similarity Threshold",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary
-                            )
-                            Text(
-                                text = "$cThreshold% Match",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = IndigoPrimary
-                            )
-                        }
-                        Text(
-                            text = "Pairs with similarity ≥ $cThreshold% will be grouped into the widget.",
-                            fontSize = 10.5.sp,
-                            color = palette.textMuted
-                        )
-                        val thresholds = listOf(
-                            60 to "60% (Broad)",
-                            70 to "70% (Standard)",
-                            80 to "80% (Close)",
-                            90 to "90% (Strict)"
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            thresholds.forEach { (pct, label) ->
-                                val isSelected = cThreshold == pct
-                                Surface(
-                                    onClick = {
-                                        cThreshold = pct
-                                        ConfusionSetWidgetProvider.setMinSimilarityThreshold(context, pct)
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isSelected) IndigoLight else palette.cardBorder.copy(alpha = 0.2f),
-                                    border = BorderStroke(1.dp, if (isSelected) IndigoPrimary else palette.cardBorder),
-                                    modifier = Modifier.weight(1f).height(32.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                        Text(
-                                            text = "$pct%",
-                                            fontSize = 11.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) IndigoPrimary else palette.textPrimary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // 4. Max Words Displayed per Group
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Max Words per Group",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary
-                            )
-                            Text(
-                                text = if (cMaxWords == 2) "Duo (2 words only)" else "Trio (up to 3 words)",
-                                fontSize = 10.5.sp,
-                                color = palette.textMuted
-                            )
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(2 to "2 Words", 3 to "3 Words").forEach { (count, label) ->
-                                val isSelected = cMaxWords == count
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        cMaxWords = count
-                                        ConfusionSetWidgetProvider.setMaxWordsPerGroup(context, count)
-                                        ConfusionSetWidgetProvider.updateAllWidgets(context)
-                                    },
-                                    label = { Text(label, fontSize = 10.5.sp) }
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // 5. Show Meaning Toggle
-                    SettingSwitchRow(
-                        icon = Icons.Default.Notes,
-                        title = "Show Word Meanings",
-                        subtitle = "Display definition lines under each word in the widget",
-                        checked = cShowMeaning,
-                        onCheckedChange = { checked ->
-                            cShowMeaning = checked
-                            ConfusionSetWidgetProvider.setShowMeaning(context, checked)
-                            ConfusionSetWidgetProvider.updateAllWidgets(context)
-                        }
-                    )
-
-                    // 6. Color Code by Status Toggle
-                    SettingSwitchRow(
-                        icon = Icons.Default.Palette,
-                        title = "Color by Knowledge Status",
-                        subtitle = "Green for Know, Amber for Confusion, Red for Don't Know",
-                        checked = cColorByStatus,
-                        onCheckedChange = { checked ->
-                            cColorByStatus = checked
-                            ConfusionSetWidgetProvider.setColorByStatus(context, checked)
-                            ConfusionSetWidgetProvider.updateAllWidgets(context)
-                        }
-                    )
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // 7. System Control Actions: Shuffle Now & Recompute Cache
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                ConfusionSetWidgetProvider.updateAllWidgets(context, direction = 1)
-                                Toast.makeText(context, "Rotated widget to next confusion group!", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                            contentPadding = PaddingValues(vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("Shuffle Now", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                isRecomputingConfusion = true
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    val db = AppDatabase.getDatabase(context)
-                                    val allWords = db.vocabularyDao().getAllWordsList()
-                                    val candidateWords = if (allWords.size > 200) allWords.take(200) else allWords
-                                    val config = ConfusionSimilarityEngine.ConfusionConfig(threshold = cThreshold.toDouble())
-                                    val newGroups = ConfusionSimilarityEngine.findConfusionGroups(
-                                        words = candidateWords,
-                                        config = config
-                                    ) { w, num ->
-                                        when (num) {
-                                            1 -> w.word
-                                            2 -> w.meaning
-                                            else -> w.synonyms ?: ""
-                                        }
-                                    }
-                                    ConfusionSetCacheManager.saveWidgetConfusionGroups(context, candidateWords, config, newGroups)
-                                    withContext(Dispatchers.Main) {
-                                        cachedConfusionGroupCount = newGroups.size
-                                        isRecomputingConfusion = false
-                                        ConfusionSetWidgetProvider.updateAllWidgets(context)
-                                        Toast.makeText(context, "Calculated ${newGroups.size} confusion groups for widget!", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
-                            enabled = !isRecomputingConfusion,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, palette.border),
-                            contentPadding = PaddingValues(vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                if (isRecomputingConfusion) "Analyzing..." else "Recompute ($cachedConfusionGroupCount)",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // ====================================================
-        // SECTION 2: DAILY VOCABULARY WIDGET
-        // ====================================================
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth().testTag("daily_vocab_widget_card")
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(15.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)),
+                                .background(previewDotColor)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Vocabulary",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = previewMutedColor,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    previewWordIdx = if (previewWordIdx > 0) previewWordIdx - 1 else 5
+                                },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Widgets,
-                                contentDescription = "Daily Vocab",
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "Daily Vocabulary Widget",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = palette.textPrimary
-                            )
-                            Text(
-                                text = "Appearance & Automatic Place 2 Reveal",
-                                fontSize = 11.sp,
-                                color = palette.textMuted
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // Font Size
-                    val fontSizes = listOf("small", "medium", "large")
-                    val currentIdx = fontSizes.indexOf(selectedFontSize).coerceAtLeast(0)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Font Size", fontSize = 12.sp, color = palette.textPrimary)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    if (currentIdx > 0) {
-                                        val newKey = fontSizes[currentIdx - 1]
-                                        selectedFontSize = newKey
-                                        persistDailyVocabSettings(newFontSize = newKey)
-                                    }
-                                },
-                                enabled = currentIdx > 0,
+                            Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(26.dp)
                                     .clip(CircleShape)
-                                    .background(if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9))
+                                    .background(previewControlBg),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text("-", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = palette.textPrimary)
-                            }
-
-                            Text(
-                                text = when (selectedFontSize) {
-                                    "small" -> "Small"
-                                    "large" -> "Large"
-                                    else -> "Medium"
-                                },
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = IndigoPrimary,
-                                modifier = Modifier.widthIn(min = 52.dp),
-                                textAlign = TextAlign.Center
-                            )
-
-                            IconButton(
-                                onClick = {
-                                    if (currentIdx < fontSizes.size - 1) {
-                                        val newKey = fontSizes[currentIdx + 1]
-                                        selectedFontSize = newKey
-                                        persistDailyVocabSettings(newFontSize = newKey)
-                                    }
-                                },
-                                enabled = currentIdx < fontSizes.size - 1,
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9))
-                            ) {
-                                Text("+", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = palette.textPrimary)
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // Widget Layout Size
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Widget Layout", fontSize = 12.sp, color = palette.textPrimary)
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("compact" to "Compact", "standard" to "Standard", "large" to "Large").forEach { (key, label) ->
-                                FilterChip(
-                                    selected = selectedWidgetSize == key,
-                                    onClick = {
-                                        selectedWidgetSize = key
-                                        persistDailyVocabSettings(newWidgetSize = key)
-                                    },
-                                    label = { Text(label, fontSize = 10.sp) }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Previous preview word",
+                                    tint = previewMutedColor,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
-                    }
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    SettingSwitchRow(
-                        icon = Icons.Default.RotateRight,
-                        title = "Rotate Every 10 Seconds",
-                        subtitle = "Shuffles through target vocabulary words automatically",
-                        checked = rotate10s,
-                        onCheckedChange = {
-                            rotate10s = it
-                            persistDailyVocabSettings(newRotate10s = it)
-                        }
-                    )
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // Place 2 Reveal Delay
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Place 2 (Meaning) Display Delay",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "Shows Place 1 (Word) first, then reveals Place 2 (Meaning) after delay.",
-                            fontSize = 10.5.sp,
-                            color = palette.textMuted
-                        )
-
-                        val delayOptions = listOf(
-                            0f to "Instant",
-                            0.5f to "0.5s",
-                            1.0f to "1.0s",
-                            1.5f to "1.5s",
-                            2.0f to "2.0s",
-                            3.0f to "3.0s",
-                            5.0f to "5.0s"
-                        )
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable { previewWordIdx += 1 },
+                            contentAlignment = Alignment.Center
                         ) {
-                            delayOptions.forEach { (sec, label) ->
-                                FilterChip(
-                                    selected = selectedPlace2Delay == sec,
-                                    onClick = {
-                                        selectedPlace2Delay = sec
-                                        persistDailyVocabSettings(newPlace2Delay = sec)
-                                    },
-                                    label = { Text(label, fontSize = 10.5.sp) }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(previewControlBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Next preview word",
+                                    tint = previewMutedColor,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
                     }
 
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    Button(
-                        onClick = {
-                            persistDailyVocabSettings()
-                            DailyVocabWidgetProvider.updateAllWidgets(context)
-                            onRefreshWidget()
-                            Toast.makeText(context, "Daily Vocab Widget refreshed!", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Refresh Daily Vocab Widget Now", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-
-        // ====================================================
-        // SECTION 3: WORD STATUS FILTER FOR WIDGETS
-        // ====================================================
-        item {
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Word Status Filter",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.5.sp,
-                        color = palette.textPrimary
+                        text = previewWordText,
+                        fontSize = (22f * previewFontMult).sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = (-0.3).sp,
+                        color = previewTitleColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        wordFilterOptions.forEach { (key, label, icon) ->
-                            val isSelected = if (key == "all") selectedStatusFilters.isEmpty() else key in selectedStatusFilters
-                            val chipColor = when (key) {
-                                "know" -> EmeraldSuccess
-                                "confusion" -> AmberWarning
-                                "dont_know" -> Color(0xFFE11D48)
-                                "unrated" -> Color(0xFF64748B)
-                                "flagged" -> Color(0xFFE11D48)
-                                else -> IndigoPrimary
-                            }
-                            Surface(
-                                onClick = {
-                                    val newFilters = if (key == "all") {
-                                        emptySet()
-                                    } else {
-                                        if (key in selectedStatusFilters) selectedStatusFilters - key else selectedStatusFilters + key
-                                    }
-                                    selectedStatusFilters = newFilters
-                                    persistDailyVocabSettings(newStatusFilters = newFilters)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSelected) chipColor else if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) chipColor else palette.border
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = label,
-                                        modifier = Modifier.size(19.dp),
-                                        tint = if (isSelected) Color.White else chipColor
-                                    )
-                                }
-                            }
-                        }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = previewMeaningText,
+                        fontSize = (13.5f * previewFontMult).sp,
+                        lineHeight = (18.5f * previewFontMult).sp,
+                        color = previewBodyColor,
+                        maxLines = if (selectedWidgetSize == "compact") 2 else 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (selectedWidgetSize != "compact") {
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Text(
+                            text = "“$previewExampleText”",
+                            fontSize = (11.5f * previewFontMult).sp,
+                            fontStyle = FontStyle.Italic,
+                            color = previewMutedColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Surface", fontSize = 14.sp, color = palette.textPrimary)
+                MinimalOptionGrid(
+                    items = listOf("auto" to "Auto", "light" to "Light", "warm" to "Warm", "dark" to "Dark"),
+                    columns = 4,
+                    itemLabel = { it.second },
+                    isItemSelected = { selectedWidgetTheme == it.first },
+                    onItemClick = { (themeKey, _) ->
+                        selectedWidgetTheme = themeKey
+                        persistDailyWidget(newTheme = themeKey)
+                    },
+                    minTileHeight = 40.dp
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
 
-        // ====================================================
-        // SECTION 4: TARGET COURSES SELECTION
-        // ====================================================
         item {
-            var isTargetCoursesExpanded by remember { mutableStateOf(false) }
+            Spacer(modifier = Modifier.height(20.dp))
+            MinimalSettingsSectionHeader("DISPLAY & TIMING")
 
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
+            val fontSizes = listOf("small", "medium", "large")
+            val currentIdx = fontSizes.indexOf(selectedFontSize).coerceAtLeast(0)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { isTargetCoursesExpanded = !isTargetCoursesExpanded },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Target Courses",
-                                fontFamily = PoppinsFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                                color = palette.textPrimary
-                            )
-                            val selectedCount = selectedCourseIds.size
-                            val summaryText = when {
-                                courses.isEmpty() -> "No courses available"
-                                selectedCount == 0 -> "All courses included"
-                                selectedCount >= courses.size -> "All ${courses.size} courses selected"
-                                else -> "$selectedCount of ${courses.size} courses selected"
+                Text("Font Size", fontSize = 14.sp, color = palette.textPrimary)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilledTonalIconButton(
+                        onClick = {
+                            if (currentIdx > 0) {
+                                val newKey = fontSizes[currentIdx - 1]
+                                selectedFontSize = newKey
+                                persistDailyWidget(newFontSize = newKey)
                             }
-                            Text(
-                                text = summaryText,
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 11.sp,
-                                color = if (selectedCount > 0) EmeraldSuccess else palette.textMuted
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { isTargetCoursesExpanded = !isTargetCoursesExpanded },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isTargetCoursesExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                contentDescription = if (isTargetCoursesExpanded) "Collapse" else "Expand",
-                                tint = palette.textMuted
-                            )
-                        }
+                        },
+                        enabled = currentIdx > 0,
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                            contentColor = IndigoPrimary
+                        )
+                    ) {
+                        Icon(Icons.Default.Remove, contentDescription = "Decrease font size", modifier = Modifier.size(16.dp))
                     }
-
-                    AnimatedVisibility(
-                        visible = isTargetCoursesExpanded,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
+                    Text(
+                        text = when (selectedFontSize) {
+                            "small" -> "Small"
+                            "large" -> "Large"
+                            else -> "Medium"
+                        },
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        modifier = Modifier.widthIn(min = 60.dp),
+                        textAlign = TextAlign.Center
+                    )
+                    FilledTonalIconButton(
+                        onClick = {
+                            if (currentIdx < fontSizes.size - 1) {
+                                val newKey = fontSizes[currentIdx + 1]
+                                selectedFontSize = newKey
+                                persistDailyWidget(newFontSize = newKey)
+                            }
+                        },
+                        enabled = currentIdx < fontSizes.size - 1,
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                            contentColor = IndigoPrimary
+                        )
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Select courses for widgets:",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.textMuted
-                                )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TextButton(
-                                        onClick = {
-                                            onSelectAllCourses()
-                                            val allIds = courses.map { it.id }.toSet()
-                                            DailyVocabWidgetProvider.saveSelectedCourseIds(context, allIds)
-                                            DailyVocabWidgetProvider.updateAllWidgets(context)
-                                            onRefreshWidget()
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(28.dp)
-                                    ) {
-                                        Text("Select All", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
-                                    }
-                                    Text("•", fontSize = 10.sp, color = palette.textMuted)
-                                    TextButton(
-                                        onClick = {
-                                            onDeselectAllCourses()
-                                            DailyVocabWidgetProvider.saveSelectedCourseIds(context, emptySet())
-                                            DailyVocabWidgetProvider.updateAllWidgets(context)
-                                            onRefreshWidget()
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(28.dp)
-                                    ) {
-                                        Text("Clear", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted)
-                                    }
-                                }
-                            }
-
-                            if (courses.isEmpty()) {
-                                Text(
-                                    text = "No courses available in Library",
-                                    fontSize = 11.sp,
-                                    color = palette.textMuted,
-                                    modifier = Modifier.padding(vertical = 6.dp)
-                                )
-                            } else {
-                                val coursePairs = courses.chunked(2)
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    coursePairs.forEach { rowCourses ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            rowCourses.forEach { course ->
-                                                val isSelected = course.id in selectedCourseIds
-                                                val courseWordsCount = words.count { it.courseId == course.id }
-
-                                                Surface(
-                                                    onClick = {
-                                                        onToggleCourseSelection(course.id)
-                                                        val newSet = if (isSelected) selectedCourseIds - course.id else selectedCourseIds + course.id
-                                                        DailyVocabWidgetProvider.saveSelectedCourseIds(context, newSet)
-                                                        DailyVocabWidgetProvider.updateAllWidgets(context)
-                                                        onRefreshWidget()
-                                                    },
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    color = if (isSelected) {
-                                                        if (palette.isDark) Color(0xFF064E3B) else Color(0xFFDCFCE7)
-                                                    } else {
-                                                        if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC)
-                                                    },
-                                                    border = BorderStroke(
-                                                        if (isSelected) 1.5.dp else 1.dp,
-                                                        if (isSelected) EmeraldSuccess else palette.border
-                                                    ),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(68.dp)
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .padding(10.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.SpaceBetween
-                                                    ) {
-                                                        Column(
-                                                            modifier = Modifier.weight(1f),
-                                                            verticalArrangement = Arrangement.Center
-                                                        ) {
-                                                            Text(
-                                                                text = course.title,
-                                                                fontFamily = PoppinsFontFamily,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                fontSize = 11.5.sp,
-                                                                maxLines = 2,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                color = if (isSelected) {
-                                                                    if (palette.isDark) Color(0xFFA7F3D0) else Color(0xFF065F46)
-                                                                } else {
-                                                                    palette.textPrimary
-                                                                }
-                                                            )
-                                                            Text(
-                                                                text = "$courseWordsCount words",
-                                                                fontSize = 10.sp,
-                                                                color = if (isSelected) {
-                                                                    if (palette.isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
-                                                                } else {
-                                                                    palette.textMuted
-                                                                }
-                                                            )
-                                                        }
-
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(18.dp)
-                                                                .clip(CircleShape)
-                                                                .background(
-                                                                    if (isSelected) EmeraldSuccess else palette.cardBorder
-                                                                ),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            if (isSelected) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Check,
-                                                                    contentDescription = "Selected",
-                                                                    tint = Color.White,
-                                                                    modifier = Modifier.size(12.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            if (rowCourses.size == 1) {
-                                                Spacer(modifier = Modifier.weight(1f))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        Icon(Icons.Default.Add, contentDescription = "Increase font size", modifier = Modifier.size(16.dp))
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Layout", fontSize = 14.sp, color = palette.textPrimary)
+                MinimalOptionGrid(
+                    items = listOf("compact" to "Compact", "standard" to "Standard", "large" to "Large"),
+                    columns = 3,
+                    itemLabel = { it.second },
+                    isItemSelected = { selectedWidgetSize == it.first },
+                    onItemClick = { (key, _) ->
+                        selectedWidgetSize = key
+                        persistDailyWidget(newWidgetSize = key)
+                    },
+                    minTileHeight = 40.dp
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            SettingSwitchRow(
+                icon = Icons.Default.RotateRight,
+                title = "Rotate Every 10 Seconds",
+                checked = rotate10s,
+                onCheckedChange = {
+                    rotate10s = it
+                    persistDailyWidget(newRotate10s = it)
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Meaning Reveal Delay", fontSize = 14.sp, color = palette.textPrimary)
+                val delayOptions = listOf(
+                    0f to "Instant",
+                    0.5f to "0.5s",
+                    1.0f to "1.0s",
+                    1.5f to "1.5s",
+                    2.0f to "2.0s",
+                    3.0f to "3.0s",
+                    5.0f to "5.0s"
+                )
+                MinimalOptionGrid(
+                    items = delayOptions,
+                    columns = 4,
+                    itemLabel = { it.second },
+                    isItemSelected = { selectedPlace2Delay == it.first },
+                    onItemClick = { (sec, _) ->
+                        selectedPlace2Delay = sec
+                        persistDailyWidget(newPlace2Delay = sec)
+                    },
+                    minTileHeight = 40.dp
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        item {
+            IndependentStatusAndCourseFilterSection(
+                courses = courses,
+                words = words,
+                selectedStatusFilters = selectedStatusFilters,
+                onStatusFiltersChange = { newFilters ->
+                    selectedStatusFilters = newFilters
+                    persistDailyWidget(newStatusFilters = newFilters)
+                },
+                selectedCourseIds = selectedCourseIds,
+                onCourseIdsChange = { newCourses ->
+                    selectedCourseIds = newCourses
+                    persistDailyWidget(newCourseIds = newCourses)
+                },
+                poolLabel = "words in daily widget",
+                testTagPrefix = "daily_widget"
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = {
+                    persistDailyWidget()
+                    DailyVocabWidgetProvider.updateAllWidgets(context, direction = 1)
+                    Toast.makeText(context, "Daily Widget refreshed", Toast.LENGTH_SHORT).show()
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Refresh Daily Widget", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
 
-// ----------------------------------------------------
-// TAB 3: Study Reminders & Notifications
-// ----------------------------------------------------
 @Composable
-private fun NotificationSettingsTab(
-    words: List<VocabularyWordEntity>,
+private fun ConfusionWidgetSettingsPanel(
     courses: List<CourseEntity>,
-    selectedCourseIds: Set<String>
+    words: List<VocabularyWordEntity>
+) {
+    val context = LocalContext.current
+    val palette = LocalAppPalette.current
+    val coroutineScope = rememberCoroutineScope()
+    val dividerColor = palette.border.copy(alpha = 0.45f)
+
+    var selectedCourseIds by remember { mutableStateOf(ConfusionSetWidgetProvider.getSelectedCourseIds(context)) }
+    var selectedStatusFilters by remember { mutableStateOf(ConfusionSetWidgetProvider.getSelectedTagFilters(context)) }
+    var selectedTheme by remember { mutableStateOf(ConfusionSetWidgetProvider.getWidgetTheme(context)) }
+    var cAutoShuffle by remember { mutableStateOf(ConfusionSetWidgetProvider.isAutoShuffleEnabled(context)) }
+    var cIntervalSec by remember { mutableIntStateOf(ConfusionSetWidgetProvider.getShuffleIntervalSeconds(context)) }
+    var cThreshold by remember { mutableIntStateOf(ConfusionSetWidgetProvider.getMinSimilarityThreshold(context)) }
+    var cMaxWords by remember { mutableIntStateOf(ConfusionSetWidgetProvider.getMaxWordsPerGroup(context)) }
+    var cShowMeaning by remember { mutableStateOf(ConfusionSetWidgetProvider.isShowMeaning(context)) }
+    var cColorByStatus by remember { mutableStateOf(ConfusionSetWidgetProvider.isColorByStatus(context)) }
+    var isRecomputingConfusion by remember { mutableStateOf(false) }
+    var cachedConfusionGroupCount by remember { mutableIntStateOf(ConfusionSetCacheManager.getCachedGroupsForWidget(context).size) }
+
+    val systemDark = isSystemInDarkTheme()
+    val effectivePreviewTheme = when (selectedTheme) {
+        "light", "warm", "dark" -> selectedTheme
+        else -> if (systemDark) "dark" else "light"
+    }
+    val previewSurfaceBg = when (effectivePreviewTheme) {
+        "dark" -> Color(0xFF1C1C1E)
+        "warm" -> Color(0xFFF7F5F0)
+        else -> Color.White
+    }
+    val previewBorderColor = when (effectivePreviewTheme) {
+        "dark" -> Color.White.copy(alpha = 0.14f)
+        "warm" -> Color(0xFF3F3B36).copy(alpha = 0.10f)
+        else -> Color(0xFF0F172A).copy(alpha = 0.08f)
+    }
+    val previewTitleColor = when (effectivePreviewTheme) {
+        "dark" -> Color(0xFFF5F5F7)
+        "warm" -> Color(0xFF1F1B18)
+        else -> Color(0xFF1C1C1E)
+    }
+    val previewBodyColor = when (effectivePreviewTheme) {
+        "dark" -> Color(0xFFD1D1D6)
+        "warm" -> Color(0xFF443E38)
+        else -> Color(0xFF3A3A3C)
+    }
+    val previewMutedColor = Color(0xFF8E8E93)
+    val previewDivider = if (effectivePreviewTheme == "dark") {
+        Color.White.copy(alpha = 0.10f)
+    } else {
+        Color.Black.copy(alpha = 0.06f)
+    }
+    val samplePair = remember(cMaxWords) {
+        val base = listOf(
+            Triple("Principal", "Most important; head of a school", Color(0xFF34C759)),
+            Triple("Principle", "Fundamental truth or moral rule", Color(0xFFFF9F0A)),
+            Triple("Principled", "Acting in accordance with morality", Color(0xFF8E8E93))
+        )
+        base.take(cMaxWords.coerceIn(2, 3))
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(vertical = 16.dp)
+    ) {
+        item {
+            MinimalSettingsSectionHeader("PREVIEW")
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = previewSurfaceBg,
+                border = BorderStroke(0.75.dp, previewBorderColor),
+                shadowElevation = if (effectivePreviewTheme == "dark") 0.dp else 1.5.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Similar Words · $cThreshold%+",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = previewMutedColor
+                        )
+                        Text(
+                            text = "1/${maxOf(1, cachedConfusionGroupCount)}",
+                            fontSize = 11.sp,
+                            color = previewMutedColor
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    samplePair.forEachIndexed { idx, (wordStr, meaningStr, dotColor) ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = previewDivider,
+                                modifier = Modifier.padding(vertical = 7.dp)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (cColorByStatus) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                            }
+                            Text(
+                                text = wordStr,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = previewTitleColor
+                            )
+                        }
+                        if (cShowMeaning) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = meaningStr,
+                                fontSize = 12.5.sp,
+                                color = previewBodyColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Surface", fontSize = 14.sp, color = palette.textPrimary)
+                MinimalOptionGrid(
+                    items = listOf("auto" to "Auto", "light" to "Light", "warm" to "Warm", "dark" to "Dark"),
+                    columns = 4,
+                    itemLabel = { it.second },
+                    isItemSelected = { selectedTheme == it.first },
+                    onItemClick = { (themeKey, _) ->
+                        selectedTheme = themeKey
+                        ConfusionSetWidgetProvider.saveWidgetTheme(context, themeKey)
+                        ConfusionSetWidgetProvider.updateAllWidgets(context)
+                    },
+                    minTileHeight = 40.dp
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(20.dp))
+            MinimalSettingsSectionHeader("SIMILARITY & DISPLAY")
+
+            SettingSwitchRow(
+                icon = Icons.Default.Shuffle,
+                title = "Auto Shuffle Groups",
+                subtitle = if (cAutoShuffle) "${cIntervalSec}s interval" else "Manual rotation",
+                checked = cAutoShuffle,
+                onCheckedChange = { checked ->
+                    cAutoShuffle = checked
+                    ConfusionSetWidgetProvider.setAutoShuffleEnabled(context, checked)
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            if (cAutoShuffle) {
+                Column(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Shuffle Interval", fontSize = 14.sp, color = palette.textPrimary)
+                    MinimalOptionGrid(
+                        items = listOf(5 to "5s", 10 to "10s", 15 to "15s", 30 to "30s", 60 to "1m"),
+                        columns = 3,
+                        itemLabel = { it.second },
+                        isItemSelected = { cIntervalSec == it.first },
+                        onItemClick = { (sec, _) ->
+                            cIntervalSec = sec
+                            ConfusionSetWidgetProvider.setShuffleIntervalSeconds(context, sec)
+                        },
+                        minTileHeight = 40.dp
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Similarity Threshold", fontSize = 14.sp, color = palette.textPrimary)
+                MinimalOptionGrid(
+                    items = listOf(60, 70, 80, 90),
+                    columns = 4,
+                    itemLabel = { "$it%" },
+                    isItemSelected = { cThreshold == it },
+                    onItemClick = { pct ->
+                        cThreshold = pct
+                        ConfusionSetWidgetProvider.setMinSimilarityThreshold(context, pct)
+                    },
+                    minTileHeight = 40.dp
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Words per Group", fontSize = 14.sp, color = palette.textPrimary)
+                MinimalOptionGrid(
+                    items = listOf(2 to "2 Words", 3 to "3 Words"),
+                    columns = 2,
+                    itemLabel = { it.second },
+                    isItemSelected = { cMaxWords == it.first },
+                    onItemClick = { (count, _) ->
+                        cMaxWords = count
+                        ConfusionSetWidgetProvider.setMaxWordsPerGroup(context, count)
+                        ConfusionSetWidgetProvider.updateAllWidgets(context)
+                    },
+                    minTileHeight = 40.dp
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            SettingSwitchRow(
+                icon = Icons.Default.Notes,
+                title = "Show Word Meanings",
+                subtitle = "Display definitions under each word",
+                checked = cShowMeaning,
+                onCheckedChange = { checked ->
+                    cShowMeaning = checked
+                    ConfusionSetWidgetProvider.setShowMeaning(context, checked)
+                    ConfusionSetWidgetProvider.updateAllWidgets(context)
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            SettingSwitchRow(
+                icon = Icons.Default.Palette,
+                title = "Color by Status",
+                checked = cColorByStatus,
+                onCheckedChange = { checked ->
+                    cColorByStatus = checked
+                    ConfusionSetWidgetProvider.setColorByStatus(context, checked)
+                    ConfusionSetWidgetProvider.updateAllWidgets(context)
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        item {
+            IndependentStatusAndCourseFilterSection(
+                courses = courses,
+                words = words,
+                selectedStatusFilters = selectedStatusFilters,
+                onStatusFiltersChange = { newFilters ->
+                    selectedStatusFilters = newFilters
+                    ConfusionSetWidgetProvider.saveSelectedTagFilters(context, newFilters)
+                    ConfusionSetWidgetProvider.updateAllWidgets(context)
+                },
+                selectedCourseIds = selectedCourseIds,
+                onCourseIdsChange = { newCourses ->
+                    selectedCourseIds = newCourses
+                    ConfusionSetWidgetProvider.saveSelectedCourseIds(context, newCourses)
+                    ConfusionSetWidgetProvider.updateAllWidgets(context)
+                },
+                poolLabel = "words for confusion groups",
+                testTagPrefix = "confusion_widget"
+            )
+
+            MinimalActionButtonRow(
+                title = "Shuffle Confusion Widget",
+                buttonLabel = "Shuffle",
+                onClick = {
+                    ConfusionSetWidgetProvider.updateAllWidgets(context, direction = 1)
+                    Toast.makeText(context, "Rotated widget to next group", Toast.LENGTH_SHORT).show()
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            MinimalActionButtonRow(
+                title = "Recompute Confusion Groups",
+                subtitle = "$cachedConfusionGroupCount cached groups",
+                buttonLabel = if (isRecomputingConfusion) "Analyzing..." else "Recompute",
+                enabled = !isRecomputingConfusion,
+                onClick = {
+                    isRecomputingConfusion = true
+                    coroutineScope.launch(Dispatchers.IO) {
+                        val db = AppDatabase.getDatabase(context)
+                        val allWords = db.vocabularyDao().getAllWordsList()
+                        val filteredPool = filterWordsPool(allWords, selectedCourseIds, selectedStatusFilters)
+                            .ifEmpty { allWords }
+                        val candidateWords = if (filteredPool.size > 200) filteredPool.take(200) else filteredPool
+                        val config = ConfusionSimilarityEngine.ConfusionConfig(threshold = cThreshold.toDouble())
+                        val newGroups = ConfusionSimilarityEngine.findConfusionGroups(
+                            words = candidateWords,
+                            config = config
+                        ) { w, num ->
+                            when (num) {
+                                1 -> w.word
+                                2 -> w.meaning
+                                else -> w.synonyms ?: ""
+                            }
+                        }
+                        ConfusionSetCacheManager.saveWidgetConfusionGroups(context, candidateWords, config, newGroups)
+                        withContext(Dispatchers.Main) {
+                            cachedConfusionGroupCount = newGroups.size
+                            isRecomputingConfusion = false
+                            ConfusionSetWidgetProvider.updateAllWidgets(context)
+                            Toast.makeText(context, "Calculated ${newGroups.size} confusion groups", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun WordAlertsSettingsPanel(
+    words: List<VocabularyWordEntity>,
+    courses: List<CourseEntity>
 ) {
     val context = LocalContext.current
     val palette = LocalAppPalette.current
@@ -3151,8 +2865,13 @@ private fun NotificationSettingsTab(
     var isNotifEnabled by remember { mutableStateOf(initialNotifSettings.enabled) }
     var notifFrequency by remember { mutableStateOf(initialNotifSettings.frequency) }
     var showWordMeaning by remember { mutableStateOf(initialNotifSettings.showWordMeaning) }
-    var notifHour by remember { mutableStateOf(initialNotifSettings.hour) }
-    var notifMinute by remember { mutableStateOf(initialNotifSettings.minute) }
+    var showWordExample by remember { mutableStateOf(initialNotifSettings.showExample) }
+    var silentDelivery by remember { mutableStateOf(initialNotifSettings.silentDelivery) }
+    var notifHour by remember { mutableIntStateOf(initialNotifSettings.hour) }
+    var notifMinute by remember { mutableIntStateOf(initialNotifSettings.minute) }
+
+    var selectedCourseIds by remember { mutableStateOf(NotificationHelper.getSelectedCourseIds(context)) }
+    var selectedStatusFilters by remember { mutableStateOf(NotificationHelper.getSelectedTagFilters(context)) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -3165,7 +2884,9 @@ private fun NotificationSettingsTab(
                 frequency = notifFrequency,
                 hour = notifHour,
                 minute = notifMinute,
-                showWordMeaning = showWordMeaning
+                showWordMeaning = showWordMeaning,
+                showExample = showWordExample,
+                silentDelivery = silentDelivery
             )
             Toast.makeText(context, "Notifications enabled", Toast.LENGTH_SHORT).show()
         } else {
@@ -3176,7 +2897,9 @@ private fun NotificationSettingsTab(
                 frequency = notifFrequency,
                 hour = notifHour,
                 minute = notifMinute,
-                showWordMeaning = showWordMeaning
+                showWordMeaning = showWordMeaning,
+                showExample = showWordExample,
+                silentDelivery = silentDelivery
             )
             Toast.makeText(context, "Notification permission required for alerts", Toast.LENGTH_LONG).show()
         }
@@ -3186,6 +2909,8 @@ private fun NotificationSettingsTab(
         newEnabled: Boolean = isNotifEnabled,
         newFreq: String = notifFrequency,
         newShowWord: Boolean = showWordMeaning,
+        newShowExample: Boolean = showWordExample,
+        newSilent: Boolean = silentDelivery,
         newH: Int = notifHour,
         newM: Int = notifMinute
     ) {
@@ -3195,14 +2920,16 @@ private fun NotificationSettingsTab(
             frequency = newFreq,
             hour = newH,
             minute = newM,
-            showWordMeaning = newShowWord
+            showWordMeaning = newShowWord,
+            showExample = newShowExample,
+            silentDelivery = newSilent
         )
     }
 
-    val eligibleWordsCount = remember(words, selectedCourseIds) {
-        if (selectedCourseIds.isEmpty()) words.size
-        else words.count { it.courseId in selectedCourseIds }
+    val eligibleWordsPool = remember(words, selectedCourseIds, selectedStatusFilters) {
+        filterWordsPool(words, selectedCourseIds, selectedStatusFilters)
     }
+    val eligibleWordsCount = eligibleWordsPool.size
 
     val frequencies = listOf(
         Pair("10m", "10 min"),
@@ -3220,192 +2947,258 @@ private fun NotificationSettingsTab(
         Pair("daily", "Daily")
     )
 
+    val dividerColor = palette.border.copy(alpha = 0.45f)
+    val isDarkSystem = isSystemInDarkTheme()
+    val notifBannerBg = if (isDarkSystem) Color(0xFF1C1C1E) else Color(0xFFF5F5F7)
+    val notifTitleColor = if (isDarkSystem) Color(0xFFF5F5F7) else Color(0xFF1C1C1E)
+    val notifBodyColor = if (isDarkSystem) Color(0xFFD1D1D6) else Color(0xFF3A3A3C)
+    val notifMutedColor = Color(0xFF8E8E93)
+    val previewWord = remember(eligibleWordsPool, words) {
+        val pool = eligibleWordsPool.ifEmpty { words }
+        pool.firstOrNull { !it.example.isNullOrBlank() } ?: pool.firstOrNull()
+    }
+    val sampleWordName = previewWord?.word?.ifBlank { "Ephemeral" } ?: "Ephemeral"
+    val sampleWordMeaning = previewWord?.meaning?.ifBlank { "Lasting for a very short time; fleeting or transient." }
+        ?: "Lasting for a very short time; fleeting or transient."
+    val sampleWordExample = previewWord?.example?.takeIf { it.isNotBlank() }
+        ?: "The morning mist was ephemeral."
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
     ) {
         item {
-            Column(modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)) {
-                Text(
-                    text = "Study Notifications",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.textPrimary
-                )
-                Text(
-                    text = "Spaced repetition reminders delivered right to your device",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 11.5.sp,
-                    color = palette.textMuted
-                )
-            }
-        }
-
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.2.dp, if (isNotifEnabled) EmeraldSuccess.copy(alpha = 0.4f) else palette.border)
+            MinimalSettingsSectionHeader("PREVIEW")
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = notifBannerBg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(15.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color(0xFF475569)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isNotifEnabled) EmeraldSuccess.copy(alpha = 0.15f) else palette.border.copy(alpha = 0.2f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.NotificationsActive,
-                                    contentDescription = null,
-                                    tint = if (isNotifEnabled) EmeraldSuccess else palette.textMuted,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Study Reminders",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = if (isNotifEnabled) "Active • $eligibleWordsCount words in study pool" else "Notifications disabled",
-                                    fontSize = 11.sp,
-                                    color = if (isNotifEnabled) EmeraldSuccess else palette.textMuted
-                                )
-                            }
-                        }
-
-                        Switch(
-                            checked = isNotifEnabled,
-                            onCheckedChange = { checked ->
-                                if (checked) {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                                            isNotifEnabled = true
-                                            persistReminder(newEnabled = true)
-                                        } else {
-                                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        }
-                                    } else {
-                                        isNotifEnabled = true
-                                        persistReminder(newEnabled = true)
-                                    }
-                                } else {
-                                    isNotifEnabled = false
-                                    persistReminder(newEnabled = false)
-                                }
-                            },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = IndigoPrimary
+                            Icon(
+                                imageVector = Icons.Default.MenuBook,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp)
                             )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (showWordMeaning) "Memorizer · Vocabulary" else "Memorizer",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = notifMutedColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "now",
+                            fontSize = 11.sp,
+                            color = notifMutedColor
                         )
                     }
-
-                    if (isNotifEnabled) {
-                        HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                        Text("Notification Interval", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            frequencies.forEach { (key, label) ->
-                                val isSelected = notifFrequency == key
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        notifFrequency = key
-                                        persistReminder(newFreq = key)
-                                    },
-                                    label = { Text(label, fontSize = 11.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = IndigoPrimary,
-                                        selectedLabelColor = Color.White,
-                                        containerColor = palette.background,
-                                        labelColor = palette.textPrimary
-                                    ),
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                            }
-                        }
-
-                        if (notifFrequency == "daily") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Daily Alert Time", fontSize = 12.sp, color = palette.textPrimary)
-                                FilledTonalButton(
-                                    onClick = {
-                                        notifHour = if (notifHour >= 23) 0 else notifHour + 1
-                                        persistReminder(newH = notifHour)
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text(String.format(Locale.US, "%02d:%02d", notifHour, notifMinute), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Show Word & Meaning", fontSize = 12.sp, color = palette.textPrimary)
-                            Switch(
-                                checked = showWordMeaning,
-                                onCheckedChange = {
-                                    showWordMeaning = it
-                                    persistReminder(newShowWord = it)
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = IndigoPrimary
-                                )
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    NotificationHelper.createNotificationChannel(context)
-                                    NotificationHelper.triggerInstantSampleNotification(context)
-                                    Toast.makeText(context, "Sample notification sent! Check notification bar.", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                            contentPadding = PaddingValues(vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Send Test Notification Now", fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
-                        }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (showWordMeaning) sampleWordName else "Quiet Review",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = notifTitleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (showWordMeaning) sampleWordMeaning else "A few saved words are ready whenever you have a moment.",
+                        fontSize = 13.5.sp,
+                        lineHeight = 18.sp,
+                        color = notifBodyColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (showWordMeaning && showWordExample) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "“$sampleWordExample”",
+                            fontSize = 12.sp,
+                            fontStyle = FontStyle.Italic,
+                            color = notifMutedColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+
+        item {
+            MinimalSettingsSectionHeader("STUDY REMINDERS")
+
+            SettingSwitchRow(
+                icon = Icons.Default.NotificationsActive,
+                title = "Study Reminders",
+                subtitle = if (isNotifEnabled) "Active • $eligibleWordsCount words in alert pool" else "Off",
+                checked = isNotifEnabled,
+                onCheckedChange = { checked ->
+                    if (checked) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                                isNotifEnabled = true
+                                persistReminder(newEnabled = true)
+                            } else {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        } else {
+                            isNotifEnabled = true
+                            persistReminder(newEnabled = true)
+                        }
+                    } else {
+                        isNotifEnabled = false
+                        persistReminder(newEnabled = false)
+                    }
+                }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        if (isNotifEnabled) {
+            item {
+                Spacer(modifier = Modifier.height(20.dp))
+                MinimalSettingsSectionHeader("FREQUENCY")
+
+                MinimalOptionGrid(
+                    items = frequencies,
+                    columns = 4,
+                    itemLabel = { it.second },
+                    isItemSelected = { notifFrequency == it.first },
+                    onItemClick = { (key, _) ->
+                        notifFrequency = key
+                        persistReminder(newFreq = key)
+                    },
+                    minTileHeight = 40.dp,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+            }
+
+            if (notifFrequency == "daily") {
+                item {
+                    MinimalActionButtonRow(
+                        title = "Daily Alert Time",
+                        buttonLabel = String.format(Locale.US, "%02d:%02d", notifHour, notifMinute),
+                        onClick = {
+                            notifHour = if (notifHour >= 23) 0 else notifHour + 1
+                            persistReminder(newH = notifHour)
+                        }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                }
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(16.dp))
+                MinimalSettingsSectionHeader("CONTENT & CALM STYLE")
+
+                SettingSwitchRow(
+                    icon = Icons.Default.Visibility,
+                    title = "Show Word & Meaning",
+                    subtitle = "Starts notification headline with the word",
+                    checked = showWordMeaning,
+                    onCheckedChange = {
+                        showWordMeaning = it
+                        persistReminder(newShowWord = it)
+                    }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                if (showWordMeaning) {
+                    SettingSwitchRow(
+                        icon = Icons.Default.FormatQuote,
+                        title = "Include Example Sentence",
+                        subtitle = "Quietly italicized beneath meaning",
+                        checked = showWordExample,
+                        onCheckedChange = {
+                            showWordExample = it
+                            persistReminder(newShowExample = it)
+                        }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                }
+
+                SettingSwitchRow(
+                    icon = Icons.Default.NotificationsPaused,
+                    title = "Quiet Delivery",
+                    subtitle = "Deliver silently without sound or vibration",
+                    checked = silentDelivery,
+                    onCheckedChange = {
+                        silentDelivery = it
+                        persistReminder(newSilent = it)
+                    }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+            }
+
+            item {
+                IndependentStatusAndCourseFilterSection(
+                    courses = courses,
+                    words = words,
+                    selectedStatusFilters = selectedStatusFilters,
+                    onStatusFiltersChange = { newFilters ->
+                        selectedStatusFilters = newFilters
+                        NotificationHelper.saveSelectedTagFilters(context, newFilters)
+                    },
+                    selectedCourseIds = selectedCourseIds,
+                    onCourseIdsChange = { newCourses ->
+                        selectedCourseIds = newCourses
+                        NotificationHelper.saveSelectedCourseIds(context, newCourses)
+                    },
+                    poolLabel = "words in alerts",
+                    testTagPrefix = "word_alerts"
+                )
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(20.dp))
+                MinimalSettingsSectionHeader("TEST")
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            NotificationHelper.createNotificationChannel(context)
+                            NotificationHelper.triggerInstantSampleNotification(context)
+                            Toast.makeText(context, "Sample notification sent! Check notification bar.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Send Test Notification Now", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -3414,13 +3207,19 @@ private fun NotificationSettingsTab(
 // ----------------------------------------------------
 // TAB 3: Backup & Cloud Sync
 // ----------------------------------------------------
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BackupSettingsTab(
+    user: UserSession? = null,
     progress: UserProgressEntity?,
     backupDirectoryPath: String,
     customBackupTreeUri: String?,
     courses: List<CourseEntity> = emptyList(),
     words: List<VocabularyWordEntity> = emptyList(),
+    isSyncingCloud: Boolean = false,
+    lastCloudSyncAt: Long = 0L,
+    onSyncCloudNow: () -> Unit = {},
+    onSignInFromGuest: () -> Unit = {},
     onSelectFolder: () -> Unit,
     onManualBackup: () -> Unit,
     onBackupToDriveDirect: () -> Unit,
@@ -3431,22 +3230,32 @@ private fun BackupSettingsTab(
     onResetData: () -> Unit,
     onImportQBClick: () -> Unit = {},
     onExportQBProgress: () -> Unit = {},
-    onRestoreQBProgress: () -> Unit = {}
+    onRestoreQBProgress: () -> Unit = {},
+    googleDriveBackupState: GoogleDriveBackupUiState = GoogleDriveBackupUiState(),
+    onConnectGoogleDrive: () -> Unit = {},
+    onDisconnectGoogleDrive: () -> Unit = {},
+    onToggleAutoDriveBackup: (Boolean) -> Unit = {},
+    onToggleAutoDriveRestorePrompt: (Boolean) -> Unit = {},
+    onBackupToGoogleDriveNow: () -> Unit = {},
+    onCheckRestoreFromGoogleDrive: () -> Unit = {}
 ) {
     val palette = LocalAppPalette.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    // Filter states for Selective Export
+    var showExportSheet by remember { mutableStateOf(false) }
+    var isAdvancedExpanded by remember { mutableStateOf(false) }
+
+    // Filter states for Filtered Words Export inside the Export sheet
     var exportSelectedCourseIds by remember(courses) {
         mutableStateOf(courses.map { it.id }.toSet())
     }
     var exportSelectedStatusTags by remember {
-        mutableStateOf<Set<String>>(emptySet()) // empty = all
+        mutableStateOf<Set<String>>(emptySet())
     }
-    var isCoursesExpanded by remember { mutableStateOf(false) }
+    var isExportCoursesExpanded by remember { mutableStateOf(false) }
+    var isFilteredExportExpanded by remember { mutableStateOf(false) }
 
-    // Live filtered words calculation
     val filteredWords = remember(words, exportSelectedCourseIds, exportSelectedStatusTags) {
         val courseFiltered = if (exportSelectedCourseIds.isEmpty()) {
             words
@@ -3493,448 +3302,622 @@ private fun BackupSettingsTab(
         }
     }
 
-    val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
-    val lastBackupStr = if (progress != null && progress.lastBackupTimestamp > 0) {
-        dateFormat.format(Date(progress.lastBackupTimestamp))
-    } else {
-        "Auto-saved recently"
+    val dateFormat = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
+    val dividerColor = palette.border.copy(alpha = 0.45f)
+
+    val isSignedIn = user != null && !user.isGuest
+    val isAnyBackupBusy = isSyncingCloud ||
+        googleDriveBackupState.isBackingUp ||
+        googleDriveBackupState.isCheckingRestore ||
+        googleDriveBackupState.isRestoring
+
+    val accountTitle = when {
+        !isSignedIn -> "Guest mode (local only)"
+        !user?.email.isNullOrBlank() -> user!!.email!!
+        !user?.phoneNumber.isNullOrBlank() -> user!!.phoneNumber!!
+        else -> user?.displayName ?: "Signed-in learner"
+    }
+
+    val latestBackupTs = maxOf(
+        googleDriveBackupState.lastBackupAt,
+        lastCloudSyncAt,
+        progress?.lastCloudSyncTimestamp ?: 0L,
+        progress?.lastBackupTimestamp ?: 0L
+    )
+    val latestBackupLabel = if (latestBackupTs > 0L) dateFormat.format(Date(latestBackupTs)) else "Not backed up yet"
+    val statusSubtitle = when {
+        !isSignedIn -> "Sign in to enable Cloud & Google Drive backup"
+        googleDriveBackupState.isConnected -> "Drive: ${googleDriveBackupState.folderName} · Last: $latestBackupLabel"
+        else -> "Cloud active · Last: $latestBackupLabel · Drive not linked"
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
     ) {
-        // Status Card
+        // ------------------------------------------------------------
+        // 1. CLOUD & AUTO BACKUP (Unified primary section)
+        // ------------------------------------------------------------
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-Backup: Daily at 2:00 AM", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = palette.textPrimary)
-                        Text("Last: $lastBackupStr", fontSize = 10.5.sp, color = palette.textMuted)
-                    }
-                    IconButton(
-                        onClick = {
-                            onManualBackup()
-                            Toast.makeText(context, "Backup saved", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(32.dp).clip(CircleShape).background(IndigoLight)
-                    ) {
-                        Icon(Icons.Default.Save, contentDescription = "Save", tint = IndigoPrimary, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-        }
+            MinimalSettingsSectionHeader("CLOUD & AUTO BACKUP")
 
-        // Google Drive & Linked Folder
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Google Drive Sync", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = palette.textPrimary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = accountTitle,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = statusSubtitle,
+                        fontSize = 12.sp,
+                        color = palette.textMuted
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                when {
+                    !isSignedIn -> {
+                        FilledTonalButton(
+                            onClick = onSignInFromGuest,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                                contentColor = IndigoPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("cloud_sign_in_button")
+                        ) {
+                            Text("Sign In", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    googleDriveBackupState.isConnected -> {
+                        TextButton(
+                            onClick = onDisconnectGoogleDrive,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("gdrive_disconnect_button")
+                        ) {
                             Text(
-                                text = if (!customBackupTreeUri.isNullOrBlank()) "Linked folder active" else "App storage (Default)",
-                                fontSize = 10.5.sp,
+                                text = "Disconnect",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = palette.textMuted
                             )
                         }
-                        FilledTonalButton(
-                            onClick = onSelectFolder,
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                        ) {
-                            Text("Change Folder", fontSize = 11.sp)
-                        }
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                onBackupToDriveDirect()
-                                Toast.makeText(context, "Saving to Drive...", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.weight(1f),
+                    else -> {
+                        FilledTonalButton(
+                            onClick = onConnectGoogleDrive,
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                            contentPadding = PaddingValues(vertical = 6.dp)
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                                contentColor = IndigoPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("gdrive_connect_button")
                         ) {
-                            Text("Backup Drive", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        }
-
-                        OutlinedButton(
-                            onClick = onRestoreFromDriveDirect,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(vertical = 6.dp)
-                        ) {
-                            Text("Restore Drive", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Connect Drive", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            // Toggle 1: Daily Auto-Backup (Local + Google Drive)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-Backup (Daily 2:00 AM)",
+                        fontSize = 14.sp,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "Automatically updates device & Google Drive backups",
+                        fontSize = 12.sp,
+                        color = palette.textMuted
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = googleDriveBackupState.autoBackupEnabled,
+                    onCheckedChange = onToggleAutoDriveBackup,
+                    modifier = Modifier.testTag("gdrive_auto_backup_switch")
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            // Toggle 2: Confirmation prompt on sign-in
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-Restore Prompt on Sign-In",
+                        fontSize = 14.sp,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "Ask for confirmation before restoring from Drive",
+                        fontSize = 12.sp,
+                        color = palette.textMuted
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = googleDriveBackupState.autoRestorePromptEnabled,
+                    onCheckedChange = onToggleAutoDriveRestorePrompt,
+                    modifier = Modifier.testTag("gdrive_auto_restore_switch")
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Unified primary action pair: Backup Now + Restore Drive
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = {
+                        onManualBackup()
+                        if (isSignedIn) {
+                            onSyncCloudNow()
+                            onBackupToGoogleDriveNow()
+                        } else {
+                            Toast.makeText(context, "Saved local backup. Sign in to sync with Google Drive.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    enabled = !isAnyBackupBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("gdrive_backup_now_button")
+                ) {
+                    if (googleDriveBackupState.isBackingUp || isSyncingCloud) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Backing up...", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Backup Now", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onCheckRestoreFromGoogleDrive,
+                    enabled = !isAnyBackupBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("gdrive_restore_button")
+                ) {
+                    if (googleDriveBackupState.isCheckingRestore || googleDriveBackupState.isRestoring) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = IndigoPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (googleDriveBackupState.isRestoring) "Restoring..." else "Checking...",
+                            fontSize = 13.sp,
+                            color = IndigoPrimary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    } else {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Restore Drive", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            if (!googleDriveBackupState.lastError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = googleDriveBackupState.lastError,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Separate files in ${googleDriveBackupState.folderName}: " +
+                    DriveBackupDomain.entries.joinToString(" · ") { it.fileName },
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = palette.textMuted
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
 
-        // ----------------------------------------------------
-        // Selective Data Export (Word Status Tag & Courses)
-        // ----------------------------------------------------
+        // ------------------------------------------------------------
+        // 2. FILE EXPORT & RESTORE (Consolidated manual file tools)
+        // ------------------------------------------------------------
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
+            Spacer(modifier = Modifier.height(22.dp))
+            MinimalSettingsSectionHeader("FILE EXPORT & RESTORE")
+
+            MinimalActionButtonRow(
+                title = "Export Data",
+                subtitle = "Full backup, QB progress, or filtered words",
+                buttonLabel = "Export",
+                onClick = { showExportSheet = true }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            MinimalActionButtonRow(
+                title = "Restore from File",
+                subtitle = "Auto-detects Full Backup, Courses, or QB Progress",
+                buttonLabel = "Restore",
+                isOutlined = true,
+                onClick = onRestoreFile
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            // Collapsible Advanced Options (Paste JSON & Custom Local SAF Folder)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .clickable { isAdvancedExpanded = !isAdvancedExpanded }
+                    .testTag("backup_advanced_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Card Title Header
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Advanced Options",
+                        fontSize = 14.sp,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = if (!customBackupTreeUri.isNullOrBlank()) {
+                            "Paste raw JSON · Custom folder linked"
+                        } else {
+                            "Paste raw JSON · Custom local folder"
+                        },
+                        fontSize = 12.sp,
+                        color = palette.textMuted
+                    )
+                }
+                Icon(
+                    imageVector = if (isAdvancedExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (isAdvancedExpanded) "Collapse advanced options" else "Expand advanced options",
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = isAdvancedExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(modifier = Modifier.padding(bottom = 12.dp)) {
+                    MinimalActionButtonRow(
+                        title = "Paste Raw JSON",
+                        subtitle = "Restore directly from copied backup text",
+                        buttonLabel = "Paste",
+                        isOutlined = true,
+                        onClick = onDirectPasteRestore
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                    MinimalActionButtonRow(
+                        title = "Custom Local Folder",
+                        subtitle = if (!customBackupTreeUri.isNullOrBlank()) "Linked folder active" else "App storage (Default)",
+                        buttonLabel = "Change",
+                        isOutlined = true,
+                        onClick = onSelectFolder
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        OutlinedButton(
+                            onClick = {
+                                onBackupToDriveDirect()
+                                Toast.makeText(context, "Saving to linked folder...", Toast.LENGTH_SHORT).show()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(IndigoLight),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FilterList,
-                                    contentDescription = null,
-                                    tint = IndigoPrimary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Filtered Data Export",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.5.sp,
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = "Export by word status tag & course",
-                                    fontSize = 10.5.sp,
-                                    color = palette.textMuted
-                                )
-                            }
+                            Text("Save Folder", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
                         }
-
-                        // Badge showing matched word count
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (filteredWords.isNotEmpty()) EmeraldSuccess.copy(alpha = 0.12f) else palette.border.copy(alpha = 0.3f),
-                            border = BorderStroke(1.dp, if (filteredWords.isNotEmpty()) EmeraldSuccess.copy(alpha = 0.4f) else palette.border)
+                        OutlinedButton(
+                            onClick = onRestoreFromDriveDirect,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
                         ) {
-                            Text(
-                                text = "${filteredWords.size} words",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (filteredWords.isNotEmpty()) EmeraldSuccess else palette.textMuted,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
+                            Text("Load Folder", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
                         }
                     }
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
 
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+        // ------------------------------------------------------------
+        // 3. RESET
+        // ------------------------------------------------------------
+        item {
+            Spacer(modifier = Modifier.height(28.dp))
+            OutlinedButton(
+                onClick = onResetData,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("backup_reset_data_button")
+            ) {
+                Icon(Icons.Default.RestartAlt, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Reset to Sample Data",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFFDC2626)
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+    }
 
-                    // 1. Word Status Tag Multi-Select Section
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Minimal Export Options Bottom Sheet (Full Backup, QB Progress, or Filtered Words)
+    if (showExportSheet) {
+        val exportSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showExportSheet = false },
+            sheetState = exportSheetState,
+            containerColor = palette.surface,
+            contentColor = palette.textPrimary,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = palette.border) }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 24.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "Export Data",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Choose what to export to a file on your device",
+                    fontSize = 12.sp,
+                    color = palette.textMuted
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                MinimalActionButtonRow(
+                    title = "Full App Backup",
+                    subtitle = "All courses, words, articles, QB & settings (JSON)",
+                    buttonLabel = "Export JSON",
+                    onClick = {
+                        showExportSheet = false
+                        onExportFile()
+                    }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                MinimalActionButtonRow(
+                    title = "Question Bank Progress",
+                    subtitle = "Answered status & practice progress only (JSON)",
+                    buttonLabel = "Export QB",
+                    onClick = {
+                        showExportSheet = false
+                        onExportQBProgress()
+                    }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                // Collapsible Filtered Vocabulary Words Export inside the sheet
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 54.dp)
+                        .clickable { isFilteredExportExpanded = !isFilteredExportExpanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Filtered Vocabulary Words",
+                            fontSize = 14.sp,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = "${filteredWords.size} words matched · JSON, CSV or Share",
+                            fontSize = 12.sp,
+                            color = palette.textMuted
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isFilteredExportExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isFilteredExportExpanded) "Collapse filtered export" else "Expand filtered export",
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = isFilteredExportExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "Word Status Tags",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp,
-                                color = palette.textPrimary
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "All",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = IndigoPrimary,
-                                    modifier = Modifier
-                                        .clickable { exportSelectedStatusTags = emptySet() }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
-                                Text(
-                                    text = "•",
-                                    fontSize = 11.sp,
-                                    color = palette.textMuted
-                                )
+                            Text("Word Status", fontSize = 13.sp, color = palette.textPrimary)
+                            if (exportSelectedStatusTags.isNotEmpty()) {
                                 Text(
                                     text = "Clear",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFFE11D48),
-                                    modifier = Modifier
-                                        .clickable { exportSelectedStatusTags = setOf("none") }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = IndigoPrimary,
+                                    modifier = Modifier.clickable { exportSelectedStatusTags = emptySet() }
                                 )
                             }
                         }
 
-                        // 6 Status Icons Row with multiple-select support (Exact match to image!)
-                        val statusOptions = listOf(
-                            Triple("all", "All", Icons.Default.DoneAll),
-                            Triple("know", "Know", Icons.Default.CheckCircle),
-                            Triple("confusion", "Confusion", Icons.Default.Psychology),
-                            Triple("dont_know", "Don't Know", Icons.Default.Cancel),
-                            Triple("unrated", "Unrated", Icons.Default.HelpOutline),
-                            Triple("flagged", "Flagged", Icons.Default.Flag)
+                        MinimalStatusIconRow(
+                            options = buildStandardStatusOptions(
+                                unratedColor = palette.textPrimary,
+                                includeAll = true,
+                                includeFlagged = true
+                            ),
+                            isOptionSelected = { key ->
+                                if (key == "all") exportSelectedStatusTags.isEmpty() else key in exportSelectedStatusTags
+                            },
+                            onSelect = { key ->
+                                exportSelectedStatusTags = if (key == "all") {
+                                    emptySet()
+                                } else {
+                                    if (exportSelectedStatusTags.isEmpty()) {
+                                        setOf(key)
+                                    } else if (key in exportSelectedStatusTags) {
+                                        val next = exportSelectedStatusTags - key
+                                        if (next.isEmpty()) emptySet() else next
+                                    } else {
+                                        (exportSelectedStatusTags - "none") + key
+                                    }
+                                }
+                            },
+                            buttonHeight = 44.dp,
+                            spacing = 8.dp,
+                            modifier = Modifier.padding(vertical = 6.dp)
                         )
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            statusOptions.forEach { (key, label, icon) ->
-                                val isSelected = if (key == "all") exportSelectedStatusTags.isEmpty() else key in exportSelectedStatusTags
-                                val chipColor = when (key) {
-                                    "know" -> EmeraldSuccess
-                                    "confusion" -> AmberWarning
-                                    "dont_know" -> Color(0xFFE11D48)
-                                    "unrated" -> Color(0xFF64748B)
-                                    "flagged" -> Color(0xFFE11D48)
-                                    else -> IndigoPrimary
-                                }
-                                Surface(
-                                    onClick = {
-                                        exportSelectedStatusTags = if (key == "all") {
-                                            emptySet()
-                                        } else {
-                                            if (exportSelectedStatusTags.isEmpty()) {
-                                                setOf(key)
-                                            } else if (key in exportSelectedStatusTags) {
-                                                val next = exportSelectedStatusTags - key
-                                                if (next.isEmpty()) emptySet() else next
-                                            } else {
-                                                (exportSelectedStatusTags - "none") + key
-                                            }
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isSelected) chipColor else if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) chipColor else palette.border
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.fillMaxSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = label,
-                                            modifier = Modifier.size(19.dp),
-                                            tint = if (isSelected) Color.White else chipColor
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                    }
-
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // 2. Course List Multi-Select Section with Icons
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { isExportCoursesExpanded = !isExportCoursesExpanded },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier
-                                    .clickable { isCoursesExpanded = !isCoursesExpanded }
-                                    .padding(vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "Courses (${exportSelectedCourseIds.size}/${courses.size})",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp,
-                                    color = palette.textPrimary
-                                )
-                                Icon(
-                                    imageVector = if (isCoursesExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (isCoursesExpanded) "Collapse courses" else "Expand courses",
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "Select All",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = IndigoPrimary,
-                                    modifier = Modifier
-                                        .clickable { exportSelectedCourseIds = courses.map { it.id }.toSet() }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
-                                Text(
-                                    text = "•",
-                                    fontSize = 11.sp,
-                                    color = palette.textMuted
-                                )
-                                Text(
-                                    text = "Deselect",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFFE11D48),
-                                    modifier = Modifier
-                                        .clickable { exportSelectedCourseIds = emptySet() }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
-                            }
+                            Text(
+                                text = "Courses (${exportSelectedCourseIds.size}/${courses.size})",
+                                fontSize = 13.sp,
+                                color = palette.textPrimary
+                            )
+                            Icon(
+                                imageVector = if (isExportCoursesExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (isExportCoursesExpanded) "Collapse courses" else "Expand courses",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
 
-                        // Courses multi-select list/grid with icons (Collapsed by default, expands on arrow click)
                         AnimatedVisibility(
-                            visible = isCoursesExpanded,
+                            visible = isExportCoursesExpanded,
                             enter = expandVertically() + fadeIn(),
                             exit = shrinkVertically() + fadeOut()
                         ) {
                             if (courses.isEmpty()) {
-                                Text("No courses found", fontSize = 11.sp, color = palette.textMuted)
+                                Text(
+                                    text = "No courses found",
+                                    fontSize = 12.sp,
+                                    color = palette.textMuted,
+                                    modifier = Modifier.padding(vertical = 6.dp)
+                                )
                             } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    courses.forEach { course ->
-                                        val isSelected = course.id in exportSelectedCourseIds
-                                        val courseWordsCount = words.count { it.courseId == course.id }
-
-                                        Surface(
-                                            onClick = {
-                                                exportSelectedCourseIds = if (isSelected) {
-                                                    exportSelectedCourseIds - course.id
-                                                } else {
-                                                    exportSelectedCourseIds + course.id
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (isSelected) IndigoLight.copy(alpha = 0.5f) else (if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC)),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (isSelected) IndigoPrimary.copy(alpha = 0.6f) else palette.border
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    modifier = Modifier.weight(1f)
-                                                ) {
-                                                    // Course Icon
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(26.dp)
-                                                            .clip(CircleShape)
-                                                            .background(if (isSelected) IndigoPrimary else palette.border.copy(alpha = 0.4f)),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.School,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(14.dp),
-                                                            tint = if (isSelected) Color.White else palette.textMuted
-                                                        )
-                                                    }
-
-                                                    Column {
-                                                        Text(
-                                                            text = course.title,
-                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                            fontSize = 12.sp,
-                                                            color = palette.textPrimary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = "$courseWordsCount words",
-                                                            fontSize = 10.sp,
-                                                            color = palette.textMuted
-                                                        )
-                                                    }
-                                                }
-
-                                                // Multi-Select Check Icon
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(20.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (isSelected) IndigoPrimary else palette.cardBorder),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    if (isSelected) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Check,
-                                                            contentDescription = "Selected",
-                                                            tint = Color.White,
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val allSelected = courses.isNotEmpty() && exportSelectedCourseIds.size >= courses.size
+                                    MinimalAllToggleTile(
+                                        label = if (allSelected) "All Courses Selected" else "Select All Courses",
+                                        selected = allSelected,
+                                        onClick = {
+                                            exportSelectedCourseIds = if (allSelected) emptySet() else courses.map { it.id }.toSet()
                                         }
-                                    }
+                                    )
+                                    MinimalOptionGrid(
+                                        items = courses,
+                                        columns = 2,
+                                        itemLabel = { it.title },
+                                        itemSubtitle = { course -> "${words.count { it.courseId == course.id }} words" },
+                                        isItemSelected = { it.id in exportSelectedCourseIds },
+                                        onItemClick = { course ->
+                                            exportSelectedCourseIds = if (course.id in exportSelectedCourseIds) {
+                                                exportSelectedCourseIds - course.id
+                                            } else {
+                                                exportSelectedCourseIds + course.id
+                                            }
+                                        },
+                                        showCheckWhenSelected = true,
+                                        minTileHeight = 46.dp
+                                    )
                                 }
                             }
                         }
-                    }
 
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-
-                    // 3. Export Action Buttons (JSON, CSV, Share)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
                                 onClick = {
@@ -3942,40 +3925,38 @@ private fun BackupSettingsTab(
                                         Toast.makeText(context, "No words matched the selected filters", Toast.LENGTH_SHORT).show()
                                     } else {
                                         pendingExportFormat = "json"
+                                        showExportSheet = false
                                         filteredDocLauncher.launch("memorizer_filtered_${System.currentTimeMillis()}.json")
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                contentPadding = PaddingValues(vertical = 8.dp)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
                             ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Export JSON", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Export JSON", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
-
                             Button(
                                 onClick = {
                                     if (filteredWords.isEmpty()) {
                                         Toast.makeText(context, "No words matched the selected filters", Toast.LENGTH_SHORT).show()
                                     } else {
                                         pendingExportFormat = "csv"
+                                        showExportSheet = false
                                         filteredDocLauncher.launch("memorizer_filtered_${System.currentTimeMillis()}.csv")
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F766E)),
-                                contentPadding = PaddingValues(vertical = 8.dp)
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
                             ) {
-                                Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Export CSV", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Export CSV", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
-
-                        // Share Action
+                        Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = {
                                 if (filteredWords.isEmpty()) {
@@ -3988,141 +3969,196 @@ private fun BackupSettingsTab(
                                             putExtra(Intent.EXTRA_TEXT, content)
                                             type = "text/plain"
                                         }
+                                        showExportSheet = false
                                         context.startActivity(Intent.createChooser(sendIntent, "Share Filtered Words (CSV)"))
                                     } catch (e: Exception) {
                                         Toast.makeText(context, "Share error: ${e.message}", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(vertical = 6.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp), tint = IndigoPrimary)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Share Filtered List Directly", fontSize = 11.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
+                            Icon(Icons.Default.Share, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Share Filtered List (CSV)", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
-            }
-        }
-
-        // Question Bank Progress Backup Card
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border)
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Question Bank", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = palette.textPrimary)
-                        TextButton(
-                            onClick = onImportQBClick,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text("Sync Link", fontSize = 11.sp)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onExportQBProgress,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Export QB", fontSize = 11.sp)
-                        }
-
-                        OutlinedButton(
-                            onClick = onRestoreQBProgress,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Restore QB", fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Full App Backup & Restore
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = palette.surface),
-                border = BorderStroke(1.dp, palette.border)
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Full App Backup (JSON)", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = palette.textPrimary)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onExportFile,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Export JSON", fontSize = 11.sp)
-                        }
-
-                        OutlinedButton(
-                            onClick = onRestoreFile,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Restore JSON", fontSize = 11.sp)
-                        }
-                    }
-
-                    TextButton(
-                        onClick = onDirectPasteRestore,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Paste Raw JSON", fontSize = 11.sp)
-                    }
-                }
-            }
-        }
-
-        // Share & Export App APK
-        item {
-            ShareAppApkCard(palette = palette)
-        }
-
-        // Reset
-        item {
-            TextButton(
-                onClick = onResetData,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Reset to Sample Data", fontSize = 11.sp, color = Color(0xFFE11D48))
             }
         }
     }
 }
 
 // ----------------------------------------------------
-// Share App APK Card
+// Share App APK & Drive Upload Card
 // ----------------------------------------------------
+private sealed interface PendingDriveUploadTarget {
+    data object AppApk : PendingDriveUploadTarget
+    data class SelectedFile(val uri: Uri) : PendingDriveUploadTarget
+}
+
 @Composable
-private fun ShareAppApkCard(palette: AppPalette) {
+private fun ShareAppApkCard(
+    palette: AppPalette,
+    accountEmail: String? = null
+) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var isSharing by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
+    var isUploadingToDrive by remember { mutableStateOf(false) }
+    var uploadProgressFraction by remember { mutableFloatStateOf(0f) }
+    var uploadStatusText by remember { mutableStateOf<String?>(null) }
+    var uploadResultMessage by remember { mutableStateOf<String?>(null) }
+    var uploadErrorMessage by remember { mutableStateOf<String?>(null) }
+    var pendingDriveTarget by remember { mutableStateOf<PendingDriveUploadTarget?>(null) }
 
     val appVersion = remember { ApkShareHelper.getAppVersion(context) }
     val apkSize = remember { ApkShareHelper.getApkFileSizeFormatted(context) }
+
+    fun formatBytesMb(bytes: Long): String {
+        val mb = bytes.toDouble() / (1024.0 * 1024.0)
+        return if (mb >= 1.0) String.format(Locale.US, "%.1f MB", mb)
+        else String.format(Locale.US, "%.0f KB", bytes.toDouble() / 1024.0)
+    }
+
+    fun executeDriveUpload(accessToken: String, target: PendingDriveUploadTarget) {
+        coroutineScope.launch {
+            isUploadingToDrive = true
+            uploadProgressFraction = 0f
+            uploadResultMessage = null
+            uploadErrorMessage = null
+
+            val label = when (target) {
+                is PendingDriveUploadTarget.AppApk -> "Memorizer_v${appVersion}.apk"
+                is PendingDriveUploadTarget.SelectedFile -> "selected file"
+            }
+            uploadStatusText = "Uploading $label to Google Drive..."
+
+            var lastPercentReported = -1
+            val progressCallback: (Long, Long) -> Unit = { sent, total ->
+                val fraction = if (total > 0L) (sent.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                val pct = (fraction * 100f).roundToInt()
+                if (pct != lastPercentReported || sent >= total) {
+                    lastPercentReported = pct
+                    coroutineScope.launch(Dispatchers.Main) {
+                        uploadProgressFraction = fraction
+                        uploadStatusText = if (total > 0L) {
+                            "Uploading $label… $pct% (${formatBytesMb(sent)} / ${formatBytesMb(total)})"
+                        } else {
+                            "Uploading $label…"
+                        }
+                    }
+                }
+            }
+
+            val uploadResult: Result<DriveUploadedFileInfo> = when (target) {
+                is PendingDriveUploadTarget.AppApk -> {
+                    val apkFile = ApkShareHelper.getApkFile(context)
+                    if (apkFile == null) {
+                        Result.failure(IllegalStateException("APK file could not be accessed on this device."))
+                    } else {
+                        DriveFolderUploader.uploadFileToDriveFolder(
+                            accessToken = accessToken,
+                            file = apkFile,
+                            fileName = "Memorizer_v${appVersion}.apk",
+                            mimeType = "application/vnd.android.package-archive",
+                            folderId = DriveFolderUploader.TARGET_FOLDER_ID,
+                            onProgress = progressCallback
+                        )
+                    }
+                }
+                is PendingDriveUploadTarget.SelectedFile -> {
+                    DriveFolderUploader.uploadUriToDriveFolder(
+                        context = context,
+                        accessToken = accessToken,
+                        uri = target.uri,
+                        folderId = DriveFolderUploader.TARGET_FOLDER_ID,
+                        onProgress = progressCallback
+                    )
+                }
+            }
+
+            isUploadingToDrive = false
+            uploadStatusText = null
+            pendingDriveTarget = null
+
+            uploadResult.onSuccess { info ->
+                val verb = if (info.updatedExisting) "Updated" else "Saved"
+                uploadResultMessage = "$verb \"${info.fileName}\" in target Google Drive folder."
+                Toast.makeText(context, "$verb ${info.fileName} to Drive", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                uploadErrorMessage = err.localizedMessage ?: "Failed to upload file to Google Drive."
+                Toast.makeText(context, uploadErrorMessage, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        val target = pendingDriveTarget
+        if (target == null) {
+            isUploadingToDrive = false
+            return@rememberLauncherForActivityResult
+        }
+        if (activityResult.resultCode != Activity.RESULT_OK) {
+            isUploadingToDrive = false
+            pendingDriveTarget = null
+            uploadStatusText = null
+            uploadErrorMessage = "Google Drive sign-in or permission was cancelled."
+            return@rememberLauncherForActivityResult
+        }
+        DriveFolderUploader.extractTokenFromIntent(context, activityResult.data)
+            .onSuccess { token ->
+                executeDriveUpload(token, target)
+            }
+            .onFailure { err ->
+                isUploadingToDrive = false
+                pendingDriveTarget = null
+                uploadStatusText = null
+                uploadErrorMessage = err.localizedMessage ?: "Google Drive authorization failed."
+            }
+    }
+
+    fun startDriveUploadFlow(target: PendingDriveUploadTarget) {
+        if (isUploadingToDrive) return
+        coroutineScope.launch {
+            pendingDriveTarget = target
+            isUploadingToDrive = true
+            uploadProgressFraction = 0f
+            uploadResultMessage = null
+            uploadErrorMessage = null
+            uploadStatusText = "Authorizing Google Drive access…"
+
+            when (val outcome = DriveFolderUploader.authorizeDriveFolderAccess(context, accountEmail)) {
+                is DriveAuthOutcome.Authorized -> {
+                    executeDriveUpload(outcome.accessToken, target)
+                }
+                is DriveAuthOutcome.NeedsResolution -> {
+                    try {
+                        driveAuthLauncher.launch(
+                            IntentSenderRequest.Builder(outcome.pendingIntent.intentSender).build()
+                        )
+                    } catch (e: Exception) {
+                        isUploadingToDrive = false
+                        pendingDriveTarget = null
+                        uploadStatusText = null
+                        uploadErrorMessage = e.localizedMessage ?: "Unable to launch Google Drive consent."
+                    }
+                }
+                is DriveAuthOutcome.Error -> {
+                    isUploadingToDrive = false
+                    pendingDriveTarget = null
+                    uploadStatusText = null
+                    uploadErrorMessage = outcome.message
+                }
+            }
+        }
+    }
 
     val docLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
@@ -4141,179 +4177,386 @@ private fun ShareAppApkCard(palette: AppPalette) {
         }
     }
 
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = palette.surface),
-        border = BorderStroke(1.dp, palette.border),
+    val driveFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            startDriveUploadFlow(PendingDriveUploadTarget.SelectedFile(uri))
+        }
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("share_app_apk_card")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Header: Icon + Title + Size badge
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Column {
+                Text(
+                    text = "APP",
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                    color = palette.textMuted,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
+                Text(
+                    text = "Version $appVersion • $apkSize",
+                    fontSize = 12.5.sp,
+                    color = palette.textMuted
+                )
+            }
+            TextButton(
+                onClick = {
+                    try {
+                        val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(DriveFolderUploader.TARGET_FOLDER_URL)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(openIntent)
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Unable to open Google Drive folder link.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("open_target_drive_folder_button")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f, fill = false)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(IndigoLight),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = "Share App",
-                            tint = IndigoPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "Share App (APK)",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "Share full installation package",
-                            fontSize = 11.sp,
-                            color = palette.textMuted
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Default.FolderShared,
+                    contentDescription = "Open target Drive folder",
+                    tint = IndigoPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = "Drive Folder",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = IndigoPrimary
+                )
+            }
+        }
 
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = EmeraldSuccess.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.35f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Android,
-                            contentDescription = null,
-                            tint = EmeraldSuccess,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = apkSize,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = EmeraldSuccess
-                        )
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FilledTonalButton(
+                onClick = {
+                    coroutineScope.launch {
+                        isSharing = true
+                        Toast.makeText(context, "Preparing APK file...", Toast.LENGTH_SHORT).show()
+                        val result = ApkShareHelper.shareApkFile(context)
+                        isSharing = false
+                        if (result.isFailure) {
+                            Toast.makeText(context, "Failed: ${result.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                        }
                     }
-                }
+                },
+                enabled = !isSharing,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                    contentColor = IndigoPrimary
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("share_apk_button")
+            ) {
+                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (isSharing) "Preparing..." else "Share APK", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
 
-            Text(
-                text = "Share the full Memorizer v$appVersion APK file with friends or other devices via Bluetooth, Quick Share, WhatsApp, Telegram, or Email so they can install the app directly.",
-                fontSize = 11.5.sp,
-                color = palette.textSecondary,
-                lineHeight = 16.sp
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            OutlinedButton(
+                onClick = { docLauncher.launch("Memorizer_v${appVersion}.apk") },
+                enabled = !isSaving,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("save_apk_button")
             ) {
-                Button(
-                    onClick = {
-                        if (!isSharing) {
-                            coroutineScope.launch {
-                                isSharing = true
-                                Toast.makeText(context, "Preparing APK file...", Toast.LENGTH_SHORT).show()
-                                val result = ApkShareHelper.shareApkFile(context)
-                                isSharing = false
-                                if (result.isFailure) {
-                                    Toast.makeText(context, "Failed: ${result.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(38.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                    enabled = !isSharing
-                ) {
-                    if (isSharing) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Preparing...", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Share APK",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                Icon(Icons.Default.Download, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (isSaving) "Saving..." else "Save APK", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
+            }
+        }
 
-                OutlinedButton(
-                    onClick = {
-                        val fileName = "Memorizer_v${appVersion}.apk"
-                        docLauncher.launch(fileName)
-                    },
-                    modifier = Modifier.height(38.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, palette.border),
-                    enabled = !isSaving
-                ) {
-                    if (isSaving) {
-                        CircularProgressIndicator(
-                            color = IndigoPrimary,
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = "Save APK",
-                            modifier = Modifier.size(15.dp),
-                            tint = IndigoPrimary
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Save APK",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = IndigoPrimary
-                        )
-                    }
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FilledTonalButton(
+                onClick = { startDriveUploadFlow(PendingDriveUploadTarget.AppApk) },
+                enabled = !isUploadingToDrive,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                    contentColor = IndigoPrimary
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("save_apk_to_drive_button")
+            ) {
+                Icon(Icons.Default.CloudUpload, contentDescription = "Save APK to Drive", modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isUploadingToDrive && pendingDriveTarget is PendingDriveUploadTarget.AppApk) "Uploading…" else "APK to Drive",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            OutlinedButton(
+                onClick = { driveFilePickerLauncher.launch(arrayOf("*/*")) },
+                enabled = !isUploadingToDrive,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("upload_file_to_drive_button")
+            ) {
+                Icon(Icons.Default.UploadFile, contentDescription = "Upload file to Drive", tint = IndigoPrimary, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isUploadingToDrive && pendingDriveTarget is PendingDriveUploadTarget.SelectedFile) "Uploading…" else "File to Drive",
+                    fontSize = 13.sp,
+                    color = IndigoPrimary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = isUploadingToDrive) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+            ) {
+                if (uploadProgressFraction > 0f) {
+                    LinearProgressIndicator(
+                        progress = { uploadProgressFraction },
+                        color = IndigoPrimary,
+                        trackColor = IndigoPrimary.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = IndigoPrimary,
+                        trackColor = IndigoPrimary.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                    )
+                }
+                if (!uploadStatusText.isNullOrBlank()) {
+                    Text(
+                        text = uploadStatusText.orEmpty(),
+                        fontSize = 11.5.sp,
+                        color = palette.textMuted,
+                        modifier = Modifier.padding(top = 5.dp)
+                    )
                 }
             }
         }
+
+        if (!uploadResultMessage.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Upload succeeded",
+                    tint = Color(0xFF10B981),
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = uploadResultMessage.orEmpty(),
+                    fontSize = 12.sp,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        if (!uploadErrorMessage.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = "Upload error",
+                    tint = Color(0xFFEF4444),
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = uploadErrorMessage.orEmpty(),
+                    fontSize = 12.sp,
+                    color = Color(0xFFEF4444),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
     }
 }
 
 // ----------------------------------------------------
 // Compact Reusable UI Components
 // ----------------------------------------------------
+@Composable
+private fun MinimalSettingsSectionHeader(title: String) {
+    val palette = LocalAppPalette.current
+    Text(
+        text = title,
+        fontFamily = PoppinsFontFamily,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.8.sp,
+        color = palette.textMuted,
+        modifier = Modifier.padding(bottom = 6.dp)
+    )
+}
+
+@Composable
+private fun MinimalActionButtonRow(
+    title: String,
+    subtitle: String? = null,
+    buttonLabel: String,
+    isOutlined: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val palette = LocalAppPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Normal,
+                color = palette.textPrimary
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = palette.textMuted
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        if (isOutlined) {
+            OutlinedButton(
+                onClick = onClick,
+                enabled = enabled,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 42.dp)
+            ) {
+                Text(buttonLabel, fontSize = 12.5.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
+            }
+        } else {
+            FilledTonalButton(
+                onClick = onClick,
+                enabled = enabled,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                    contentColor = IndigoPrimary
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 42.dp)
+            ) {
+                Text(buttonLabel, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalAppPalette.current
+    if (selected) {
+        Button(
+            onClick = onClick,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = IndigoPrimary,
+                contentColor = Color.White
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.heightIn(min = 40.dp)
+        ) {
+            Text(text = label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.heightIn(min = 40.dp)
+        ) {
+            Text(text = label, fontSize = 12.5.sp, color = palette.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun minimalTextFieldColors(palette: AppPalette): TextFieldColors {
+    return TextFieldDefaults.colors(
+        focusedContainerColor = Color.Transparent,
+        unfocusedContainerColor = Color.Transparent,
+        disabledContainerColor = Color.Transparent,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        disabledIndicatorColor = Color.Transparent,
+        focusedTextColor = palette.textPrimary,
+        unfocusedTextColor = palette.textPrimary,
+        cursorColor = IndigoPrimary
+    )
+}
+
 @Composable
 private fun SettingSwitchRow(
     icon: ImageVector,
@@ -4326,6 +4569,7 @@ private fun SettingSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable { onCheckedChange(!checked) }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -4336,11 +4580,11 @@ private fun SettingSwitchRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
             Column {
-                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                Text(title, fontSize = 14.sp, fontWeight = FontWeight.Normal, color = palette.textPrimary)
                 if (!subtitle.isNullOrBlank()) {
-                    Text(subtitle, fontSize = 10.5.sp, color = palette.textMuted)
+                    Text(subtitle, fontSize = 12.sp, color = palette.textMuted)
                 }
             }
         }
@@ -4353,70 +4597,6 @@ private fun SettingSwitchRow(
                 checkedTrackColor = IndigoPrimary
             )
         )
-    }
-}
-
-@Composable
-private fun StatPill(
-    icon: ImageVector,
-    title: String,
-    value: String,
-    tint: Color,
-    modifier: Modifier = Modifier
-) {
-    val palette = LocalAppPalette.current
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-            Column {
-                Text(value, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.textPrimary)
-                Text(title, fontSize = 9.sp, color = palette.textMuted)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SubViewChip(
-    title: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val palette = LocalAppPalette.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) IndigoPrimary else palette.surface,
-        border = BorderStroke(1.dp, if (selected) IndigoPrimary else palette.border),
-        modifier = Modifier.clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = if (selected) Color.White else palette.textMuted,
-                modifier = Modifier.size(13.dp)
-            )
-            Text(
-                title,
-                fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) Color.White else palette.textPrimary
-            )
-        }
     }
 }
 
@@ -4439,6 +4619,7 @@ fun EditProfileModal(
     onSave: (name: String, avatar: String?, exam: String, goal: Int, bio: String) -> Unit
 ) {
     val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
     var name by remember { mutableStateOf(currentName) }
     var avatarUriState by remember { mutableStateOf(currentAvatar) }
     var targetExam by remember { mutableStateOf(currentTargetExam) }
@@ -4455,20 +4636,19 @@ fun EditProfileModal(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Profile", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        containerColor = palette.surface,
+        title = { Text("Edit Profile", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = palette.textPrimary) },
         text = {
             Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             ) {
-                // Avatar preview and picker button
                 Box(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(CircleShape)
-                        .background(if (palette.isDark) Color(0xFF1E293B) else IndigoLight)
-                        .border(1.5.dp, IndigoPrimary, CircleShape)
+                        .background(palette.background)
                         .clickable {
                             photoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -4488,58 +4668,75 @@ fun EditProfileModal(
                             imageVector = Icons.Default.AddAPhoto,
                             contentDescription = "Pick Photo",
                             tint = IndigoPrimary,
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
 
-                TextButton(
+                FilledTonalButton(
                     onClick = {
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                        contentColor = IndigoPrimary
+                    ),
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(14.dp), tint = IndigoPrimary)
-                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (avatarUriState.isNullOrBlank()) "Choose Profile Photo" else "Change Profile Photo",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = IndigoPrimary
+                        text = if (avatarUriState.isNullOrBlank()) "Choose Photo" else "Change Photo",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
-                OutlinedTextField(
+                TextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Display Name", fontSize = 11.sp) },
+                    placeholder = { Text("Display Name", fontSize = 13.sp, color = palette.textMuted) },
                     modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
                     singleLine = true
                 )
-                OutlinedTextField(
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                TextField(
                     value = targetExam,
                     onValueChange = { targetExam = it },
-                    label = { Text("Target Exam (e.g. GRE, IELTS)", fontSize = 11.sp) },
+                    placeholder = { Text("Target Exam (e.g. GRE, IELTS)", fontSize = 13.sp, color = palette.textMuted) },
                     modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
                     singleLine = true
                 )
-                OutlinedTextField(
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                TextField(
                     value = dailyGoalStr,
                     onValueChange = { dailyGoalStr = it },
-                    label = { Text("Daily Word Goal", fontSize = 11.sp) },
+                    placeholder = { Text("Daily Word Goal", fontSize = 13.sp, color = palette.textMuted) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
                     singleLine = true
                 )
-                OutlinedTextField(
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                TextField(
                     value = bio,
                     onValueChange = { bio = it },
-                    label = { Text("Short Bio", fontSize = 11.sp) },
+                    placeholder = { Text("Short Bio", fontSize = 13.sp, color = palette.textMuted) },
                     modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
                     maxLines = 2
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
             }
         },
         confirmButton = {
@@ -4547,13 +4744,14 @@ fun EditProfileModal(
                 onClick = {
                     onSave(name.trim(), avatarUriState, targetExam.trim(), dailyGoalStr.toIntOrNull() ?: 20, bio.trim())
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Save")
+                Text("Save", fontWeight = FontWeight.SemiBold, color = Color.White)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textMuted) }
         }
     )
 }
@@ -4563,26 +4761,38 @@ private fun CompactCreateCourseModal(
     onDismiss: () -> Unit,
     onCreate: (title: String, desc: String?, fileContent: String?, isJson: Boolean) -> Unit
 ) {
+    val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
     var title by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Create Course", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        containerColor = palette.surface,
+        title = { Text("Create Course", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = palette.textPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Course Title", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Course Title", fontSize = 13.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                    singleLine = true
                 )
-                OutlinedTextField(
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                TextField(
                     value = desc,
                     onValueChange = { desc = it },
-                    label = { Text("Description (Optional)", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Description (Optional)", fontSize = 13.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                    maxLines = 2
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
             }
         },
         confirmButton = {
@@ -4590,13 +4800,14 @@ private fun CompactCreateCourseModal(
                 onClick = {
                     if (title.isNotBlank()) onCreate(title.trim(), desc.ifBlank { null }, null, false)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Create")
+                Text("Create", fontWeight = FontWeight.SemiBold, color = Color.White)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textMuted) }
         }
     )
 }
@@ -4607,26 +4818,38 @@ private fun CompactEditCourseModal(
     onDismiss: () -> Unit,
     onSave: (id: String, title: String, desc: String?) -> Unit
 ) {
+    val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
     var title by remember { mutableStateOf(course.title) }
     var desc by remember { mutableStateOf(course.description ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Course", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        containerColor = palette.surface,
+        title = { Text("Edit Course", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = palette.textPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Course Title", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Course Title", fontSize = 13.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                    singleLine = true
                 )
-                OutlinedTextField(
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                TextField(
                     value = desc,
                     onValueChange = { desc = it },
-                    label = { Text("Description", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Description", fontSize = 13.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                    maxLines = 2
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
             }
         },
         confirmButton = {
@@ -4634,13 +4857,14 @@ private fun CompactEditCourseModal(
                 onClick = {
                     if (title.isNotBlank()) onSave(course.id, title.trim(), desc.ifBlank { null })
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Update")
+                Text("Update", fontWeight = FontWeight.SemiBold, color = Color.White)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textMuted) }
         }
     )
 }
@@ -4653,6 +4877,8 @@ private fun CompactWordModal(
     onDismiss: () -> Unit,
     onSave: (VocabularyWordEntity) -> Unit
 ) {
+    val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
     var word by remember { mutableStateOf(initialWord?.word ?: "") }
     var meaning by remember { mutableStateOf(initialWord?.meaning ?: "") }
     var group by remember { mutableStateOf(initialWord?.group ?: "1") }
@@ -4662,39 +4888,64 @@ private fun CompactWordModal(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initialWord == null) "Add Word" else "Edit Word", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        containerColor = palette.surface,
+        title = { Text(if (initialWord == null) "Add Word" else "Edit Word", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = palette.textPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                TextField(
                     value = word,
                     onValueChange = { word = it },
-                    label = { Text("Word", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Word", fontSize = 13.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                    singleLine = true
                 )
-                OutlinedTextField(
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                TextField(
                     value = meaning,
                     onValueChange = { meaning = it },
-                    label = { Text("Meaning", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Meaning", fontSize = 13.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp)
                 )
-                OutlinedTextField(
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                TextField(
                     value = group,
                     onValueChange = { group = it },
-                    label = { Text("Group (e.g. 1, 2, 3...)", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Group (e.g. 1, 2, 3)", fontSize = 13.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                    singleLine = true
                 )
-                OutlinedTextField(
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                TextField(
                     value = synonyms,
                     onValueChange = { synonyms = it },
-                    label = { Text("Synonyms (Optional)", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Synonyms (Optional)", fontSize = 13.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp)
                 )
-                OutlinedTextField(
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                TextField(
                     value = example,
                     onValueChange = { example = it },
-                    label = { Text("Example Sentence (Optional)", fontSize = 11.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Example Sentence (Optional)", fontSize = 13.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp)
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
             }
         },
         confirmButton = {
@@ -4720,13 +4971,14 @@ private fun CompactWordModal(
                         onSave(wordEntity)
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Text(if (initialWord == null) "Add" else "Save")
+                Text(if (initialWord == null) "Add" else "Save", fontWeight = FontWeight.SemiBold, color = Color.White)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textMuted) }
         }
     )
 }
@@ -4738,25 +4990,40 @@ private fun CompactDriveSyncModal(
     onDismiss: () -> Unit,
     onSync: (url: String, preserve: Boolean) -> Unit
 ) {
+    val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
     var url by remember { mutableStateOf("") }
     var preserve by remember { mutableStateOf(true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Sync from Google Drive / Sheets", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        containerColor = palette.surface,
+        title = { Text("Sync from Drive / Sheets", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = palette.textPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Google Drive / Sheet Share URL", fontSize = 11.sp) },
-                    placeholder = { Text("https://docs.google.com/spreadsheets/...", fontSize = 10.sp) },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("https://docs.google.com/spreadsheets/...", fontSize = 12.5.sp, color = palette.textMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp)
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = preserve, onCheckedChange = { preserve = it })
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Preserve existing data", fontSize = 11.sp)
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { preserve = !preserve }
+                ) {
+                    Checkbox(
+                        checked = preserve,
+                        onCheckedChange = null,
+                        colors = CheckboxDefaults.colors(checkedColor = IndigoPrimary)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Preserve existing data", fontSize = 13.sp, color = palette.textPrimary)
                 }
             }
         },
@@ -4766,13 +5033,18 @@ private fun CompactDriveSyncModal(
                     if (url.isNotBlank()) onSync(url.trim(), preserve)
                 },
                 enabled = !isSyncing,
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Text(if (isSyncing) "Syncing..." else "Sync Now")
+                Text(
+                    text = if (isSyncing) "Syncing..." else "Sync Now",
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textMuted) }
         }
     )
 }
@@ -4788,33 +5060,25 @@ private fun CompactQbSyncModal(
     var clearExisting by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = palette.surface,
         title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Default.Link, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(20.dp))
-                Text("Sync Question Bank", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            }
+            Text("Sync Question Bank", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = palette.textPrimary)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Drive / Sheets Public Link", fontSize = 11.sp) },
-                    placeholder = { Text("Paste share link...", fontSize = 10.sp) },
-                    leadingIcon = {
-                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp), tint = IndigoPrimary)
-                    },
+                    placeholder = { Text("Paste Google Drive / Sheets link...", fontSize = 12.5.sp, color = palette.textMuted) },
                     trailingIcon = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (url.isNotBlank()) {
-                                IconButton(onClick = { url = "" }, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(14.dp))
+                                IconButton(onClick = { url = "" }, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                                 }
                             }
                             IconButton(
@@ -4828,28 +5092,32 @@ private fun CompactQbSyncModal(
                                         }
                                     }
                                 },
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(14.dp), tint = IndigoPrimary)
+                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste", tint = IndigoPrimary, modifier = Modifier.size(16.dp))
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
-                    shape = RoundedCornerShape(10.dp)
+                    colors = minimalTextFieldColors(palette),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp)
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { clearExisting = !clearExisting },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(
                         checked = clearExisting,
-                        onCheckedChange = { clearExisting = it },
-                        modifier = Modifier.size(20.dp)
+                        onCheckedChange = null,
+                        colors = CheckboxDefaults.colors(checkedColor = IndigoPrimary)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Replace existing questions", fontSize = 11.5.sp, color = palette.textPrimary)
+                    Text("Replace existing questions", fontSize = 13.sp, color = palette.textPrimary)
                 }
             }
         },
@@ -4860,22 +5128,18 @@ private fun CompactQbSyncModal(
                 },
                 enabled = url.isNotBlank() && !isSyncing,
                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                shape = RoundedCornerShape(8.dp)
+                shape = RoundedCornerShape(10.dp)
             ) {
-                if (isSyncing) {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Importing...", fontSize = 11.5.sp)
-                } else {
-                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Import Now", fontSize = 11.5.sp)
-                }
+                Text(
+                    text = if (isSyncing) "Importing..." else "Import Now",
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isSyncing) {
-                Text("Cancel", fontSize = 11.5.sp)
+                Text("Cancel", color = palette.textMuted)
             }
         }
     )
@@ -4890,6 +5154,7 @@ private fun CompactBulkEditModal(
     onApply: (newGroup: String?, newCourseId: String?, newStatus: String?) -> Unit
 ) {
     val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
     var changeGroupEnabled by remember { mutableStateOf(false) }
     var targetGroup by remember { mutableStateOf("") }
 
@@ -4902,201 +5167,148 @@ private fun CompactBulkEditModal(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = palette.surface,
         title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Default.Edit, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(20.dp))
-                Text("Bulk Edit ($selectedCount items)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            }
+            Text("Bulk Edit ($selectedCount items)", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = palette.textPrimary)
         },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Section 1: Change Group
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC),
-                    border = BorderStroke(1.dp, if (changeGroupEnabled) IndigoPrimary else palette.border)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { changeGroupEnabled = !changeGroupEnabled }
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { changeGroupEnabled = !changeGroupEnabled }
-                        ) {
-                            Checkbox(
-                                checked = changeGroupEnabled,
-                                onCheckedChange = { changeGroupEnabled = it },
-                                modifier = Modifier.size(20.dp),
-                                colors = CheckboxDefaults.colors(checkedColor = IndigoPrimary)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Change Group", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = palette.textPrimary)
-                        }
+                    Checkbox(
+                        checked = changeGroupEnabled,
+                        onCheckedChange = null,
+                        colors = CheckboxDefaults.colors(checkedColor = IndigoPrimary)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Change Group", fontWeight = FontWeight.Medium, fontSize = 14.sp, color = palette.textPrimary)
+                }
 
-                        if (changeGroupEnabled) {
-                            OutlinedTextField(
-                                value = targetGroup,
-                                onValueChange = { targetGroup = it },
-                                placeholder = { Text("e.g. 1, 2, 3...", fontSize = 11.sp) },
-                                label = { Text("Target Group Name / Number", fontSize = 11.sp) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                                shape = RoundedCornerShape(8.dp),
-                                textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
-                            )
+                if (changeGroupEnabled) {
+                    TextField(
+                        value = targetGroup,
+                        onValueChange = { targetGroup = it },
+                        placeholder = { Text("Target Group (e.g. 1, 2, 3)", fontSize = 12.5.sp, color = palette.textMuted) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = minimalTextFieldColors(palette),
+                        textStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp)
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
-                            if (availableGroups.isNotEmpty()) {
-                                Text("Existing Groups:", fontSize = 10.sp, color = palette.textMuted)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    availableGroups.forEach { grp ->
-                                        Surface(
-                                            onClick = { targetGroup = grp },
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = if (targetGroup == grp) IndigoPrimary else palette.surface,
-                                            border = BorderStroke(1.dp, if (targetGroup == grp) IndigoPrimary else palette.border)
-                                        ) {
-                                            Text(
-                                                text = "Group $grp",
-                                                fontSize = 10.sp,
-                                                color = if (targetGroup == grp) Color.White else palette.textPrimary,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    if (availableGroups.isNotEmpty()) {
+                        MinimalOptionGrid(
+                            items = availableGroups,
+                            columns = 4,
+                            itemLabel = { grp -> if (grp.all { it.isDigit() }) "G$grp" else grp },
+                            isItemSelected = { targetGroup == it },
+                            onItemClick = { targetGroup = it },
+                            showCheckWhenSelected = true,
+                            minTileHeight = 38.dp,
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
                     }
                 }
+
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
                 // Section 2: Move to Course
                 if (courses.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC),
-                        border = BorderStroke(1.dp, if (changeCourseEnabled) IndigoPrimary else palette.border)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { changeCourseEnabled = !changeCourseEnabled }
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Checkbox(
+                            checked = changeCourseEnabled,
+                            onCheckedChange = null,
+                            colors = CheckboxDefaults.colors(checkedColor = IndigoPrimary)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Move to Course", fontWeight = FontWeight.Medium, fontSize = 14.sp, color = palette.textPrimary)
+                    }
+
+                    if (changeCourseEnabled) {
+                        val selectedCourseObj = courses.firstOrNull { it.id == targetCourseId }
+                        Box {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { courseDropdownOpen = true }
+                                    .padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable { changeCourseEnabled = !changeCourseEnabled }
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Checkbox(
-                                    checked = changeCourseEnabled,
-                                    onCheckedChange = { changeCourseEnabled = it },
-                                    modifier = Modifier.size(20.dp),
-                                    colors = CheckboxDefaults.colors(checkedColor = IndigoPrimary)
+                                Text(
+                                    text = selectedCourseObj?.title ?: "Select Course",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = IndigoPrimary
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Move to Another Course", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = palette.textPrimary)
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = palette.textMuted)
                             }
 
-                            if (changeCourseEnabled) {
-                                val selectedCourseObj = courses.firstOrNull { it.id == targetCourseId }
-                                Box {
-                                    Surface(
-                                        onClick = { courseDropdownOpen = true },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = palette.surface,
-                                        border = BorderStroke(1.dp, palette.border),
-                                        modifier = Modifier.fillMaxWidth().height(40.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = selectedCourseObj?.title ?: "Select Course",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = palette.textPrimary
-                                            )
-                                            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = palette.textMuted)
+                            DropdownMenu(
+                                expanded = courseDropdownOpen,
+                                onDismissRequest = { courseDropdownOpen = false }
+                            ) {
+                                courses.forEach { course ->
+                                    DropdownMenuItem(
+                                        text = { Text(course.title, fontSize = 13.sp) },
+                                        onClick = {
+                                            targetCourseId = course.id
+                                            courseDropdownOpen = false
                                         }
-                                    }
-
-                                    DropdownMenu(
-                                        expanded = courseDropdownOpen,
-                                        onDismissRequest = { courseDropdownOpen = false }
-                                    ) {
-                                        courses.forEach { course ->
-                                            DropdownMenuItem(
-                                                text = { Text(course.title, fontSize = 12.sp) },
-                                                onClick = {
-                                                    targetCourseId = course.id
-                                                    courseDropdownOpen = false
-                                                }
-                                            )
-                                        }
-                                    }
+                                    )
                                 }
                             }
                         }
                     }
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
                 }
 
                 // Section 3: Change Learning Status
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC),
-                    border = BorderStroke(1.dp, if (changeStatusEnabled) IndigoPrimary else palette.border)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { changeStatusEnabled = !changeStatusEnabled }
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { changeStatusEnabled = !changeStatusEnabled }
-                        ) {
-                            Checkbox(
-                                checked = changeStatusEnabled,
-                                onCheckedChange = { changeStatusEnabled = it },
-                                modifier = Modifier.size(20.dp),
-                                colors = CheckboxDefaults.colors(checkedColor = IndigoPrimary)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Update Learning Status", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = palette.textPrimary)
-                        }
+                    Checkbox(
+                        checked = changeStatusEnabled,
+                        onCheckedChange = null,
+                        colors = CheckboxDefaults.colors(checkedColor = IndigoPrimary)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Update Learning Status", fontWeight = FontWeight.Medium, fontSize = 14.sp, color = palette.textPrimary)
+                }
 
-                        if (changeStatusEnabled) {
-                            val statuses = listOf(
-                                Triple("know", "Know", EmeraldSuccess),
-                                Triple("confusion", "Confusion", AmberWarning),
-                                Triple("dont_know", "Don't Know", Color(0xFFE11D48)),
-                                Triple("unrated", "Unrated", Color(0xFF64748B))
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                statuses.forEach { (stKey, stLabel, stColor) ->
-                                    val isSelected = targetStatus == stKey
-                                    Surface(
-                                        onClick = { targetStatus = stKey },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) stColor else palette.surface,
-                                        border = BorderStroke(1.dp, if (isSelected) stColor else palette.border),
-                                        modifier = Modifier.weight(1f).height(34.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                            Text(
-                                                text = stLabel,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isSelected) Color.White else stColor
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                if (changeStatusEnabled) {
+                    MinimalStatusIconRow(
+                        options = buildStandardStatusOptions(
+                            unratedColor = palette.textPrimary,
+                            includeAll = false,
+                            includeFlagged = false
+                        ),
+                        isOptionSelected = { targetStatus == it },
+                        onSelect = { targetStatus = it },
+                        buttonHeight = 44.dp,
+                        spacing = 8.dp,
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    )
                 }
             }
         },
@@ -5110,14 +5322,18 @@ private fun CompactBulkEditModal(
                 },
                 enabled = changeGroupEnabled || changeCourseEnabled || changeStatusEnabled,
                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                shape = RoundedCornerShape(8.dp)
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Apply to $selectedCount Words", fontSize = 12.sp)
+                Text(
+                    text = "Apply ($selectedCount)",
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", fontSize = 12.sp)
+                Text("Cancel", color = palette.textMuted)
             }
         }
     )
@@ -5224,140 +5440,121 @@ private fun WordSwipeableCard(
     val statusColor = when (word.status) {
         "know" -> EmeraldSuccess
         "confusion" -> AmberWarning
-        "dont_know" -> Color(0xFFE11D48)
+        "dont_know" -> Color(0xFFDC2626)
         else -> palette.textPrimary
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-    ) {
-        // Swipe Reveal Action Background
-        val currentOffset = offsetX.value
-        if (currentOffset != 0f) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        if (currentOffset > 0) IndigoPrimary.copy(alpha = 0.95f)
-                        else Color(0xFFE11D48).copy(alpha = 0.95f)
-                    )
-                    .padding(horizontal = 14.dp),
-                contentAlignment = if (currentOffset > 0) Alignment.CenterStart else Alignment.CenterEnd
-            ) {
-                if (currentOffset > 0) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            val currentOffset = offsetX.value
+            if (currentOffset != 0f) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            if (currentOffset > 0) IndigoPrimary.copy(alpha = 0.92f)
+                            else Color(0xFFDC2626).copy(alpha = 0.92f)
+                        )
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = if (currentOffset > 0) Alignment.CenterStart else Alignment.CenterEnd
+                ) {
+                    if (currentOffset > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.clickable {
+                                    coroutineScope.launch { offsetX.animateTo(0f) }
+                                    onEdit()
+                                }
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit", tint = Color.White, modifier = Modifier.size(16.dp))
+                                Text("Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.clickable {
+                                    coroutineScope.launch { offsetX.animateTo(0f) }
+                                    onToggleFlag()
+                                }
+                            ) {
+                                Icon(
+                                    if (word.isReported) Icons.Default.Flag else Icons.Default.OutlinedFlag,
+                                    contentDescription = "Flag",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(if (word.isReported) "Unflag" else "Flag", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    } else {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.clickable {
                                 coroutineScope.launch { offsetX.animateTo(0f) }
-                                onEdit()
+                                onDelete()
                             }
                         ) {
-                            Icon(Icons.Default.Edit, contentDescription = "Edit", tint = Color.White, modifier = Modifier.size(16.dp))
-                            Text("Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Delete", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color.White, modifier = Modifier.size(16.dp))
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.clickable {
-                                coroutineScope.launch { offsetX.animateTo(0f) }
-                                onToggleFlag()
-                            }
-                        ) {
-                            Icon(
-                                if (word.isReported) Icons.Default.Flag else Icons.Default.OutlinedFlag,
-                                contentDescription = "Flag",
-                                tint = if (word.isReported) AmberWarning else Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(if (word.isReported) "Unflag" else "Flag", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.clickable {
-                            coroutineScope.launch { offsetX.animateTo(0f) }
-                            onDelete()
-                        }
-                    ) {
-                        Text("Delete", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
             }
-        }
 
-        // Foreground Card
-        Card(
-            shape = RoundedCornerShape(10.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = if (isSelected) IndigoPrimary.copy(alpha = 0.08f)
-                else if (word.isReported) (if (palette.isDark) Color(0xFF451A1A) else Color(0xFFFFF1F2))
-                else palette.surface
-            ),
-            border = BorderStroke(
-                if (isSelected) 1.5.dp else (if (word.isReported) 1.5.dp else 1.dp),
-                if (isSelected) IndigoPrimary else (if (word.isReported) Color(0xFFF43F5E) else palette.border)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .pointerInput(word.id, isSelectionMode) {
-                    if (!isSelectionMode) {
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                coroutineScope.launch {
-                                    val currentVal = offsetX.value
-                                    offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                    if (currentVal > triggerThreshold) {
-                                        onEdit()
-                                    } else if (currentVal < -triggerThreshold) {
-                                        onDelete()
-                                    }
-                                }
-                            },
-                            onDragCancel = {
-                                coroutineScope.launch { offsetX.animateTo(0f) }
-                            },
-                            onHorizontalDrag = { _, dragAmount ->
-                                coroutineScope.launch {
-                                    val newOffset = (offsetX.value + dragAmount).coerceIn(-maxDrag, maxDrag)
-                                    offsetX.snapTo(newOffset)
-                                }
-                            }
-                        )
-                    }
-                }
-                .combinedClickable(
-                    onClick = {
-                        if (isSelectionMode) {
-                            onSelectToggle()
-                        }
-                    },
-                    onLongClick = onLongClick
-                )
-        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .heightIn(min = 48.dp)
+                    .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                    .background(palette.background)
+                    .pointerInput(word.id, isSelectionMode) {
+                        if (!isSelectionMode) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    coroutineScope.launch {
+                                        val currentVal = offsetX.value
+                                        offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                        if (currentVal > triggerThreshold) {
+                                            onEdit()
+                                        } else if (currentVal < -triggerThreshold) {
+                                            onDelete()
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    coroutineScope.launch { offsetX.animateTo(0f) }
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    coroutineScope.launch {
+                                        val newOffset = (offsetX.value + dragAmount).coerceIn(-maxDrag, maxDrag)
+                                        offsetX.snapTo(newOffset)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .combinedClickable(
+                        onClick = {
+                            if (isSelectionMode) {
+                                onSelectToggle()
+                            }
+                        },
+                        onLongClick = onLongClick
+                    )
+                    .padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Checkbox ONLY shown in selection mode (Point 7)
                 if (isSelectionMode) {
                     Checkbox(
                         checked = isSelected,
-                        onCheckedChange = { onSelectToggle() },
-                        modifier = Modifier.size(20.dp),
+                        onCheckedChange = null,
                         colors = CheckboxDefaults.colors(
                             checkedColor = IndigoPrimary,
                             uncheckedColor = palette.textMuted
@@ -5365,7 +5562,6 @@ private fun WordSwipeableCard(
                     )
                 }
 
-                // Word Details (Points 8 & 9)
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -5374,12 +5570,11 @@ private fun WordSwipeableCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Word title in status/tag color (Point 8)
                         Text(
                             text = word.word,
                             fontFamily = selectFontForText(word.word),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp,
                             color = statusColor
                         )
 
@@ -5387,7 +5582,7 @@ private fun WordSwipeableCard(
                             Icon(
                                 Icons.Default.Flag,
                                 contentDescription = "Flagged",
-                                tint = Color(0xFFE11D48),
+                                tint = Color(0xFFDC2626),
                                 modifier = Modifier.size(13.dp)
                             )
                         }
@@ -5396,7 +5591,7 @@ private fun WordSwipeableCard(
                     Text(
                         text = word.meaning,
                         fontFamily = selectFontForText(word.meaning),
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         color = palette.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -5406,7 +5601,7 @@ private fun WordSwipeableCard(
                         Text(
                             text = word.example,
                             fontFamily = selectFontForText(word.example),
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             color = palette.textMuted.copy(alpha = 0.8f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -5416,19 +5611,33 @@ private fun WordSwipeableCard(
                     if (word.isReported && !word.reportReason.isNullOrBlank()) {
                         Text(
                             text = "Reason: ${word.reportReason}",
-                            fontSize = 10.sp,
-                            color = Color(0xFFE11D48),
+                            fontSize = 11.sp,
+                            color = Color(0xFFDC2626),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
+                if (!isSelectionMode) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "Edit word",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
+        HorizontalDivider(thickness = 0.5.dp, color = palette.border.copy(alpha = 0.45f))
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VocabularyFilterDialog(
     courses: List<CourseEntity>,
@@ -5446,9 +5655,10 @@ private fun VocabularyFilterDialog(
     onDismiss: () -> Unit,
     palette: AppPalette
 ) {
+    val dividerColor = palette.border.copy(alpha = 0.45f)
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(20.dp),
         containerColor = palette.surface,
         title = {
             Row(
@@ -5456,20 +5666,14 @@ private fun VocabularyFilterDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Text("Filter Vocabulary", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = palette.textPrimary)
+                OutlinedButton(
+                    onClick = onResetAllFilters,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 38.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.FilterList,
-                        contentDescription = null,
-                        tint = IndigoPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text("Filter Vocabulary", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = palette.textPrimary)
-                }
-                TextButton(onClick = onResetAllFilters) {
-                    Text("Reset All", fontSize = 12.sp, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
+                    Text("Reset", fontSize = 12.5.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
                 }
             }
         },
@@ -5478,249 +5682,115 @@ private fun VocabularyFilterDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 1. Status Filter - Minimal Iconized Grid Style (just like flashcard filter)
+                // 1. Status Filter (Minimal iconized buttons)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Status", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.textPrimary)
+                        MinimalSettingsSectionHeader("STATUS")
                         if (selectedStatusFilters.isNotEmpty()) {
                             Text(
                                 text = "Clear",
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = IndigoPrimary,
-                                modifier = Modifier.clickable { onClearStatusFilters() }
+                                modifier = Modifier
+                                    .padding(bottom = 6.dp)
+                                    .clickable { onClearStatusFilters() }
                             )
                         }
                     }
 
-                    val statusIcons = listOf(
-                        Triple("all", Icons.Default.DoneAll, IndigoPrimary),
-                        Triple("know", Icons.Default.CheckCircle, EmeraldSuccess),
-                        Triple("confusion", Icons.Default.Psychology, AmberWarning),
-                        Triple("dont_know", Icons.Default.Cancel, Color(0xFFE11D48)),
-                        Triple("unrated", Icons.Default.HelpOutline, SlateText),
-                        Triple("flagged", Icons.Default.Flag, Color(0xFFE11D48))
+                    MinimalStatusIconRow(
+                        options = buildStandardStatusOptions(
+                            unratedColor = palette.textPrimary,
+                            includeAll = true,
+                            includeFlagged = true
+                        ),
+                        isOptionSelected = { stKey ->
+                            if (stKey == "all") selectedStatusFilters.isEmpty() else selectedStatusFilters.contains(stKey)
+                        },
+                        onSelect = { stKey ->
+                            if (stKey == "all") onClearStatusFilters() else onToggleStatusFilter(stKey)
+                        },
+                        buttonHeight = 44.dp,
+                        spacing = 8.dp
                     )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        statusIcons.forEach { (stKey, icon, brandColor) ->
-                            val isSelected = if (stKey == "all") selectedStatusFilters.isEmpty() else selectedStatusFilters.contains(stKey)
-                            Surface(
-                                onClick = {
-                                    if (stKey == "all") {
-                                        onClearStatusFilters()
-                                    } else {
-                                        onToggleStatusFilter(stKey)
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) brandColor else palette.surface,
-                                border = BorderStroke(
-                                    if (isSelected) 1.5.dp else 1.dp,
-                                    if (isSelected) brandColor else palette.border
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(42.dp)
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = stKey,
-                                        modifier = Modifier.size(19.dp),
-                                        tint = if (isSelected) Color.White else brandColor
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
 
-                HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
-                // 2. Groups Category - Flashcard Grid Style (4 per row boxes)
+                // 2. Groups (All Groups + 4-col grid matching screenshot)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Groups", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.textPrimary)
+                        MinimalSettingsSectionHeader("GROUPS")
                         if (selectedGroup != "all") {
                             Text(
-                                text = "All Groups",
-                                fontSize = 11.5.sp,
+                                text = "Clear",
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = IndigoPrimary,
-                                modifier = Modifier.clickable { onSelectGroup("all") }
+                                modifier = Modifier
+                                    .padding(bottom = 6.dp)
+                                    .clickable { onSelectGroup("all") }
                             )
                         }
                     }
 
-                    // All Groups Full Width Box
-                    val isAllGroups = selectedGroup == "all"
-                    Surface(
-                        onClick = { onSelectGroup("all") },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isAllGroups) (if (palette.isDark) Color(0xFF312E81) else IndigoLight) else palette.surface,
-                        border = BorderStroke(if (isAllGroups) 1.5.dp else 1.dp, if (isAllGroups) IndigoPrimary else palette.border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(36.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "All Groups ($wordsInCourseCount)",
-                                fontSize = 12.sp,
-                                fontWeight = if (isAllGroups) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isAllGroups) IndigoPrimary else palette.textPrimary
-                            )
-                        }
-                    }
+                    MinimalAllToggleTile(
+                        label = "All Groups ($wordsInCourseCount)",
+                        selected = selectedGroup == "all",
+                        onClick = { onSelectGroup("all") }
+                    )
 
-                    // Groups Grid (4 items per row, minimal boxes)
                     if (availableGroups.isNotEmpty()) {
-                        availableGroups.chunked(4).forEach { rowGrps ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowGrps.forEach { grp ->
-                                    val isChecked = selectedGroup == grp
-                                    Surface(
-                                        onClick = { onSelectGroup(if (selectedGroup == grp) "all" else grp) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isChecked) IndigoPrimary else palette.surface,
-                                        border = BorderStroke(
-                                            if (isChecked) 1.5.dp else 1.dp,
-                                            if (isChecked) IndigoPrimary else palette.border
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(40.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxSize(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
-                                            val grpLabel = if (grp.all { it.isDigit() }) "G$grp" else grp
-                                            Text(
-                                                text = grpLabel,
-                                                fontSize = if (grpLabel.length > 5) 10.sp else 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isChecked) Color.White else palette.textPrimary
-                                            )
-                                            if (isChecked) {
-                                                Spacer(modifier = Modifier.width(2.dp))
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                repeat(4 - rowGrps.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
+                        MinimalOptionGrid(
+                            items = availableGroups,
+                            columns = 4,
+                            itemLabel = { grp -> if (grp.all { it.isDigit() }) "G$grp" else grp },
+                            isItemSelected = { selectedGroup == it },
+                            onItemClick = { grp ->
+                                onSelectGroup(if (selectedGroup == grp) "all" else grp)
+                            },
+                            showCheckWhenSelected = true,
+                            minTileHeight = 40.dp
+                        )
                     }
                 }
 
-                HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
-                // 3. Courses Section - Minimal Grid Boxes (2 per row)
+                // 3. Courses (All Courses + 2-col grid)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Courses", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.textPrimary)
+                    MinimalSettingsSectionHeader("COURSES")
 
-                    val allCoursesSelected = selectedCourseId == "all"
-                    Surface(
-                        onClick = { onSelectCourse("all") },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (allCoursesSelected) (if (palette.isDark) Color(0xFF312E81) else IndigoLight) else palette.surface,
-                        border = BorderStroke(if (allCoursesSelected) 1.5.dp else 1.dp, if (allCoursesSelected) IndigoPrimary else palette.border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "All Courses (${words.size})",
-                                fontSize = 12.sp,
-                                fontWeight = if (allCoursesSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (allCoursesSelected) IndigoPrimary else palette.textPrimary
-                            )
-                        }
-                    }
+                    MinimalAllToggleTile(
+                        label = "All Courses (${words.size})",
+                        selected = selectedCourseId == "all",
+                        onClick = { onSelectCourse("all") }
+                    )
 
                     if (courses.isNotEmpty()) {
-                        courses.chunked(2).forEach { rowCourses ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowCourses.forEach { course ->
-                                    val isCourseSelected = selectedCourseId == course.id
-                                    val cCount = words.count { it.courseId == course.id }
-                                    Surface(
-                                        onClick = { onSelectCourse(if (selectedCourseId == course.id) "all" else course.id) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isCourseSelected) (if (palette.isDark) Color(0xFF312E81) else IndigoLight) else palette.surface,
-                                        border = BorderStroke(
-                                            if (isCourseSelected) 1.5.dp else 1.dp,
-                                            if (isCourseSelected) IndigoPrimary else palette.border
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(42.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(horizontal = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = course.title,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = if (isCourseSelected) IndigoPrimary else palette.textPrimary,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Text(
-                                                text = "$cCount",
-                                                fontSize = 10.5.sp,
-                                                color = palette.textMuted
-                                            )
-                                        }
-                                    }
-                                }
-                                repeat(2 - rowCourses.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
+                        MinimalOptionGrid(
+                            items = courses,
+                            columns = 2,
+                            itemLabel = { it.title },
+                            itemSubtitle = { c -> "${words.count { it.courseId == c.id }} words" },
+                            isItemSelected = { selectedCourseId == it.id },
+                            onItemClick = { course ->
+                                onSelectCourse(if (selectedCourseId == course.id) "all" else course.id)
+                            },
+                            showCheckWhenSelected = true,
+                            minTileHeight = 46.dp
+                        )
                     }
                 }
             }
@@ -5728,10 +5798,10 @@ private fun VocabularyFilterDialog(
         confirmButton = {
             Button(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Apply", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Done", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             }
         }
     )

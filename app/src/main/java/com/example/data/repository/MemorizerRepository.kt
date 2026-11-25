@@ -12,7 +12,13 @@ import com.example.data.model.QbProgressRecord
 import com.example.data.model.UserProgressEntity
 import com.example.data.model.VocabularyWordEntity
 import com.example.data.model.ArchivedWordProgressEntity
+import com.example.data.model.ExamAttemptEntity
+import com.example.data.model.ExamCourseEntity
+import com.example.data.model.ExamEntity
+import com.example.data.model.ExamQuestionEntity
 import com.example.data.parser.ArticleParser
+import com.example.data.parser.ExamExcelImportResult
+import com.example.data.parser.ExamExcelParser
 import com.example.data.parser.FileParsers
 import com.example.data.supabase.SupabaseSyncService
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +68,16 @@ class MemorizerRepository(
     val allArticles: Flow<List<ArticleEntity>> = database.articleDao().getAllArticles()
     val allArticleBookGroups: Flow<List<ArticleBookGroupEntity>> = database.articleBookGroupDao().getAllBookGroups()
     val allQuestions: Flow<List<QuestionBankEntity>> = database.questionBankDao().getAllQuestions()
+    val allExamCourses: Flow<List<ExamCourseEntity>> = database.examDao().getAllExamCourses()
+    val allExams: Flow<List<ExamEntity>> = database.examDao().getAllExams()
+    val allExamAttempts: Flow<List<ExamAttemptEntity>> = database.examDao().getAllAttempts()
+
+    fun getQuestionsForExam(examId: String): Flow<List<ExamQuestionEntity>> =
+        database.examDao().getQuestionsForExam(examId)
+
+    suspend fun getQuestionsForExamList(examId: String): List<ExamQuestionEntity> = withContext(Dispatchers.IO) {
+        database.examDao().getQuestionsForExamList(examId)
+    }
 
     fun getWordsForCourse(courseId: String): Flow<List<VocabularyWordEntity>> =
         if (courseId == "all") database.vocabularyDao().getAllWords()
@@ -413,6 +429,10 @@ class MemorizerRepository(
 
     suspend fun renameBank(oldBankName: String, newBankName: String) = withContext(Dispatchers.IO) {
         database.questionBankDao().renameBank(oldBankName, newBankName)
+    }
+
+    suspend fun updateQuestionBankItem(item: QuestionBankEntity) = withContext(Dispatchers.IO) {
+        database.questionBankDao().insertQuestions(listOf(item))
     }
 
     suspend fun recordQuizResult(score: Int, total: Int, userId: String = "1235") = withContext(Dispatchers.IO) {
@@ -773,12 +793,149 @@ class MemorizerRepository(
 
     fun getQbProgressBackupFile(): java.io.File = backupManager.getQbProgressBackupFile()
 
+    // ---------------------------------------------------------
+    // Exam Import & Management (Excel / CSV / Google Drive)
+    // ---------------------------------------------------------
+    suspend fun importExamsFromBytes(
+        bytes: ByteArray,
+        fileName: String,
+        replaceExisting: Boolean = false
+    ): Result<ExamExcelImportResult> = withContext(Dispatchers.IO) {
+        try {
+            val parsed = ExamExcelParser.parseFromBytes(bytes, fileName)
+            if (replaceExisting) {
+                database.examDao().clearAllExams()
+                database.examDao().clearAllExamCourses()
+            }
+            for (course in parsed.courses) {
+                database.examDao().upsertExamCoursePreservingEnrollment(course, forceEnrolled = if (course.isEnrolled) true else null)
+            }
+            for (bundle in parsed.exams) {
+                database.examDao().upsertExamWithQuestions(bundle.exam, bundle.questions)
+            }
+            Result.success(parsed)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importExamsFromUrl(
+        inputUrl: String,
+        replaceExisting: Boolean = false
+    ): Result<ExamExcelImportResult> = withContext(Dispatchers.IO) {
+        try {
+            val downloadedFiles = GoogleDriveSyncService.fetchFilesFromInput(inputUrl)
+            if (downloadedFiles.isEmpty()) {
+                return@withContext Result.failure(Exception("No readable Excel/CSV files found in the provided link."))
+            }
+            if (replaceExisting) {
+                database.examDao().clearAllExams()
+                database.examDao().clearAllExamCourses()
+            }
+            val allCourses = linkedMapOf<String, ExamCourseEntity>()
+            val allBundles = mutableListOf<com.example.data.parser.ParsedExamBundle>()
+            var totalQuestions = 0
+            var totalSkipped = 0
+            val allWarnings = mutableListOf<String>()
+
+            for (file in downloadedFiles) {
+                val parsed = ExamExcelParser.parseFromBytes(file.bytes, file.fileName)
+                for (course in parsed.courses) {
+                    val enriched = course.copy(sourceUrl = course.sourceUrl.ifBlank { inputUrl })
+                    database.examDao().upsertExamCoursePreservingEnrollment(
+                        enriched,
+                        forceEnrolled = if (enriched.isEnrolled) true else null
+                    )
+                    allCourses[enriched.id] = enriched
+                }
+                for (bundle in parsed.exams) {
+                    database.examDao().upsertExamWithQuestions(bundle.exam, bundle.questions)
+                }
+                allBundles.addAll(parsed.exams)
+                totalQuestions += parsed.totalQuestions
+                totalSkipped += parsed.skippedRows
+                allWarnings.addAll(parsed.warnings)
+            }
+
+            if (allBundles.isEmpty() && allCourses.isEmpty()) {
+                Result.failure(Exception("No valid exams were found in the linked Excel/CSV files."))
+            } else {
+                Result.success(
+                    ExamExcelImportResult(
+                        courses = allCourses.values.toList(),
+                        exams = allBundles,
+                        totalQuestions = totalQuestions,
+                        skippedRows = totalSkipped,
+                        warnings = allWarnings.take(10)
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setExamCourseEnrolled(courseId: String, enrolled: Boolean): ExamCourseEntity? = withContext(Dispatchers.IO) {
+        database.examDao().setExamCourseEnrolled(courseId, enrolled)
+        database.examDao().getExamCourseById(courseId)
+    }
+
+    suspend fun deleteExamCourse(courseId: String) = withContext(Dispatchers.IO) {
+        database.examDao().deleteExamsByCourseId(courseId)
+        database.examDao().deleteExamCourseById(courseId)
+    }
+
+    suspend fun updateExamStatus(examId: String, status: String) = withContext(Dispatchers.IO) {
+        database.examDao().updateExamStatus(examId, status)
+    }
+
+    suspend fun getAttemptsForCourseList(courseId: String): List<ExamAttemptEntity> = withContext(Dispatchers.IO) {
+        database.examDao().getAllAttemptsList().filter { it.examCourseId == courseId }
+    }
+
+    suspend fun saveExamMetadata(exam: ExamEntity) = withContext(Dispatchers.IO) {
+        database.examDao().insertExam(exam.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun deleteExam(examId: String) = withContext(Dispatchers.IO) {
+        database.examDao().deleteExamById(examId)
+    }
+
+    suspend fun clearAllExams() = withContext(Dispatchers.IO) {
+        database.examDao().clearAllExams()
+        database.examDao().clearAllExamCourses()
+    }
+
+    suspend fun recordExamAttempt(attempt: ExamAttemptEntity) = withContext(Dispatchers.IO) {
+        database.examDao().insertAttempt(attempt)
+    }
+
+    /**
+     * Resets all user-specific learning progress, quiz statistics, reading positions,
+     * bookmarks/highlights/notes, exam attempts, and archived progress when signing out
+     * or switching accounts.
+     */
+    suspend fun clearLocalUserProgressForAccountSwitch() = withContext(Dispatchers.IO) {
+        database.vocabularyDao().resetAllWordProgress()
+        database.questionBankDao().resetAllQuestionProgress()
+        database.userProgressDao().clearAll()
+        database.archivedWordProgressDao().clearAll()
+        database.bookDao().resetAllReadingProgress()
+        database.bookDao().clearAllBookmarks()
+        database.bookDao().clearAllHighlights()
+        database.bookDao().clearAllNotes()
+        database.deletedArticleDao().clearAll()
+        database.examDao().clearAllAttempts()
+    }
+
     suspend fun resetAllData(userId: String = "1235") = withContext(Dispatchers.IO) {
         database.vocabularyDao().clearAll()
         database.questionBankDao().clearAll()
         database.articleBookGroupDao().clearAll()
         database.articleDao().clearAll()
         database.courseDao().clearAll()
+        database.examDao().clearAllExams()
+        database.examDao().clearAllExamCourses()
         val emptyProgress = UserProgressEntity(
             userId = userId,
             totalWords = 0,

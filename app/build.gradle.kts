@@ -2,6 +2,7 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.ksp)
+  alias(libs.plugins.google.services)
 }
 
 android {
@@ -83,7 +84,16 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.okhttp)
   implementation(libs.jsoup)
+  implementation(platform(libs.firebase.bom))
+  implementation(libs.firebase.auth)
+  implementation(libs.firebase.firestore)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
+  implementation(libs.play.services.auth)
+  implementation(libs.kotlinx.coroutines.play.services)
   debugImplementation(libs.androidx.ui.tooling)
   testImplementation("junit:junit:4.13.2")
+  testImplementation("org.json:json:20240303")
   "ksp"(libs.androidx.room.compiler)
 }

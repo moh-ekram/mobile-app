@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "869752324976",
+    "project_id": "memorizer-app-ddec5",
+    "storage_bucket": "memorizer-app-ddec5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:869752324976:android:438ce4863e439b9e6585b5",
+        "android_client_info": {
+          "package_name": "com.aistudio.memorizer.bdvkr"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "869752324976-ak7ced5a6oh9tbqcagvm5i675n7rriek.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.memorizer.bdvkr",
+            "certificate_hash": "eb1793996c697ceed13750b7c616bb5a681ff980"
+          }
+        },
+        {
+          "client_id": "869752324976-lhivgseb9bekepafr7il5ialfg3hbl22.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBvQBvmY87vAnMCp0L-T50YYhBeY1AxxEA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "869752324976-lhivgseb9bekepafr7il5ialfg3hbl22.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

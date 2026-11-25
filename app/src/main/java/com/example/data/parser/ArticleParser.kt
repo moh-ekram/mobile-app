@@ -71,21 +71,44 @@ object ArticleParser {
      *
      * Content...
      */
+    private fun startsWithExplicitArticleMarker(sectionText: String): Boolean {
+        val firstNonBlank = sectionText.lines().firstOrNull { it.trim().isNotBlank() }?.trim() ?: return false
+        return Regex("""^#\s+\S""").containsMatchIn(firstNonBlank) ||
+            firstNonBlank.startsWith("[TITLE]", ignoreCase = true) ||
+            firstNonBlank.startsWith("Title:", ignoreCase = true) ||
+            (firstNonBlank.startsWith("@") && !firstNonBlank.contains(".com", ignoreCase = true)) ||
+            firstNonBlank.startsWith("[AUTHOR]", ignoreCase = true) ||
+            firstNonBlank.startsWith("Author:", ignoreCase = true) ||
+            firstNonBlank.startsWith("By:", ignoreCase = true)
+    }
+
     fun parseArticles(
         rawText: String,
         fallbackTitle: String = "Untitled Article",
         fallbackAuthor: String = "Anonymous Author"
     ): List<ParsedArticleItem> {
-        val trimmed = rawText.trim()
-        if (trimmed.isEmpty()) return emptyList()
+        val normalizedInput = ArticleRichContentParser.normalizePastedFormatting(rawText).trim()
+        if (normalizedInput.isEmpty()) return emptyList()
 
-        // Delimiter: 3 or more hyphens, equals, or underscores on their own line (e.g. "---", "===", "___")
-        // Also supports legacy "[ARTICLE]" tags if present
-        val sections = trimmed.split(Regex("""(?m)^(?:\s*[-=_]{3,}\s*|\s*\[/?ARTICLE\]\s*)$"""))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        val hasExplicitArticleTags = Regex("""(?im)^\s*\[/?ARTICLE\]\s*$""").containsMatchIn(normalizedInput)
+        val sections = if (hasExplicitArticleTags) {
+            normalizedInput.split(Regex("""(?im)^\s*\[/?ARTICLE\]\s*$"""))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        } else {
+            val candidateSections = normalizedInput
+                .split(Regex("""(?m)^\s*[-=_]{3,}\s*$"""))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (candidateSections.size >= 2 && candidateSections.count { startsWithExplicitArticleMarker(it) } >= 2) {
+                candidateSections
+            } else {
+                listOf(normalizedInput)
+            }
+        }
 
         val result = mutableListOf<ParsedArticleItem>()
+        val level1TitleRegex = Regex("""^#\s+(.+?)\s*#*$""")
 
         for (section in sections) {
             val lines = section.lines()
@@ -98,38 +121,54 @@ object ArticleParser {
             for (line in lines) {
                 val lineTrimmed = line.trim()
 
-                // 1. Title Marker: "# Title", "[TITLE]...[/TITLE]", or "Title: ..."
-                if (!isContentStarted && (
-                        lineTrimmed.startsWith("#") ||
-                        lineTrimmed.startsWith("[TITLE]", ignoreCase = true) ||
-                        lineTrimmed.startsWith("Title:", ignoreCase = true)
-                    )) {
-                    val t = lineTrimmed
-                        .removePrefix("#")
-                        .removePrefix("[TITLE]")
-                        .removeSuffix("[/TITLE]")
-                        .removePrefix("Title:")
-                        .trim()
-                    if (t.isNotEmpty()) {
-                        extractedTitle = t
+                // 1. Article Title Marker: single "# Title", "[TITLE]...[/TITLE]", or "Title: ..."
+                if (!isContentStarted && extractedTitle == null) {
+                    val h1Match = level1TitleRegex.matchEntire(lineTrimmed)
+                    when {
+                        h1Match != null -> {
+                            val t = h1Match.groupValues[1].trim()
+                                .removeSurrounding("**")
+                                .removeSurrounding("__")
+                                .trim()
+                            if (t.isNotEmpty()) {
+                                extractedTitle = t
+                                continue
+                            }
+                        }
+                        lineTrimmed.startsWith("[TITLE]", ignoreCase = true) -> {
+                            val t = lineTrimmed
+                                .replace(Regex("""(?i)^\[TITLE\]"""), "")
+                                .replace(Regex("""(?i)\[/TITLE\]$"""), "")
+                                .trim()
+                            if (t.isNotEmpty()) {
+                                extractedTitle = t
+                                continue
+                            }
+                        }
+                        lineTrimmed.startsWith("Title:", ignoreCase = true) -> {
+                            val t = lineTrimmed.substringAfter(":").trim()
+                            if (t.isNotEmpty()) {
+                                extractedTitle = t
+                                continue
+                            }
+                        }
                     }
-                    continue
                 }
 
                 // 2. Author Marker: "@ Author", "[AUTHOR]...[/AUTHOR]", "Author: ...", or "By: ..."
-                if (!isContentStarted && (
-                        lineTrimmed.startsWith("@") ||
+                if (!isContentStarted && extractedAuthor == null && (
+                        (lineTrimmed.startsWith("@") && !lineTrimmed.contains(".com", ignoreCase = true)) ||
                         lineTrimmed.startsWith("[AUTHOR]", ignoreCase = true) ||
                         lineTrimmed.startsWith("Author:", ignoreCase = true) ||
                         lineTrimmed.startsWith("By:", ignoreCase = true)
                     )) {
-                    val a = lineTrimmed
-                        .removePrefix("@")
-                        .removePrefix("[AUTHOR]")
-                        .removeSuffix("[/AUTHOR]")
-                        .removePrefix("Author:")
-                        .removePrefix("By:")
-                        .trim()
+                    val a = when {
+                        lineTrimmed.startsWith("@") -> lineTrimmed.removePrefix("@")
+                        lineTrimmed.startsWith("[AUTHOR]", ignoreCase = true) -> lineTrimmed
+                            .replace(Regex("""(?i)^\[AUTHOR\]"""), "")
+                            .replace(Regex("""(?i)\[/AUTHOR\]$"""), "")
+                        else -> lineTrimmed.substringAfter(":")
+                    }.trim()
                     if (a.isNotEmpty()) {
                         extractedAuthor = a
                     }
@@ -140,7 +179,7 @@ object ArticleParser {
                 if (lineTrimmed.equals("[CONTENT]", ignoreCase = true) ||
                     lineTrimmed.equals("[/CONTENT]", ignoreCase = true) ||
                     lineTrimmed.startsWith("[TAGS]", ignoreCase = true) ||
-                    (!isContentStarted && lineTrimmed.startsWith("+"))
+                    (!isContentStarted && lineTrimmed.startsWith("+") && !lineTrimmed.startsWith("+ "))
                 ) {
                     continue
                 }
@@ -158,11 +197,15 @@ object ArticleParser {
                     !extractedTitle.isNullOrBlank() -> extractedTitle
                     sections.size == 1 && fallbackTitle.isNotBlank() -> fallbackTitle
                     else -> {
-                        val firstLine = rawContent.lines().firstOrNull { it.isNotBlank() } ?: "Untitled Article"
-                        if (firstLine.length <= 80) firstLine else firstLine.take(77) + "..."
+                        val firstPlainLine = ArticleRichContentParser
+                            .toCleanReaderText(rawContent)
+                            .lines()
+                            .firstOrNull { it.isNotBlank() }
+                            ?: "Untitled Article"
+                        if (firstPlainLine.length <= 80) firstPlainLine else firstPlainLine.take(77) + "..."
                     }
                 }
-                val finalAuthor = extractedAuthor?.ifBlank { null } ?: fallbackAuthor
+                val finalAuthor = extractedAuthor?.ifBlank { null } ?: fallbackAuthor.ifBlank { "Anonymous Author" }
 
                 result.add(
                     ParsedArticleItem(
@@ -321,11 +364,10 @@ object ArticleParser {
             val seenImages = HashSet<String>()
             if (coverImageUrl.isNotBlank()) seenImages.add(coverImageUrl)
 
-            val blockElements = container.select("h2, h3, h4, p, ul, ol, blockquote, figure")
+            val blockElements = container.select("h2, h3, h4, h5, p, ul, ol, blockquote, figure, table")
             for (el in blockElements) {
                 val tag = el.tagName().lowercase()
-                // Avoid duplicating children inside blockquote/list/figure
-                if (tag == "p" && el.parents().any { it.tagName().lowercase() in setOf("blockquote", "li", "figure") }) {
+                if (tag != "table" && el.parents().any { it.tagName().lowercase() in setOf("blockquote", "li", "figure", "table", "td", "th") }) {
                     continue
                 }
                 when (tag) {
@@ -333,13 +375,31 @@ object ArticleParser {
                         val txt = el.text().trim()
                         if (txt.length >= 3) richBlocks.add("## $txt")
                     }
-                    "h3", "h4" -> {
+                    "h3", "h4", "h5" -> {
                         val txt = el.text().trim()
                         if (txt.length >= 3) richBlocks.add("### $txt")
                     }
                     "blockquote" -> {
                         val txt = formatInlineWithLinks(el).trim()
                         if (txt.length >= 12) richBlocks.add("> $txt")
+                    }
+                    "table" -> {
+                        if (el.parents().any { it.tagName().equals("table", ignoreCase = true) }) continue
+                        val rowEls = el.select("> thead > tr, > tbody > tr, > tr")
+                        val tableRows = rowEls.map { tr ->
+                            tr.select("> th, > td").map { cell ->
+                                formatInlineWithLinks(cell).replace(Regex("""\s+"""), " ").trim()
+                            }
+                        }.filter { cells -> cells.any { it.isNotBlank() } }
+                        val maxCols = tableRows.maxOfOrNull { it.size } ?: 0
+                        if (tableRows.size >= 2 && maxCols >= 2) {
+                            richBlocks.add(
+                                ArticleRichContentParser.formatRowsAsMarkdownTable(
+                                    headers = tableRows.first(),
+                                    rows = tableRows.drop(1)
+                                )
+                            )
+                        }
                     }
                     "ul" -> {
                         val listContextAttr = "${el.className()} ${el.id()} ${el.attr("aria-label")} ${el.parent()?.className().orEmpty()} ${el.parent()?.id().orEmpty()}".lowercase()

@@ -40,14 +40,74 @@ class AutoBackupReceiver : BroadcastReceiver() {
                     Log.w(TAG, "02:00 AM local backup failed: ${backupResult.exceptionOrNull()?.message}")
                 }
 
-                // 2. If user has a linked Google Drive / SAF folder, backup to linked folder too
+                // 2. If user has a linked SAF folder, backup to linked folder too
                 val customTreeUri = backupManager.getCustomTreeUri()
                 if (!customTreeUri.isNullOrBlank()) {
                     val driveResult = backupManager.backupDirectlyToLinkedFolder(userId)
                     if (driveResult.isSuccess) {
-                        Log.d(TAG, "02:00 AM Google Drive linked folder backup overwritten successfully")
+                        Log.d(TAG, "02:00 AM SAF linked folder backup overwritten successfully")
                     } else {
-                        Log.w(TAG, "02:00 AM Drive backup failed: ${driveResult.exceptionOrNull()?.message}")
+                        Log.w(TAG, "02:00 AM SAF backup failed: ${driveResult.exceptionOrNull()?.message}")
+                    }
+                }
+
+                // 3. Automatic visible Google Drive backup ("Memorizer Backup" folder, separate domain files)
+                if (GoogleDriveBackupPreferences.isConnected(context) &&
+                    GoogleDriveBackupPreferences.isAutoBackupEnabled(context)
+                ) {
+                    val driveClient = GoogleDriveBackupClient()
+                    when (val authOutcome = driveClient.authorizeDrive(context)) {
+                        is DriveAuthOutcome.Authorized -> {
+                            val cachedFolderId = GoogleDriveBackupPreferences.getCachedFolderId(context)
+                            val folderRes = driveClient.findOrCreateBackupFolder(authOutcome.accessToken, cachedFolderId)
+                            val folderId = folderRes.getOrNull()
+                            if (!folderId.isNullOrBlank()) {
+                                GoogleDriveBackupPreferences.setCachedFolderId(context, folderId)
+                                val splitHelper = SplitDomainBackupHelper(context, db, backupManager)
+                                val accountEmail = GoogleDriveBackupPreferences.getAccountEmail(context)
+                                val bundle = splitHelper.buildAllDomainPayloads(userId, accountEmail)
+                                val existingFiles = driveClient.listFilesInFolder(authOutcome.accessToken, folderId)
+                                    .getOrNull()
+                                    .orEmpty()
+                                    .associateBy { it.name }
+
+                                var allOk = true
+                                bundle.domainPayloads.forEach { (domain, payload) ->
+                                    val upRes = driveClient.upsertJsonFile(
+                                        accessToken = authOutcome.accessToken,
+                                        folderId = folderId,
+                                        fileName = domain.fileName,
+                                        jsonContent = payload,
+                                        knownFileId = existingFiles[domain.fileName]?.id
+                                    )
+                                    if (upRes.isFailure) {
+                                        allOk = false
+                                        Log.w(TAG, "02:00 AM Drive upload failed for ${domain.fileName}: ${upRes.exceptionOrNull()?.message}")
+                                    }
+                                }
+                                if (allOk) {
+                                    val manifestRes = driveClient.upsertJsonFile(
+                                        accessToken = authOutcome.accessToken,
+                                        folderId = folderId,
+                                        fileName = GoogleDriveBackupClient.MANIFEST_FILE_NAME,
+                                        jsonContent = bundle.manifestJson,
+                                        knownFileId = existingFiles[GoogleDriveBackupClient.MANIFEST_FILE_NAME]?.id
+                                    )
+                                    if (manifestRes.isSuccess) {
+                                        GoogleDriveBackupPreferences.setLastBackupAt(context, bundle.manifest.timestamp)
+                                        Log.d(TAG, "02:00 AM automatic Google Drive split backup succeeded")
+                                    }
+                                }
+                            } else {
+                                Log.w(TAG, "02:00 AM Drive folder resolution failed: ${folderRes.exceptionOrNull()?.message}")
+                            }
+                        }
+                        is DriveAuthOutcome.NeedsResolution -> {
+                            Log.w(TAG, "02:00 AM Drive backup skipped: interactive consent required")
+                        }
+                        is DriveAuthOutcome.Error -> {
+                            Log.w(TAG, "02:00 AM Drive backup auth failed: ${authOutcome.message}")
+                        }
                     }
                 }
 

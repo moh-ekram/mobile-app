@@ -236,6 +236,21 @@ interface VocabularyDao {
     @Query("DELETE FROM vocabulary_words WHERE courseId = :courseId")
     suspend fun deleteWordsByCourse(courseId: String)
 
+    @Query(
+        """
+        UPDATE vocabulary_words
+        SET status = 'unrated',
+            timesReviewed = 0,
+            lastReviewedAt = 0,
+            isReported = 0,
+            reportReason = NULL,
+            lastQuizStatus = 'not_studied',
+            quizCorrectCount = 0,
+            quizIncorrectCount = 0
+        """
+    )
+    suspend fun resetAllWordProgress()
+
     @Query("DELETE FROM vocabulary_words")
     suspend fun clearAll()
 }
@@ -331,6 +346,16 @@ interface QuestionBankDao {
     @Query("DELETE FROM question_bank_items WHERE id IN (:ids)")
     suspend fun deleteQuestionsByIds(ids: List<String>)
 
+    @Query(
+        """
+        UPDATE question_bank_items
+        SET status = 'unrated',
+            timesAnswered = 0,
+            lastAnsweredAt = 0
+        """
+    )
+    suspend fun resetAllQuestionProgress()
+
     @Query("DELETE FROM question_bank_items")
     suspend fun clearAll()
 }
@@ -345,6 +370,9 @@ interface UserProgressDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdate(progress: UserProgressEntity)
+
+    @Query("DELETE FROM user_progress")
+    suspend fun clearAll()
 }
 
 @Dao

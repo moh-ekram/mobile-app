@@ -140,11 +140,27 @@ data class UserProgressEntity(
 data class UserSession(
     val userId: String,
     val email: String? = null,
+    val phoneNumber: String = "",
     val displayName: String,
     val isGuest: Boolean = false,
     val isGoogleUser: Boolean = false,
+    val isAdmin: Boolean = false,
+    val authMethod: String = "guest",
     val avatarUri: String? = null,
     val targetExam: String = "GRE / IELTS",
     val dailyWordGoal: Int = 20,
     val bio: String = "Aiming for GRE 330+ and IELTS 8.0"
+)
+
+data class ManagedUserRecord(
+    val id: String,
+    val displayName: String,
+    val email: String? = null,
+    val phoneNumber: String = "",
+    val authMethod: String = "email",
+    val isAdmin: Boolean = false,
+    val isSuspended: Boolean = false,
+    val dailyWordGoal: Int = 20,
+    val targetExam: String = "GRE / IELTS",
+    val lastActiveAt: Long = System.currentTimeMillis()
 )

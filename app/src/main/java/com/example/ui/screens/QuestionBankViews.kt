@@ -44,6 +44,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.data.model.*
 import com.example.data.sync.DiscoveredDriveFile
+import com.example.ui.components.MinimalGridTile
+import com.example.ui.components.MinimalOptionGrid
+import com.example.ui.components.MinimalStatusIconRow
+import com.example.ui.components.buildStandardStatusOptions
 import com.example.ui.theme.*
 import com.example.ui.util.HapticHelper
 import com.example.ui.util.TtsManager
@@ -107,6 +111,8 @@ internal fun QuestionBankDashboardView(
     }
 
     var configuringBank by remember { mutableStateOf<String?>(null) }
+    var selectedBankDetail by remember { mutableStateOf<String?>(null) }
+    var expandedBanks by remember { mutableStateOf<Set<String>>(emptySet()) }
     var renamingBank by remember { mutableStateOf<String?>(null) }
     var renameInputText by remember { mutableStateOf("") }
     var deletingBank by remember { mutableStateOf<String?>(null) }
@@ -120,11 +126,37 @@ internal fun QuestionBankDashboardView(
         }
     }
 
+    LaunchedEffect(banksMap) {
+        val current = selectedBankDetail
+        if (current != null && !banksMap.containsKey(current)) {
+            selectedBankDetail = null
+        }
+    }
+
+    val activeDetailName = selectedBankDetail
+    val activeDetailQuestions = if (activeDetailName != null) banksMap[activeDetailName] else null
+
+    if (activeDetailName != null && activeDetailQuestions != null) {
+        QuestionBankDetailView(
+            bankName = activeDetailName,
+            bankQuestions = activeDetailQuestions,
+            onBack = { selectedBankDetail = null },
+            onRenameClick = {
+                renameInputText = activeDetailName
+                renamingBank = activeDetailName
+            },
+            onDeleteClick = {
+                deletingBank = activeDetailName
+            },
+            onStartQuiz = onStartQuiz
+        )
+    } else {
+    val qbPrefs = remember(context) { context.getSharedPreferences("qb_typography_settings", Context.MODE_PRIVATE) }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .testTag("qb_dashboard_list"),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
         contentPadding = PaddingValues(bottom = 32.dp)
     ) {
         // Top Header
@@ -146,19 +178,18 @@ internal fun QuestionBankDashboardView(
                 IconButton(
                     onClick = { showImportCatalogModal = true },
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
+                        .size(48.dp)
                         .testTag("qb_import_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.CloudDownload,
                         contentDescription = "Import",
                         tint = IndigoPrimary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = SlateBorder.copy(alpha = 0.55f))
         }
 
         // Empty state if no banks
@@ -233,7 +264,7 @@ internal fun QuestionBankDashboardView(
                 }
             }
         } else {
-            // Render each bank card with minimal two-color palette
+            // Render each bank as a minimal, compact row with a horizontal percentage bar + collapsible stats/actions
             items(banksMap.entries.toList(), key = { it.key }) { (bankName, bankQuestions) ->
                 val totalCount = bankQuestions.size
                 val knowCount = bankQuestions.count { it.status.equals("know", true) }
@@ -251,162 +282,207 @@ internal fun QuestionBankDashboardView(
                 val dontKnowProgress = if (totalCount > 0) dontKnowCount.toFloat() / totalCount.toFloat() else 0f
                 val unratedProgress = if (totalCount > 0) unratedCount.toFloat() / totalCount.toFloat() else 0f
 
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    border = BorderStroke(1.dp, SlateBorder),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                val isExpanded = bankName in expandedBanks
+                val tagSlug = bankName.lowercase().replace(" ", "_")
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("qb_card_${bankName.lowercase().replace(" ", "_")}")
+                        .testTag("qb_card_$tagSlug")
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                            .padding(start = 4.dp, end = 0.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Header with Bank Name, question count, and Setting/Filter Icon Button
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedBankDetail = bankName }
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                                .testTag("qb_name_$tagSlug"),
+                            verticalArrangement = Arrangement.Center
                         ) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(IndigoLight),
-                                    contentAlignment = Alignment.Center
+                                Text(
+                                    text = bankName,
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SlateText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "$knowPercent% · $totalCount",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = SlateMuted
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            QBSegmentedPercentageBar(
+                                knowProgress = knowProgress,
+                                reviewProgress = confusionProgress,
+                                dontKnowProgress = dontKnowProgress,
+                                unratedProgress = unratedProgress,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                expandedBanks = if (isExpanded) expandedBanks - bankName else expandedBanks + bankName
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("qb_expand_$tagSlug")
+                        ) {
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (isExpanded) "Collapse stats and actions" else "Expand stats and actions",
+                                tint = SlateMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = isExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                QBStatCircle(
+                                    title = "Know",
+                                    count = knowCount,
+                                    percentage = knowPercent,
+                                    progress = knowProgress,
+                                    strokeColor = EmeraldSuccess,
+                                    textColor = EmeraldSuccess,
+                                    circleSize = 52.dp,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onStartQuiz(bankName, "know", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
+                                    }
+                                )
+                                QBStatCircle(
+                                    title = "Review",
+                                    count = confusionCount,
+                                    percentage = confusionPercent,
+                                    progress = confusionProgress,
+                                    strokeColor = AmberWarning,
+                                    textColor = AmberWarning,
+                                    circleSize = 52.dp,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onStartQuiz(bankName, "confusion", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
+                                    }
+                                )
+                                QBStatCircle(
+                                    title = "Don't Know",
+                                    count = dontKnowCount,
+                                    percentage = dontKnowPercent,
+                                    progress = dontKnowProgress,
+                                    strokeColor = RoseError,
+                                    textColor = RoseError,
+                                    circleSize = 52.dp,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onStartQuiz(bankName, "dont_know", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
+                                    }
+                                )
+                                QBStatCircle(
+                                    title = "Unrated",
+                                    count = unratedCount,
+                                    percentage = unratedPercent,
+                                    progress = unratedProgress,
+                                    strokeColor = IndigoPrimary,
+                                    textColor = SlateText,
+                                    circleSize = 52.dp,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onStartQuiz(bankName, "unrated", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
+                                    }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = { configuringBank = bankName },
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.School,
-                                        contentDescription = null,
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = "Filters",
                                         tint = IndigoPrimary,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                }
-                                Column {
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = bankName,
+                                        text = "Filters",
                                         fontFamily = PoppinsFontFamily,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SlateText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = IndigoPrimary
                                     )
+                                }
+
+                                Button(
+                                    onClick = {
+                                        val savedStatus = qbPrefs.getString("qb_status_$bankName", "all") ?: "all"
+                                        val savedOrder = qbPrefs.getString("qb_question_order", "serial") ?: "serial"
+                                        val savedView = qbPrefs.getString("qb_view_mode", "continuous") ?: "continuous"
+                                        val savedCount = qbPrefs.getInt("qb_count_$bankName", 0)
+                                        val savedF1 = qbPrefs.getStringSet("qb_f1_$bankName", emptySet()) ?: emptySet()
+                                        val savedF2 = qbPrefs.getStringSet("qb_f2_$bankName", emptySet()) ?: emptySet()
+                                        val savedF3 = qbPrefs.getStringSet("qb_f3_$bankName", emptySet()) ?: emptySet()
+                                        onStartQuiz(bankName, savedStatus, savedF1, savedF2, savedF3, savedCount, savedOrder, savedView)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(42.dp)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = "$totalCount questions",
-                                        fontFamily = PoppinsFontFamily,
-                                        fontSize = 11.5.sp,
-                                        color = SlateMuted
+                                        text = "Practice",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        fontFamily = PoppinsFontFamily
                                     )
                                 }
-                            }
-
-                            // Setting / Filter Button directly opens setting/filter menu
-                            IconButton(
-                                onClick = { configuringBank = bankName },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Tune,
-                                    contentDescription = "Settings & Filters",
-                                    tint = SlateMuted,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-
-                        // Statistics always visible with circular graph same as flashcard statistics
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            QBStatCircle(
-                                title = "Know",
-                                count = knowCount,
-                                percentage = knowPercent,
-                                progress = knowProgress,
-                                strokeColor = EmeraldSuccess,
-                                textColor = EmeraldSuccess,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    onStartQuiz(bankName, "know", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
-                                }
-                            )
-                            QBStatCircle(
-                                title = "Review",
-                                count = confusionCount,
-                                percentage = confusionPercent,
-                                progress = confusionProgress,
-                                strokeColor = AmberWarning,
-                                textColor = AmberWarning,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    onStartQuiz(bankName, "confusion", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
-                                }
-                            )
-                            QBStatCircle(
-                                title = "Don't Know",
-                                count = dontKnowCount,
-                                percentage = dontKnowPercent,
-                                progress = dontKnowProgress,
-                                strokeColor = RoseError,
-                                textColor = RoseError,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    onStartQuiz(bankName, "dont_know", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
-                                }
-                            )
-                            QBStatCircle(
-                                title = "Unrated",
-                                count = unratedCount,
-                                percentage = unratedPercent,
-                                progress = unratedProgress,
-                                strokeColor = IndigoPrimary,
-                                textColor = SlateText,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    onStartQuiz(bankName, "unrated", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
-                                }
-                            )
-                        }
-
-                        // Practice Button: Longer and distinct modern vibrant color
-                        Button(
-                            onClick = {
-                                onStartQuiz(bankName, "all", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D9488)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = "Practice",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    fontFamily = PoppinsFontFamily
-                                )
                             }
                         }
                     }
+
+                    HorizontalDivider(thickness = 0.5.dp, color = SlateBorder.copy(alpha = 0.55f))
                 }
             }
         }
@@ -414,6 +490,7 @@ internal fun QuestionBankDashboardView(
         item {
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
     }
 
     if (showImportCatalogModal) {
@@ -475,6 +552,9 @@ internal fun QuestionBankDashboardView(
                         val cleaned = renameInputText.trim()
                         if (cleaned.isNotBlank() && cleaned != target) {
                             onRenameBank(target, cleaned)
+                            if (selectedBankDetail == target) {
+                                selectedBankDetail = cleaned
+                            }
                         }
                         renamingBank = null
                     },
@@ -520,6 +600,9 @@ internal fun QuestionBankDashboardView(
                 Button(
                     onClick = {
                         onDeleteQuestionsByBank(target)
+                        if (selectedBankDetail == target) {
+                            selectedBankDetail = null
+                        }
                         deletingBank = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RoseError),
@@ -658,6 +741,328 @@ internal fun QuestionBankDashboardView(
 
 
 @Composable
+internal fun QBSegmentedPercentageBar(
+    knowProgress: Float,
+    reviewProgress: Float,
+    dontKnowProgress: Float,
+    unratedProgress: Float,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .height(4.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(SlateBorder.copy(alpha = 0.35f))
+    ) {
+        if (knowProgress > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .weight(knowProgress)
+                    .background(EmeraldSuccess)
+            )
+        }
+        if (reviewProgress > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .weight(reviewProgress)
+                    .background(AmberWarning)
+            )
+        }
+        if (dontKnowProgress > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .weight(dontKnowProgress)
+                    .background(RoseError)
+            )
+        }
+        if (unratedProgress > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .weight(unratedProgress)
+                    .background(IndigoPrimary.copy(alpha = 0.28f))
+            )
+        }
+    }
+}
+
+@Composable
+internal fun QuestionBankDetailView(
+    bankName: String,
+    bankQuestions: List<QuestionBankEntity>,
+    onBack: () -> Unit,
+    onRenameClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+    onStartQuiz: (bankName: String, status: String, f1: Set<String>, f2: Set<String>, f3: Set<String>, count: Int, order: String, viewMode: String) -> Unit
+) {
+    BackHandler { onBack() }
+
+    val context = LocalContext.current
+    val qbPrefs = remember(context) { context.getSharedPreferences("qb_typography_settings", Context.MODE_PRIVATE) }
+
+    var questionOrder by remember(bankName) { mutableStateOf(qbPrefs.getString("qb_question_order", "serial") ?: "serial") }
+    var quizViewMode by remember(bankName) { mutableStateOf(qbPrefs.getString("qb_view_mode", "continuous") ?: "continuous") }
+    var selectedStatus by remember(bankName) { mutableStateOf(qbPrefs.getString("qb_status_$bankName", "all") ?: "all") }
+    var selectedF1 by remember(bankName) { mutableStateOf<Set<String>>(qbPrefs.getStringSet("qb_f1_$bankName", emptySet()) ?: emptySet()) }
+    var selectedF2 by remember(bankName) { mutableStateOf<Set<String>>(qbPrefs.getStringSet("qb_f2_$bankName", emptySet()) ?: emptySet()) }
+    var selectedF3 by remember(bankName) { mutableStateOf<Set<String>>(qbPrefs.getStringSet("qb_f3_$bankName", emptySet()) ?: emptySet()) }
+    var questionCount by remember(bankName) { mutableIntStateOf(qbPrefs.getInt("qb_count_$bankName", 0)) }
+    var qSize by remember(bankName) { mutableFloatStateOf(qbPrefs.getFloat("qb_q_font_size", 16f)) }
+
+    val totalCount = bankQuestions.size
+    val knowCount = bankQuestions.count { it.status.equals("know", true) }
+    val confusionCount = bankQuestions.count { it.status.equals("confusion", true) || it.status.equals("review", true) }
+    val dontKnowCount = bankQuestions.count { it.status.equals("dont_know", true) }
+    val unratedCount = bankQuestions.count { it.status.isBlank() || it.status.equals("unrated", true) }
+
+    val knowPercent = if (totalCount > 0) (knowCount * 100 / totalCount) else 0
+    val confusionPercent = if (totalCount > 0) (confusionCount * 100 / totalCount) else 0
+    val dontKnowPercent = if (totalCount > 0) (dontKnowCount * 100 / totalCount) else 0
+    val unratedPercent = if (totalCount > 0) (unratedCount * 100 / totalCount) else 0
+
+    val knowProgress = if (totalCount > 0) knowCount.toFloat() / totalCount.toFloat() else 0f
+    val confusionProgress = if (totalCount > 0) confusionCount.toFloat() / totalCount.toFloat() else 0f
+    val dontKnowProgress = if (totalCount > 0) dontKnowCount.toFloat() / totalCount.toFloat() else 0f
+    val unratedProgress = if (totalCount > 0) unratedCount.toFloat() / totalCount.toFloat() else 0f
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("qb_detail_view")
+    ) {
+        // Minimal Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("qb_detail_back")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to Question Banks",
+                    tint = SlateText
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = bankName,
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SlateText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$totalCount questions · $knowPercent% known",
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 12.sp,
+                    color = SlateMuted
+                )
+            }
+            IconButton(
+                onClick = onRenameClick,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Edit,
+                    contentDescription = "Rename Bank",
+                    tint = SlateMuted,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = "Delete Bank",
+                    tint = RoseError.copy(alpha = 0.85f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = SlateBorder.copy(alpha = 0.55f))
+
+        // Statistics Rings + Slim Percentage Bar
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp, horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                QBStatCircle(
+                    title = "Know",
+                    count = knowCount,
+                    percentage = knowPercent,
+                    progress = knowProgress,
+                    strokeColor = EmeraldSuccess,
+                    textColor = EmeraldSuccess,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onStartQuiz(bankName, "know", selectedF1, selectedF2, selectedF3, questionCount, questionOrder, quizViewMode)
+                    }
+                )
+                QBStatCircle(
+                    title = "Review",
+                    count = confusionCount,
+                    percentage = confusionPercent,
+                    progress = confusionProgress,
+                    strokeColor = AmberWarning,
+                    textColor = AmberWarning,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onStartQuiz(bankName, "confusion", selectedF1, selectedF2, selectedF3, questionCount, questionOrder, quizViewMode)
+                    }
+                )
+                QBStatCircle(
+                    title = "Don't Know",
+                    count = dontKnowCount,
+                    percentage = dontKnowPercent,
+                    progress = dontKnowProgress,
+                    strokeColor = RoseError,
+                    textColor = RoseError,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onStartQuiz(bankName, "dont_know", selectedF1, selectedF2, selectedF3, questionCount, questionOrder, quizViewMode)
+                    }
+                )
+                QBStatCircle(
+                    title = "Unrated",
+                    count = unratedCount,
+                    percentage = unratedPercent,
+                    progress = unratedProgress,
+                    strokeColor = IndigoPrimary,
+                    textColor = SlateText,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onStartQuiz(bankName, "unrated", selectedF1, selectedF2, selectedF3, questionCount, questionOrder, quizViewMode)
+                    }
+                )
+            }
+
+            QBSegmentedPercentageBar(
+                knowProgress = knowProgress,
+                reviewProgress = confusionProgress,
+                dontKnowProgress = dontKnowProgress,
+                unratedProgress = unratedProgress,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = SlateBorder.copy(alpha = 0.55f))
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Filters, Order, View Mode, Font Size & Practice
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 4.dp)
+        ) {
+            QuestionBankConfigView(
+                questions = bankQuestions,
+                selectedStatus = selectedStatus,
+                onStatusChange = {
+                    selectedStatus = it
+                    qbPrefs.edit().putString("qb_status_$bankName", it).apply()
+                },
+                questionOrder = questionOrder,
+                onOrderChange = {
+                    questionOrder = it
+                    qbPrefs.edit().putString("qb_question_order", it).apply()
+                },
+                quizViewMode = quizViewMode,
+                onViewModeChange = {
+                    quizViewMode = it
+                    qbPrefs.edit().putString("qb_view_mode", it).apply()
+                },
+                selectedFilters1 = selectedF1,
+                selectedFilters2 = selectedF2,
+                selectedFilters3 = selectedF3,
+                questionCount = questionCount,
+                fontSize = qSize,
+                onFontSizeChange = {
+                    qSize = it
+                    qbPrefs.edit().putFloat("qb_q_font_size", it).apply()
+                },
+                onFilter1Toggle = { opt ->
+                    selectedF1 = if (opt in selectedF1) selectedF1 - opt else selectedF1 + opt
+                    qbPrefs.edit().putStringSet("qb_f1_$bankName", selectedF1).apply()
+                },
+                onFilter1SelectAll = {
+                    selectedF1 = bankQuestions.mapNotNull { it.filter1 }.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                    qbPrefs.edit().putStringSet("qb_f1_$bankName", selectedF1).apply()
+                },
+                onFilter1Clear = {
+                    selectedF1 = emptySet()
+                    qbPrefs.edit().putStringSet("qb_f1_$bankName", emptySet()).apply()
+                },
+                onFilter2Toggle = { opt ->
+                    selectedF2 = if (opt in selectedF2) selectedF2 - opt else selectedF2 + opt
+                    qbPrefs.edit().putStringSet("qb_f2_$bankName", selectedF2).apply()
+                },
+                onFilter2SelectAll = {
+                    selectedF2 = bankQuestions.mapNotNull { it.filter2 }.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                    qbPrefs.edit().putStringSet("qb_f2_$bankName", selectedF2).apply()
+                },
+                onFilter2Clear = {
+                    selectedF2 = emptySet()
+                    qbPrefs.edit().putStringSet("qb_f2_$bankName", emptySet()).apply()
+                },
+                onFilter3Toggle = { opt ->
+                    selectedF3 = if (opt in selectedF3) selectedF3 - opt else selectedF3 + opt
+                    qbPrefs.edit().putStringSet("qb_f3_$bankName", selectedF3).apply()
+                },
+                onFilter3SelectAll = {
+                    selectedF3 = bankQuestions.mapNotNull { it.filter3 }.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                    qbPrefs.edit().putStringSet("qb_f3_$bankName", selectedF3).apply()
+                },
+                onFilter3Clear = {
+                    selectedF3 = emptySet()
+                    qbPrefs.edit().putStringSet("qb_f3_$bankName", emptySet()).apply()
+                },
+                onCountChange = {
+                    questionCount = it
+                    qbPrefs.edit().putInt("qb_count_$bankName", it).apply()
+                },
+                onDeleteBank = null,
+                onStart = {
+                    qbPrefs.edit()
+                        .putString("qb_question_order", questionOrder)
+                        .putString("qb_view_mode", quizViewMode)
+                        .putInt("qb_question_count", questionCount)
+                        .putFloat("qb_q_font_size", qSize)
+                        .putString("qb_selected_status", selectedStatus)
+                        .putString("qb_status_$bankName", selectedStatus)
+                        .putStringSet("qb_f1_$bankName", selectedF1)
+                        .putStringSet("qb_f2_$bankName", selectedF2)
+                        .putStringSet("qb_f3_$bankName", selectedF3)
+                        .putInt("qb_count_$bankName", questionCount)
+                        .apply()
+                    onStartQuiz(bankName, selectedStatus, selectedF1, selectedF2, selectedF3, questionCount, questionOrder, quizViewMode)
+                }
+            )
+        }
+    }
+}
+
+@Composable
 internal fun QBStatCircle(
     title: String,
     count: Int,
@@ -666,6 +1071,7 @@ internal fun QBStatCircle(
     strokeColor: Color,
     textColor: Color,
     modifier: Modifier = Modifier,
+    circleSize: androidx.compose.ui.unit.Dp = 62.dp,
     onClick: (() -> Unit)? = null
 ) {
     Column(
@@ -676,7 +1082,7 @@ internal fun QBStatCircle(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.size(62.dp),
+            modifier = Modifier.size(circleSize),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1313,47 +1719,14 @@ internal fun QuestionBankConfigView(
                 color = SlateMuted
             )
 
-            val statusFilterIcons = listOf(
-                Triple("all", Icons.Default.DoneAll, IndigoPrimary),
-                Triple("know", Icons.Default.CheckCircle, EmeraldSuccess),
-                Triple("confusion", Icons.Default.Psychology, AmberWarning),
-                Triple("dont_know", Icons.Default.Cancel, RoseError),
-                Triple("unrated", Icons.Default.HelpOutline, SlateText)
+            val palette = LocalAppPalette.current
+            MinimalStatusIconRow(
+                options = buildStandardStatusOptions(unratedColor = palette.textPrimary),
+                isOptionSelected = { selectedStatus == it },
+                onSelect = onStatusChange,
+                buttonHeight = 44.dp,
+                spacing = 8.dp
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                statusFilterIcons.forEach { (stKey, icon, brandColor) ->
-                    val isSelected = selectedStatus == stKey
-
-                    Surface(
-                        onClick = { onStatusChange(stKey) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) brandColor else Color(0xFFF8FAFC),
-                        border = BorderStroke(
-                            if (isSelected) 1.5.dp else 1.dp,
-                            if (isSelected) brandColor else Color(0xFFE2E8F0)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = stKey,
-                                modifier = Modifier.size(19.dp),
-                                tint = if (isSelected) Color.White else brandColor
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         // 3. Sheet Filters
@@ -1430,90 +1803,35 @@ internal fun QuestionBankConfigView(
                 fontWeight = FontWeight.SemiBold,
                 color = SlateMuted
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf(5, 10, 15).forEach { opt ->
-                    val isSelected = questionCount == opt
-                    Surface(
-                        onClick = { onCountChange(opt) },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isSelected) IndigoPrimary else Color(0xFFF8FAFC),
-                        border = BorderStroke(1.dp, if (isSelected) IndigoPrimary else SlateBorder)
-                    ) {
-                        Text(
-                            text = "$opt",
-                            fontFamily = PoppinsFontFamily,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) Color.White else SlateText,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
+            val isAllSelected = questionCount <= 0 || (matchedCount > 0 && questionCount >= matchedCount)
+            val countOptions = buildList {
+                add("5" to { onCountChange(5) })
+                add("10" to { onCountChange(10) })
+                add("15" to { onCountChange(15) })
+                if (questionCount > 15 && !isAllSelected) {
+                    add("$questionCount" to {})
                 }
-
-                // Show badge if count is custom and > 15
-                if (questionCount > 15) {
-                    Surface(
-                        onClick = {},
-                        shape = RoundedCornerShape(8.dp),
-                        color = IndigoPrimary,
-                        border = BorderStroke(1.dp, IndigoPrimary)
-                    ) {
-                        Text(
-                            text = "$questionCount",
-                            fontFamily = PoppinsFontFamily,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-
-                // +5 Button
-                Surface(
-                    onClick = {
-                        val current = if (questionCount > 0) questionCount else 15
-                        val next = if (matchedCount > 0) (current + 5).coerceAtMost(matchedCount) else current + 5
-                        onCountChange(next)
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFFF8FAFC),
-                    border = BorderStroke(1.dp, SlateBorder)
-                ) {
-                    Text(
-                        text = "+5",
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = IndigoPrimary,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                    )
-                }
-
-                // All Button
-                val isAllSelected = questionCount <= 0 || (matchedCount > 0 && questionCount >= matchedCount)
-                Surface(
-                    onClick = { onCountChange(0) },
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (isAllSelected) IndigoPrimary else Color(0xFFF8FAFC),
-                    border = BorderStroke(1.dp, if (isAllSelected) IndigoPrimary else SlateBorder)
-                ) {
-                    Text(
-                        text = if (matchedCount > 0) "All ($matchedCount)" else "All",
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (isAllSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isAllSelected) Color.White else SlateText,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
+                add("+5" to {
+                    val current = if (questionCount > 0) questionCount else 15
+                    val next = if (matchedCount > 0) (current + 5).coerceAtMost(matchedCount) else current + 5
+                    onCountChange(next)
+                })
+                add((if (matchedCount > 0) "All ($matchedCount)" else "All") to { onCountChange(0) })
             }
+            MinimalOptionGrid(
+                items = countOptions,
+                columns = 3,
+                itemLabel = { it.first },
+                isItemSelected = { (label, _) ->
+                    when {
+                        label == "+5" -> false
+                        label.startsWith("All") -> isAllSelected
+                        else -> label.toIntOrNull() == questionCount
+                    }
+                },
+                onItemClick = { (_, action) -> action() },
+                minTileHeight = 38.dp
+            )
         }
 
         Spacer(modifier = Modifier.height(2.dp))
@@ -2130,43 +2448,14 @@ internal fun SheetFilterGridSelectionDialog(
                         items(filteredOptions.size) { index ->
                             val opt = filteredOptions[index]
                             val isChecked = opt in currentTab.selected
-                            Surface(
+                            MinimalGridTile(
+                                label = opt,
+                                selected = isChecked,
                                 onClick = { currentTab.onToggle(opt) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isChecked) IndigoLight else Color(0xFFF8FAFC),
-                                border = BorderStroke(
-                                    if (isChecked) 1.5.dp else 1.dp,
-                                    if (isChecked) IndigoPrimary else Color(0xFFE2E8F0)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 44.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isChecked) Icons.Default.CheckCircle else Icons.Default.DoneAll,
-                                        contentDescription = null,
-                                        tint = if (isChecked) IndigoPrimary else Color(0xFFCBD5E1),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = opt,
-                                        fontFamily = PoppinsFontFamily,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isChecked) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isChecked) IndigoPrimary else SlateText,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
+                                showCheckWhenSelected = true,
+                                minHeight = 44.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
@@ -2416,89 +2705,35 @@ internal fun QbTypographyFilterDialog(
                         fontWeight = FontWeight.SemiBold,
                         color = SlateMuted
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        listOf(5, 10, 15).forEach { opt ->
-                            val isSelected = questionCount == opt
-                            Surface(
-                                onClick = { onQuestionCountChange(opt) },
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) IndigoPrimary else Color(0xFFF8FAFC),
-                                border = BorderStroke(1.dp, if (isSelected) IndigoPrimary else SlateBorder)
-                            ) {
-                                Text(
-                                    text = "$opt",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) Color.White else SlateText,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
+                    val isAllSelected = questionCount <= 0 || (totalAvailableQuestions > 0 && questionCount >= totalAvailableQuestions)
+                    val countOptions = buildList {
+                        add("5" to { onQuestionCountChange(5) })
+                        add("10" to { onQuestionCountChange(10) })
+                        add("15" to { onQuestionCountChange(15) })
+                        if (questionCount > 15 && !isAllSelected) {
+                            add("$questionCount" to {})
                         }
-
-                        if (questionCount > 15) {
-                            Surface(
-                                onClick = {},
-                                shape = RoundedCornerShape(8.dp),
-                                color = IndigoPrimary,
-                                border = BorderStroke(1.dp, IndigoPrimary)
-                            ) {
-                                Text(
-                                    text = "$questionCount",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-
-                        // +5 Button
-                        Surface(
-                            onClick = {
-                                val current = if (questionCount > 0) questionCount else 15
-                                val next = if (totalAvailableQuestions > 0) (current + 5).coerceAtMost(totalAvailableQuestions) else current + 5
-                                onQuestionCountChange(next)
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFF8FAFC),
-                            border = BorderStroke(1.dp, SlateBorder)
-                        ) {
-                            Text(
-                                text = "+5",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = IndigoPrimary,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                            )
-                        }
-
-                        // All Button
-                        val isAllSelected = questionCount <= 0 || (totalAvailableQuestions > 0 && questionCount >= totalAvailableQuestions)
-                        Surface(
-                            onClick = { onQuestionCountChange(0) },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isAllSelected) IndigoPrimary else Color(0xFFF8FAFC),
-                            border = BorderStroke(1.dp, if (isAllSelected) IndigoPrimary else SlateBorder)
-                        ) {
-                            Text(
-                                text = if (totalAvailableQuestions > 0) "All ($totalAvailableQuestions)" else "All",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (isAllSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isAllSelected) Color.White else SlateText,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                        }
+                        add("+5" to {
+                            val current = if (questionCount > 0) questionCount else 15
+                            val next = if (totalAvailableQuestions > 0) (current + 5).coerceAtMost(totalAvailableQuestions) else current + 5
+                            onQuestionCountChange(next)
+                        })
+                        add((if (totalAvailableQuestions > 0) "All ($totalAvailableQuestions)" else "All") to { onQuestionCountChange(0) })
                     }
+                    MinimalOptionGrid(
+                        items = countOptions,
+                        columns = 3,
+                        itemLabel = { it.first },
+                        isItemSelected = { (label, _) ->
+                            when {
+                                label == "+5" -> false
+                                label.startsWith("All") -> isAllSelected
+                                else -> label.toIntOrNull() == questionCount
+                            }
+                        },
+                        onItemClick = { (_, action) -> action() },
+                        minTileHeight = 38.dp
+                    )
                 }
 
                 // 4. Status Category (Iconized buttons matching Flashcard/Widget control)
@@ -2527,57 +2762,26 @@ internal fun QbTypographyFilterDialog(
                         }
                     }
 
-                    val statusFilterIcons = listOf(
-                        Triple("all", Icons.Default.DoneAll, IndigoPrimary),
-                        Triple("know", Icons.Default.CheckCircle, EmeraldSuccess),
-                        Triple("confusion", Icons.Default.Psychology, AmberWarning),
-                        Triple("dont_know", Icons.Default.Cancel, RoseError),
-                        Triple("unrated", Icons.Default.HelpOutline, SlateText)
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        statusFilterIcons.forEach { (stKey, icon, brandColor) ->
-                            val isSelected = if (stKey == "all") {
+                    val palette = LocalAppPalette.current
+                    MinimalStatusIconRow(
+                        options = buildStandardStatusOptions(unratedColor = palette.textPrimary),
+                        isOptionSelected = { stKey ->
+                            if (stKey == "all") {
                                 selectedStatuses.isEmpty() || "all" in selectedStatuses
                             } else {
                                 stKey in selectedStatuses && "all" !in selectedStatuses
                             }
-
-                            Surface(
-                                onClick = {
-                                    if (stKey == "all") {
-                                        onStatusClear()
-                                    } else {
-                                        onStatusToggle(stKey)
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSelected) brandColor else Color(0xFFF8FAFC),
-                                border = BorderStroke(
-                                    if (isSelected) 1.5.dp else 1.dp,
-                                    if (isSelected) brandColor else Color(0xFFE2E8F0)
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = stKey,
-                                        modifier = Modifier.size(19.dp),
-                                        tint = if (isSelected) Color.White else brandColor
-                                    )
-                                }
+                        },
+                        onSelect = { stKey ->
+                            if (stKey == "all") {
+                                onStatusClear()
+                            } else {
+                                onStatusToggle(stKey)
                             }
-                        }
-                    }
+                        },
+                        buttonHeight = 44.dp,
+                        spacing = 8.dp
+                    )
                 }
 
                 // 5. Sheet Filters

@@ -4,13 +4,13 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="@drawable/widget_background"
-    android:paddingLeft="10dp"
-    android:paddingRight="10dp"
-    android:paddingTop="7dp"
-    android:paddingBottom="7dp">
+    android:background="@drawable/widget_surface_light"
+    android:paddingLeft="16dp"
+    android:paddingRight="16dp"
+    android:paddingTop="14dp"
+    android:paddingBottom="14dp">
 
-    <!-- Top Header: Badge, Group Number, Prev & Next / Shuffle Buttons -->
+    <!-- Minimal iOS-style Header: Quiet Caption, Group Count & Circular Chevrons -->
     <LinearLayout
         android:id="@+id/widget_c_header"
         android:layout_width="match_parent"
@@ -18,25 +18,24 @@
         android:orientation="horizontal"
         android:gravity="center_vertical">
 
-        <!-- Confusion Set Badge -->
         <TextView
             android:id="@+id/widget_c_badge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="CONFUSION SET"
-            android:textSize="10sp"
-            android:textStyle="bold"
-            android:textColor="#4F46E5"
+            android:text="Similar Words"
+            android:textSize="11sp"
+            android:fontFamily="sans-serif-medium"
+            android:textColor="#8E8E93"
             android:includeFontPadding="false" />
 
         <TextView
             android:id="@+id/widget_c_match_score"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text=" • 90% Match"
-            android:textSize="10sp"
-            android:textStyle="bold"
-            android:textColor="#059669"
+            android:text=" · 90%"
+            android:textSize="11sp"
+            android:fontFamily="sans-serif"
+            android:textColor="#AEAEB2"
             android:includeFontPadding="false" />
 
         <TextView
@@ -46,38 +45,40 @@
             android:layout_weight="1"
             android:text="" />
 
-        <!-- Previous Button -->
         <TextView
-            android:id="@+id/widget_c_prev_button"
+            android:id="@+id/widget_c_group_info"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="◀"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            android:textColor="#6366F1"
-            android:paddingLeft="6dp"
-            android:paddingRight="6dp"
-            android:paddingTop="2dp"
-            android:paddingBottom="2dp"
+            android:layout_marginEnd="8dp"
+            android:text="1/5"
+            android:textSize="10.5sp"
+            android:fontFamily="sans-serif-medium"
+            android:textColor="#AEAEB2"
             android:includeFontPadding="false" />
 
-        <!-- Next / Shuffle Button -->
-        <TextView
+        <ImageView
+            android:id="@+id/widget_c_prev_button"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:padding="4.5dp"
+            android:background="@drawable/widget_control_circle_light"
+            android:src="@drawable/ic_ios_chevron_left"
+            android:tint="#636366"
+            android:contentDescription="Previous confusion group" />
+
+        <ImageView
             android:id="@+id/widget_c_next_button"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Next ▶"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            android:textColor="#4F46E5"
-            android:paddingLeft="4dp"
-            android:paddingRight="2dp"
-            android:paddingTop="2dp"
-            android:paddingBottom="2dp"
-            android:includeFontPadding="false" />
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginStart="5dp"
+            android:padding="4.5dp"
+            android:background="@drawable/widget_control_circle_light"
+            android:src="@drawable/ic_ios_chevron_right"
+            android:tint="#636366"
+            android:contentDescription="Next confusion group" />
     </LinearLayout>
 
-    <!-- Center Content: Group Words Stacked Cleanly -->
+    <!-- Clean Stacked Word Rows -->
     <LinearLayout
         android:id="@+id/widget_c_words_container"
         android:layout_width="match_parent"
@@ -85,8 +86,7 @@
         android:layout_weight="1"
         android:orientation="vertical"
         android:gravity="center_vertical"
-        android:layout_marginTop="3dp"
-        android:layout_marginBottom="2dp">
+        android:layout_marginTop="6dp">
 
         <!-- Word 1 -->
         <LinearLayout
@@ -94,31 +94,60 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:layout_marginBottom="3dp">
+            android:paddingTop="2dp"
+            android:paddingBottom="4dp">
 
-            <TextView
-                android:id="@+id/widget_c_word1_title"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Principal"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                android:textColor="#1E293B"
-                android:maxLines="1"
-                android:ellipsize="end"
-                android:includeFontPadding="false" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <ImageView
+                    android:id="@+id/widget_c_word1_dot"
+                    android:layout_width="6dp"
+                    android:layout_height="6dp"
+                    android:layout_marginEnd="7dp"
+                    android:src="@drawable/widget_status_dot"
+                    android:tint="#34C759"
+                    android:contentDescription="@null" />
+
+                <TextView
+                    android:id="@+id/widget_c_word1_title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Principal"
+                    android:textSize="15sp"
+                    android:fontFamily="sans-serif-medium"
+                    android:letterSpacing="-0.01"
+                    android:textColor="#1C1C1E"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/widget_c_word1_meaning"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Most important, primary; head of a school"
-                android:textSize="11sp"
-                android:textColor="#475569"
+                android:layout_marginTop="2dp"
+                android:text="Most important; head of a school"
+                android:textSize="12sp"
+                android:textColor="#636366"
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:includeFontPadding="false" />
         </LinearLayout>
+
+        <ImageView
+            android:id="@+id/widget_c_divider_1"
+            android:layout_width="match_parent"
+            android:layout_height="0.75dp"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="4dp"
+            android:background="#12000000"
+            android:contentDescription="@null" />
 
         <!-- Word 2 -->
         <LinearLayout
@@ -126,90 +155,113 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:layout_marginBottom="3dp">
+            android:paddingTop="2dp"
+            android:paddingBottom="4dp">
 
-            <TextView
-                android:id="@+id/widget_c_word2_title"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Principle"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                android:textColor="#1E293B"
-                android:maxLines="1"
-                android:ellipsize="end"
-                android:includeFontPadding="false" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <ImageView
+                    android:id="@+id/widget_c_word2_dot"
+                    android:layout_width="6dp"
+                    android:layout_height="6dp"
+                    android:layout_marginEnd="7dp"
+                    android:src="@drawable/widget_status_dot"
+                    android:tint="#FF9F0A"
+                    android:contentDescription="@null" />
+
+                <TextView
+                    android:id="@+id/widget_c_word2_title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Principle"
+                    android:textSize="15sp"
+                    android:fontFamily="sans-serif-medium"
+                    android:letterSpacing="-0.01"
+                    android:textColor="#1C1C1E"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/widget_c_word2_meaning"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
                 android:text="Fundamental truth, moral rule or law"
-                android:textSize="11sp"
-                android:textColor="#475569"
+                android:textSize="12sp"
+                android:textColor="#636366"
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:includeFontPadding="false" />
         </LinearLayout>
 
-        <!-- Word 3 (Optional / 3-word clusters) -->
+        <ImageView
+            android:id="@+id/widget_c_divider_2"
+            android:layout_width="match_parent"
+            android:layout_height="0.75dp"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="4dp"
+            android:background="#12000000"
+            android:visibility="gone"
+            android:contentDescription="@null" />
+
+        <!-- Word 3 -->
         <LinearLayout
             android:id="@+id/widget_c_word3_container"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
+            android:paddingTop="2dp"
             android:visibility="gone">
 
-            <TextView
-                android:id="@+id/widget_c_word3_title"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Principality"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                android:textColor="#1E293B"
-                android:maxLines="1"
-                android:ellipsize="end"
-                android:includeFontPadding="false" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <ImageView
+                    android:id="@+id/widget_c_word3_dot"
+                    android:layout_width="6dp"
+                    android:layout_height="6dp"
+                    android:layout_marginEnd="7dp"
+                    android:src="@drawable/widget_status_dot"
+                    android:tint="#8E8E93"
+                    android:contentDescription="@null" />
+
+                <TextView
+                    android:id="@+id/widget_c_word3_title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Principality"
+                    android:textSize="15sp"
+                    android:fontFamily="sans-serif-medium"
+                    android:letterSpacing="-0.01"
+                    android:textColor="#1C1C1E"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/widget_c_word3_meaning"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
                 android:text="State or territory ruled by a prince"
-                android:textSize="11sp"
-                android:textColor="#475569"
+                android:textSize="12sp"
+                android:textColor="#636366"
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:includeFontPadding="false" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Bottom Footer -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical">
-
-        <TextView
-            android:id="@+id/widget_c_footer"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Shuffles every 10s • Tap to open"
-            android:textSize="9sp"
-            android:textColor="#94A3B8"
-            android:includeFontPadding="false" />
-
-        <TextView
-            android:id="@+id/widget_c_group_info"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Group 1 of 5"
-            android:textSize="9sp"
-            android:textStyle="bold"
-            android:textColor="#64748B"
-            android:includeFontPadding="false" />
-    </LinearLayout>
 </LinearLayout>

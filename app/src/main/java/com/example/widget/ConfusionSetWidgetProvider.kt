@@ -80,10 +80,42 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
         const val KEY_MAX_WORDS_PER_GROUP = "max_words_per_group"
         const val KEY_SHOW_MEANING = "show_meaning"
         const val KEY_COLOR_BY_STATUS = "color_by_status"
+        const val KEY_CONFUSION_COURSE_IDS = "confusion_course_ids"
+        const val KEY_CONFUSION_TAG_FILTER = "confusion_tag_filter"
+        const val KEY_CONFUSION_THEME = "confusion_widget_theme"
 
         private var tickerJob: Job? = null
 
         fun getPrefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        fun getWidgetTheme(context: Context): String =
+            getPrefs(context).getString(KEY_CONFUSION_THEME, "auto") ?: "auto"
+
+        fun saveWidgetTheme(context: Context, theme: String) {
+            getPrefs(context).edit().putString(KEY_CONFUSION_THEME, theme).apply()
+        }
+
+        fun getSelectedCourseIds(context: Context): Set<String> {
+            val raw = getPrefs(context).getString(KEY_CONFUSION_COURSE_IDS, "all") ?: "all"
+            if (raw.isBlank() || raw == "all") return emptySet()
+            return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }
+
+        fun saveSelectedCourseIds(context: Context, courseIds: Set<String>) {
+            val joined = if (courseIds.isEmpty()) "all" else courseIds.joinToString(",")
+            getPrefs(context).edit().putString(KEY_CONFUSION_COURSE_IDS, joined).apply()
+        }
+
+        fun getSelectedTagFilters(context: Context): Set<String> {
+            val raw = getPrefs(context).getString(KEY_CONFUSION_TAG_FILTER, "all") ?: "all"
+            if (raw.isBlank() || raw == "all") return emptySet()
+            return raw.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        }
+
+        fun saveSelectedTagFilters(context: Context, tags: Set<String>) {
+            val value = if (tags.isEmpty()) "all" else tags.joinToString(",")
+            getPrefs(context).edit().putString(KEY_CONFUSION_TAG_FILTER, value).apply()
+        }
 
         fun isAutoShuffleEnabled(context: Context): Boolean =
             getPrefs(context).getBoolean(KEY_AUTO_SHUFFLE_ENABLED, true)
@@ -173,13 +205,29 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
         }
 
         private fun getWordStatusColorInt(rawStatus: String?): Int {
-            val normalized = com.example.ui.theme.normalizeWordStatus(rawStatus)
-            return when (normalized) {
-                "know" -> Color.parseColor("#059669") // EmeraldSuccess
-                "dont_know" -> Color.parseColor("#E11D48") // RoseError
-                "confusion" -> Color.parseColor("#D97706") // AmberWarning
-                else -> Color.parseColor("#4F46E5") // IndigoPrimary
-            }
+            return DailyVocabWidgetProvider.getWordStatusColorInt(rawStatus)
+        }
+
+        private fun applySurfaceTheme(
+            views: RemoteViews,
+            palette: WidgetSurfacePalette
+        ) {
+            views.setInt(R.id.widget_c_root, "setBackgroundResource", palette.surfaceDrawableRes)
+            views.setTextColor(R.id.widget_c_badge, palette.mutedColor)
+            views.setTextColor(R.id.widget_c_match_score, palette.placeholderColor)
+            views.setTextColor(R.id.widget_c_group_info, palette.placeholderColor)
+            views.setInt(R.id.widget_c_prev_button, "setBackgroundResource", palette.controlBgRes)
+            views.setInt(R.id.widget_c_next_button, "setBackgroundResource", palette.controlBgRes)
+            views.setInt(R.id.widget_c_prev_button, "setColorFilter", palette.chevronTint)
+            views.setInt(R.id.widget_c_next_button, "setColorFilter", palette.chevronTint)
+            views.setInt(R.id.widget_c_divider_1, "setBackgroundColor", palette.dividerColor)
+            views.setInt(R.id.widget_c_divider_2, "setBackgroundColor", palette.dividerColor)
+            views.setTextColor(R.id.widget_c_word1_title, palette.titleColor)
+            views.setTextColor(R.id.widget_c_word2_title, palette.titleColor)
+            views.setTextColor(R.id.widget_c_word3_title, palette.titleColor)
+            views.setTextColor(R.id.widget_c_word1_meaning, palette.bodyColor)
+            views.setTextColor(R.id.widget_c_word2_meaning, palette.bodyColor)
+            views.setTextColor(R.id.widget_c_word3_meaning, palette.bodyColor)
         }
 
         fun updateAppWidget(
@@ -191,20 +239,53 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val prefs = getPrefs(context)
-                    val autoShuffle = isAutoShuffleEnabled(context)
-                    val intervalSec = getShuffleIntervalSeconds(context)
                     val minThreshold = getMinSimilarityThreshold(context).toDouble()
                     val maxWords = getMaxWordsPerGroup(context)
                     val showMeaning = isShowMeaning(context)
                     val colorByStatus = isColorByStatus(context)
 
-                    // 1. Fetch confusion groups from persistent local cache or compute fallback
-                    var groups = ConfusionSetCacheManager.getCachedGroupsForWidget(context)
+                    val selectedCourseIds = getSelectedCourseIds(context)
+                    val selectedTags = getSelectedTagFilters(context)
+                    val hasExplicitFilters = selectedCourseIds.isNotEmpty() || selectedTags.isNotEmpty()
+
+                    // 1. Fetch confusion groups from cache when unfiltered, or compute/filter using widget's own filters
+                    val cachedGroups = ConfusionSetCacheManager.getCachedGroupsForWidget(context)
+                    var groups = if (!hasExplicitFilters) {
+                        cachedGroups
+                    } else {
+                        cachedGroups.filter { grp ->
+                            grp.words.any { item ->
+                                val w = item.wordEntity
+                                val courseMatch = selectedCourseIds.isEmpty() || w.courseId in selectedCourseIds
+                                val tagMatch = selectedTags.isEmpty() || selectedTags.any { tag ->
+                                    if (tag == "flagged") w.isReported else w.status.equals(tag, ignoreCase = true)
+                                }
+                                courseMatch && tagMatch
+                            }
+                        }
+                    }
+
                     if (groups.isEmpty()) {
                         val db = AppDatabase.getDatabase(context)
-                        val words = db.vocabularyDao().getAllWordsList()
-                        if (words.size >= 2) {
-                            val candidateWords = if (words.size > 50) words.take(50) else words
+                        val allWords = db.vocabularyDao().getAllWordsList()
+                        val courseWords = if (selectedCourseIds.isNotEmpty()) {
+                            val cf = allWords.filter { it.courseId in selectedCourseIds }
+                            if (cf.isNotEmpty()) cf else allWords
+                        } else {
+                            allWords
+                        }
+                        val filteredWords = if (selectedTags.isNotEmpty()) {
+                            val tf = courseWords.filter { w ->
+                                selectedTags.any { tag ->
+                                    if (tag == "flagged") w.isReported else w.status.equals(tag, ignoreCase = true)
+                                }
+                            }
+                            if (tf.size >= 2) tf else courseWords
+                        } else {
+                            courseWords
+                        }
+                        if (filteredWords.size >= 2) {
+                            val candidateWords = if (filteredWords.size > 80) filteredWords.take(80) else filteredWords
                             groups = ConfusionSimilarityEngine.findConfusionGroups(
                                 words = candidateWords,
                                 config = ConfusionSimilarityEngine.ConfusionConfig(threshold = minThreshold)
@@ -219,7 +300,6 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
                     }
 
                     if (groups.isEmpty()) {
-                        // Sample fallback if database is empty
                         groups = listOf(
                             ConfusionSimilarityEngine.ConfusionGroup(
                                 id = "sample_1",
@@ -279,31 +359,31 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
                     prefs.edit().putInt(KEY_CURRENT_GROUP_INDEX, currentIndex).apply()
 
                     val currentGroup = groups[currentIndex]
+                    val palette = DailyVocabWidgetProvider.resolveSurfacePaletteForTheme(context, getWidgetTheme(context))
                     val views = RemoteViews(context.packageName, R.layout.widget_confusion_set)
 
-                    // 3. Header: Match badge and Group count
-                    val matchPct = String.format(Locale.US, " • %.0f%% Match", currentGroup.maxSimilarity)
+                    // 3. Quiet Header: Label, Similarity & Compact Group Index
+                    val matchPct = String.format(Locale.US, " · %.0f%%", currentGroup.maxSimilarity)
+                    views.setTextViewText(R.id.widget_c_badge, "Similar Words")
                     views.setTextViewText(R.id.widget_c_match_score, matchPct)
                     views.setTextViewText(
                         R.id.widget_c_group_info,
-                        "Group ${currentIndex + 1} of ${groups.size} (${currentGroup.words.size} Words)"
+                        "${currentIndex + 1}/${groups.size}"
                     )
 
-                    // Footer text
-                    val footerText = if (autoShuffle) {
-                        "Shuffles every ${intervalSec}s • Tap to open"
-                    } else {
-                        "Manual shuffle • Tap to open"
-                    }
-                    views.setTextViewText(R.id.widget_c_footer, footerText)
+                    applySurfaceTheme(views, palette)
 
                     // 4. Populate Words in Group
                     val word1 = currentGroup.words.getOrNull(0)
                     if (word1 != null) {
                         views.setViewVisibility(R.id.widget_c_word1_container, View.VISIBLE)
                         views.setTextViewText(R.id.widget_c_word1_title, word1.place1)
-                        val color1 = if (colorByStatus) getWordStatusColorInt(word1.wordEntity.status) else Color.parseColor("#4F46E5")
-                        views.setTextColor(R.id.widget_c_word1_title, color1)
+                        if (colorByStatus) {
+                            views.setViewVisibility(R.id.widget_c_word1_dot, View.VISIBLE)
+                            views.setInt(R.id.widget_c_word1_dot, "setColorFilter", getWordStatusColorInt(word1.wordEntity.status))
+                        } else {
+                            views.setViewVisibility(R.id.widget_c_word1_dot, View.GONE)
+                        }
                         if (showMeaning) {
                             views.setViewVisibility(R.id.widget_c_word1_meaning, View.VISIBLE)
                             views.setTextViewText(R.id.widget_c_word1_meaning, word1.place2)
@@ -314,24 +394,37 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
 
                     val word2 = currentGroup.words.getOrNull(1)
                     if (word2 != null) {
+                        views.setViewVisibility(R.id.widget_c_divider_1, View.VISIBLE)
                         views.setViewVisibility(R.id.widget_c_word2_container, View.VISIBLE)
                         views.setTextViewText(R.id.widget_c_word2_title, word2.place1)
-                        val color2 = if (colorByStatus) getWordStatusColorInt(word2.wordEntity.status) else Color.parseColor("#4F46E5")
-                        views.setTextColor(R.id.widget_c_word2_title, color2)
+                        if (colorByStatus) {
+                            views.setViewVisibility(R.id.widget_c_word2_dot, View.VISIBLE)
+                            views.setInt(R.id.widget_c_word2_dot, "setColorFilter", getWordStatusColorInt(word2.wordEntity.status))
+                        } else {
+                            views.setViewVisibility(R.id.widget_c_word2_dot, View.GONE)
+                        }
                         if (showMeaning) {
                             views.setViewVisibility(R.id.widget_c_word2_meaning, View.VISIBLE)
                             views.setTextViewText(R.id.widget_c_word2_meaning, word2.place2)
                         } else {
                             views.setViewVisibility(R.id.widget_c_word2_meaning, View.GONE)
                         }
+                    } else {
+                        views.setViewVisibility(R.id.widget_c_divider_1, View.GONE)
+                        views.setViewVisibility(R.id.widget_c_word2_container, View.GONE)
                     }
 
                     val word3 = if (maxWords >= 3) currentGroup.words.getOrNull(2) else null
                     if (word3 != null) {
+                        views.setViewVisibility(R.id.widget_c_divider_2, View.VISIBLE)
                         views.setViewVisibility(R.id.widget_c_word3_container, View.VISIBLE)
                         views.setTextViewText(R.id.widget_c_word3_title, word3.place1)
-                        val color3 = if (colorByStatus) getWordStatusColorInt(word3.wordEntity.status) else Color.parseColor("#4F46E5")
-                        views.setTextColor(R.id.widget_c_word3_title, color3)
+                        if (colorByStatus) {
+                            views.setViewVisibility(R.id.widget_c_word3_dot, View.VISIBLE)
+                            views.setInt(R.id.widget_c_word3_dot, "setColorFilter", getWordStatusColorInt(word3.wordEntity.status))
+                        } else {
+                            views.setViewVisibility(R.id.widget_c_word3_dot, View.GONE)
+                        }
                         if (showMeaning) {
                             views.setViewVisibility(R.id.widget_c_word3_meaning, View.VISIBLE)
                             views.setTextViewText(R.id.widget_c_word3_meaning, word3.place2)
@@ -339,10 +432,11 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
                             views.setViewVisibility(R.id.widget_c_word3_meaning, View.GONE)
                         }
                     } else {
+                        views.setViewVisibility(R.id.widget_c_divider_2, View.GONE)
                         views.setViewVisibility(R.id.widget_c_word3_container, View.GONE)
                     }
 
-                    // 5. Click intent -> opens MainActivity directly into Confusion Set screen!
+                    // 5. Click intent -> opens MainActivity directly into Confusion Set screen
                     val openAppIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                         putExtra("target_route", "confusion_set")
@@ -382,17 +476,22 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
                 } catch (e: Exception) {
                     android.util.Log.e("ConfusionWidget", "Error updating widget ID $appWidgetId", e)
                     try {
+                        val palette = DailyVocabWidgetProvider.resolveSurfacePaletteForTheme(context, getWidgetTheme(context))
                         val fallbackViews = RemoteViews(context.packageName, R.layout.widget_confusion_set)
-                        fallbackViews.setTextViewText(R.id.widget_c_match_score, " • 90% Match")
-                        fallbackViews.setTextViewText(R.id.widget_c_group_info, "Group 1 of 1 (2 Words)")
+                        fallbackViews.setTextViewText(R.id.widget_c_badge, "Similar Words")
+                        fallbackViews.setTextViewText(R.id.widget_c_match_score, " · 90%")
+                        fallbackViews.setTextViewText(R.id.widget_c_group_info, "1/1")
+                        applySurfaceTheme(fallbackViews, palette)
                         fallbackViews.setViewVisibility(R.id.widget_c_word1_container, View.VISIBLE)
                         fallbackViews.setTextViewText(R.id.widget_c_word1_title, "Principal")
-                        fallbackViews.setTextColor(R.id.widget_c_word1_title, Color.parseColor("#059669"))
+                        fallbackViews.setInt(R.id.widget_c_word1_dot, "setColorFilter", Color.parseColor("#34C759"))
                         fallbackViews.setTextViewText(R.id.widget_c_word1_meaning, "Most important; head of a school")
+                        fallbackViews.setViewVisibility(R.id.widget_c_divider_1, View.VISIBLE)
                         fallbackViews.setViewVisibility(R.id.widget_c_word2_container, View.VISIBLE)
                         fallbackViews.setTextViewText(R.id.widget_c_word2_title, "Principle")
-                        fallbackViews.setTextColor(R.id.widget_c_word2_title, Color.parseColor("#D97706"))
+                        fallbackViews.setInt(R.id.widget_c_word2_dot, "setColorFilter", Color.parseColor("#FF9F0A"))
                         fallbackViews.setTextViewText(R.id.widget_c_word2_meaning, "Fundamental truth, moral rule or law")
+                        fallbackViews.setViewVisibility(R.id.widget_c_divider_2, View.GONE)
                         fallbackViews.setViewVisibility(R.id.widget_c_word3_container, View.GONE)
 
                         val openAppIntent = Intent(context, MainActivity::class.java).apply {

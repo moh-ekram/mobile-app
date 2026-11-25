@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "869752324976",
+    "project_id": "memorizer-app-ddec5",
+    "storage_bucket": "memorizer-app-ddec5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:869752324976:android:438ce4863e439b9e6585b5",
+        "android_client_info": {
+          "package_name": "com.aistudio.memorizer.bdvkr"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBvQBvmY87vAnMCp0L-T50YYhBeY1AxxEA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

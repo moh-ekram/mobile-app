@@ -21,6 +21,7 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import android.text.style.MetricAffectingSpan
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
@@ -53,12 +54,23 @@ sealed class ArticleContentBlock {
     data class BulletItem(val marker: String, val text: String, val isOrdered: Boolean) : ArticleContentBlock()
     data class Blockquote(val text: String) : ArticleContentBlock()
     data class ImageBlock(val caption: String, val url: String) : ArticleContentBlock()
+    data class TableBlock(
+        val headers: List<String>,
+        val rows: List<List<String>>,
+        val hasHeaderRow: Boolean = true
+    ) : ArticleContentBlock()
+    data class CodeBlock(val language: String, val code: String) : ArticleContentBlock()
+    object DividerBlock : ArticleContentBlock()
     data class Paragraph(val text: String) : ArticleContentBlock()
 }
 
 data class InlineRichSegment(
     val text: String,
-    val url: String? = null
+    val url: String? = null,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val isCode: Boolean = false,
+    val isStrikethrough: Boolean = false
 )
 
 data class ScriptRun(
@@ -279,11 +291,371 @@ object ArticleRichContentParser {
         return out
     }
 
+    private val zeroWidthAndControlRegex = Regex("""[\u200B\u200E\u200F\uFEFF]""")
+    private val atxHeadingRegex = Regex("""^(#{1,6})\s+(.+?)\s*#*$""")
+    private val compactHashHeadingRegex = Regex("""^(#{2,6})\s*(.+?)\s*#*$""")
+    private val bulletItemRegex = Regex("""^\s{0,6}(?:(✓|✔|→)|[•●▪◦▫‣\-*+–—])\s+(.+)$""")
+    private val horizontalRuleRegex = Regex("""^\s*(?:[-*_]{3,}|={3,}|(?:-\s+){2,}-|(?:\*\s+){2,}\*)\s*$""")
+    private val setextEqualsRegex = Regex("""^\s*={3,}\s*$""")
+    private val setextDashRegex = Regex("""^\s*-{3,}\s*$""")
+    private val boxBorderLineRegex = Regex("""^[\s+┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬─═|-]+$""")
+    private val markdownSeparatorCellRegex = Regex("""^:?-{2,}:?$""")
+    private val multiSpaceSplitRegex = Regex("""\s{2,}""")
+    private val dashedColumnRuleRegex = Regex("""^\s*-{2,}(?:\s{2,}-{2,})+\s*$""")
+    private val htmlTableBlockRegex = Regex("""<table\b[^>]*>(.*?)</table>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val htmlRowRegex = Regex("""<tr\b[^>]*>(.*?)</tr>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val htmlCellRegex = Regex("""<t[hd]\b[^>]*>(.*?)</t[hd]>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val htmlTagStripRegex = Regex("""<[^>]+>""")
+    private val inlineStyleRegex = Regex(
+        """(`[^`\n]+`|\*\*\*[^*\n]+?\*\*\*|___[^_\n]+?___|~~[^~\n]+?~~|\*\*[^*\n]+?\*\*|__[^_\n]+?__|(?<!\*)\*[^*\s](?:[^*\n]*?[^*\s])?\*(?!\*)|(?<![\w\u0980-\u09FF])_[^_\s](?:[^_\n]*?[^_\s])?_(?![\w\u0980-\u09FF]))"""
+    )
+
+    fun decodeCommonEntities(text: String): String {
+        if (!text.contains('&')) return text
+        return text
+            .replace("&nbsp;", " ", ignoreCase = true)
+            .replace("&#160;", " ")
+            .replace("&amp;", "&", ignoreCase = true)
+            .replace("&quot;", "\"", ignoreCase = true)
+            .replace("&#34;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'", ignoreCase = true)
+            .replace("&rsquo;", "’", ignoreCase = true)
+            .replace("&lsquo;", "‘", ignoreCase = true)
+            .replace("&rdquo;", "”", ignoreCase = true)
+            .replace("&ldquo;", "“", ignoreCase = true)
+            .replace("&mdash;", "—", ignoreCase = true)
+            .replace("&ndash;", "–", ignoreCase = true)
+            .replace("&hellip;", "…", ignoreCase = true)
+            .replace("&lt;", "<", ignoreCase = true)
+            .replace("&gt;", ">", ignoreCase = true)
+    }
+
+    fun normalizePastedFormatting(rawContent: String): String {
+        var text = rawContent
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .replace(zeroWidthAndControlRegex, "")
+            .replace('\u00A0', ' ')
+            .replace('\u2007', ' ')
+            .replace('\u202F', ' ')
+
+        if (text.contains("<table", ignoreCase = true) && text.contains("<tr", ignoreCase = true)) {
+            text = htmlTableBlockRegex.replace(text) { match ->
+                val rows = htmlRowRegex.findAll(match.groupValues[1]).map { rowMatch ->
+                    htmlCellRegex.findAll(rowMatch.groupValues[1]).map { cellMatch ->
+                        decodeCommonEntities(
+                            cellMatch.groupValues[1]
+                                .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), " ")
+                                .replace(htmlTagStripRegex, "")
+                                .replace(Regex("""\s+"""), " ")
+                                .replace("|", "/")
+                                .trim()
+                        )
+                    }.toList()
+                }.filter { it.isNotEmpty() }.toList()
+
+                if (rows.isEmpty() || rows.maxOf { it.size } < 2) {
+                    decodeCommonEntities(match.value.replace(htmlTagStripRegex, " ").trim())
+                } else {
+                    formatRowsAsMarkdownTable(rows.first(), rows.drop(1))
+                }
+            }
+        }
+
+        if (Regex("""<(?:p|br|div|li|h[1-6]|blockquote)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+            text = text
+                .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+                .replace(Regex("""</(?:p|div|li|h[1-6]|blockquote)>""", RegexOption.IGNORE_CASE), "\n\n")
+                .replace(Regex("""<li\b[^>]*>""", RegexOption.IGNORE_CASE), "• ")
+                .replace(Regex("""<h[12]\b[^>]*>""", RegexOption.IGNORE_CASE), "## ")
+                .replace(Regex("""<h[3-6]\b[^>]*>""", RegexOption.IGNORE_CASE), "### ")
+                .replace(Regex("""<blockquote\b[^>]*>""", RegexOption.IGNORE_CASE), "> ")
+                .replace(Regex("""<(?:strong|b)\b[^>]*>""", RegexOption.IGNORE_CASE), "**")
+                .replace(Regex("""</(?:strong|b)>""", RegexOption.IGNORE_CASE), "**")
+                .replace(Regex("""<(?:em|i)\b[^>]*>""", RegexOption.IGNORE_CASE), "*")
+                .replace(Regex("""</(?:em|i)>""", RegexOption.IGNORE_CASE), "*")
+                .replace(htmlTagStripRegex, "")
+        }
+
+        text = decodeCommonEntities(text)
+        return normalizeTablesInText(text)
+    }
+
+    fun formatRowsAsMarkdownTable(headers: List<String>, rows: List<List<String>>): String {
+        val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+        val normHeader = (0 until colCount).map { idx ->
+            headers.getOrNull(idx).orEmpty().replace("|", "\\|").replace(Regex("""\s+"""), " ").trim()
+        }
+        val sep = List(colCount) { "---" }
+        val sb = StringBuilder()
+        sb.append("| ").append(normHeader.joinToString(" | ")).append(" |")
+        sb.append("\n| ").append(sep.joinToString(" | ")).append(" |")
+        for (row in rows) {
+            val normRow = (0 until colCount).map { idx ->
+                row.getOrNull(idx).orEmpty().replace("|", "\\|").replace(Regex("""\s+"""), " ").trim()
+            }
+            sb.append("\n| ").append(normRow.joinToString(" | ")).append(" |")
+        }
+        return sb.toString()
+    }
+
+    private fun normalizeTablesInText(rawText: String): String {
+        val lines = rawText.lines()
+        val out = mutableListOf<String>()
+        var i = 0
+        var inCodeFence = false
+        while (i < lines.size) {
+            val trimmed = lines[i].trim()
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                inCodeFence = !inCodeFence
+                out.add(lines[i])
+                i++
+                continue
+            }
+            if (!inCodeFence) {
+                val tableConsume = tryConsumeTable(lines, i)
+                if (tableConsume != null) {
+                    val (table, nextIdx) = tableConsume
+                    out.add(formatRowsAsMarkdownTable(table.headers, table.rows))
+                    i = nextIdx
+                    continue
+                }
+            }
+            out.add(lines[i])
+            i++
+        }
+        return out.joinToString("\n")
+    }
+
+    private fun isDecorativeBoxBorder(trimmed: String): Boolean {
+        if (trimmed.isBlank()) return false
+        val hasBoxChar = trimmed.any { it in "┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬─═" } ||
+            (trimmed.contains("+") && trimmed.contains("-"))
+        return hasBoxChar && boxBorderLineRegex.matches(trimmed)
+    }
+
+    private fun isMarkdownSeparatorCells(cells: List<String>): Boolean {
+        if (cells.isEmpty()) return false
+        var hasDash = false
+        for (cell in cells) {
+            val c = cell.trim()
+            if (c.isEmpty()) continue
+            if (!markdownSeparatorCellRegex.matches(c)) return false
+            hasDash = true
+        }
+        return hasDash
+    }
+
+    private fun splitPipeRow(line: String): List<String>? {
+        val normalized = line.trim()
+            .replace('│', '|')
+            .replace('║', '|')
+        if (!normalized.contains('|')) return null
+
+        val cells = mutableListOf<String>()
+        val cur = StringBuilder()
+        var escaped = false
+        for (ch in normalized) {
+            if (escaped) {
+                cur.append(ch)
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '|') {
+                cells.add(cur.toString().trim())
+                cur.setLength(0)
+            } else {
+                cur.append(ch)
+            }
+        }
+        cells.add(cur.toString().trim())
+
+        if (normalized.startsWith("|") && cells.isNotEmpty() && cells.first().isEmpty()) {
+            cells.removeAt(0)
+        }
+        if (normalized.endsWith("|") && cells.isNotEmpty() && cells.last().isEmpty()) {
+            cells.removeAt(cells.size - 1)
+        }
+        return cells
+    }
+
+    private fun looksLikePipeTableStart(lines: List<String>, idx: Int): Boolean {
+        val t = lines[idx].trim()
+        if (t.isEmpty()) return false
+        if (isDecorativeBoxBorder(t)) return true
+        val norm = t.replace('│', '|').replace('║', '|')
+        if (!norm.replace("\\|", "").contains('|')) return false
+        val cells = splitPipeRow(t) ?: return false
+        if (cells.size < 2 && !norm.startsWith("|")) return false
+        if (idx + 1 < lines.size) {
+            val next = lines[idx + 1].trim()
+            if (isDecorativeBoxBorder(next)) return true
+            val nextCells = splitPipeRow(next)
+            if (nextCells != null && (isMarkdownSeparatorCells(nextCells) || nextCells.size >= 2)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun tryConsumeTable(
+        lines: List<String>,
+        startIdx: Int
+    ): Pair<ArticleContentBlock.TableBlock, Int>? {
+        val firstTrimmed = lines[startIdx].trim()
+        if (firstTrimmed.isEmpty()) return null
+
+        // 1. Pipe / Markdown / Unicode Box-Drawing Table
+        if (looksLikePipeTableStart(lines, startIdx)) {
+            var j = startIdx
+            var seenSeparatorIdx = -1
+            val parsedRows = mutableListOf<List<String>>()
+            var seenBorder = false
+
+            while (j < lines.size) {
+                val lt = lines[j].trim()
+                if (lt.isEmpty()) break
+                if (isDecorativeBoxBorder(lt)) {
+                    seenBorder = true
+                    j++
+                    continue
+                }
+                val norm = lt.replace('│', '|').replace('║', '|')
+                if (!norm.replace("\\|", "").contains('|')) break
+                val cells = splitPipeRow(lt) ?: break
+                if (isMarkdownSeparatorCells(cells)) {
+                    if (seenSeparatorIdx == -1 && parsedRows.isNotEmpty()) {
+                        seenSeparatorIdx = parsedRows.size
+                    }
+                    j++
+                    continue
+                }
+                parsedRows.add(cells)
+                j++
+            }
+
+            if (parsedRows.isNotEmpty()) {
+                val maxCols = parsedRows.maxOf { it.size }
+                val hasValidStructure = (seenSeparatorIdx >= 1 && maxCols >= 1) ||
+                    (seenBorder && parsedRows.size >= 1 && maxCols >= 2) ||
+                    (parsedRows.size >= 2 && maxCols >= 2)
+                if (hasValidStructure) {
+                    val normalized = parsedRows.map { r ->
+                        (0 until maxCols).map { idx -> r.getOrNull(idx).orEmpty().trim() }
+                    }
+                    val headers = normalized.first()
+                    val dataRows = normalized.drop(1)
+                    return ArticleContentBlock.TableBlock(
+                        headers = headers,
+                        rows = dataRows,
+                        hasHeaderRow = seenSeparatorIdx == 1 || dataRows.isNotEmpty()
+                    ) to j
+                }
+            }
+        }
+
+        // 2. Tab-Separated Table (TSV copy-pasted from Browser / Google Docs / Excel / Sheets)
+        val trimmedLine = lines[startIdx].trim('\r', '\n').trim()
+        if (trimmedLine.contains('\t')) {
+            val tsvRows = mutableListOf<List<String>>()
+            var j = startIdx
+            while (j < lines.size) {
+                val rawL = lines[j].trim('\r', '\n')
+                val t = rawL.trim()
+                if (t.isEmpty()) break
+                if (horizontalRuleRegex.matches(t) && tsvRows.isNotEmpty()) {
+                    j++
+                    continue
+                }
+                if (!t.contains('\t')) break
+                val cols = rawL.trimStart(' ').trimEnd(' ').split('\t').map { it.trim() }
+                tsvRows.add(cols)
+                j++
+            }
+            val maxCols = tsvRows.maxOfOrNull { it.size } ?: 0
+            val listMarkerColRegex = Regex("""^(?:[•●▪◦▫‣\-*+–—✓✔→]|\d{1,3}[.)])$""")
+            val looksLikeTabIndentedList = maxCols == 2 &&
+                tsvRows.isNotEmpty() &&
+                tsvRows.all { row -> listMarkerColRegex.matches(row.firstOrNull()?.trim().orEmpty()) }
+            if (!looksLikeTabIndentedList && maxCols >= 2 && (tsvRows.size >= 2 || maxCols >= 3)) {
+                val normalized = tsvRows.map { r ->
+                    (0 until maxCols).map { idx -> r.getOrNull(idx).orEmpty() }
+                }
+                return ArticleContentBlock.TableBlock(
+                    headers = normalized.first(),
+                    rows = normalized.drop(1),
+                    hasHeaderRow = true
+                ) to j
+            }
+        }
+
+        // 3. Space-Aligned Plain-Text Table
+        val firstTrimmedNoBullet = !bulletItemRegex.matches(firstTrimmed) &&
+            !firstTrimmed.startsWith("#") &&
+            !firstTrimmed.startsWith(">") &&
+            !horizontalRuleRegex.matches(firstTrimmed)
+        if (firstTrimmedNoBullet && firstTrimmed.contains(multiSpaceSplitRegex)) {
+            val firstCols = firstTrimmed.split(multiSpaceSplitRegex).map { it.trim() }.filter { it.isNotEmpty() }
+            if (firstCols.size in 2..8 && firstCols.all { it.length <= 65 }) {
+                val spaceRows = mutableListOf<List<String>>()
+                var j = startIdx
+                var hasDashedColRule = false
+                while (j < lines.size) {
+                    val lt = lines[j].trim()
+                    if (lt.isEmpty()) break
+                    if (dashedColumnRuleRegex.matches(lt) || (horizontalRuleRegex.matches(lt) && spaceRows.isNotEmpty())) {
+                        hasDashedColRule = true
+                        j++
+                        continue
+                    }
+                    if (bulletItemRegex.matches(lt) || lt.startsWith("#") || lt.startsWith(">")) break
+                    val cols = lt.split(multiSpaceSplitRegex).map { it.trim() }.filter { it.isNotEmpty() }
+                    if (cols.size != firstCols.size || cols.any { it.length > 65 }) break
+                    spaceRows.add(cols)
+                    j++
+                }
+                val isConvincingSpaceTable = (hasDashedColRule && spaceRows.size >= 2) ||
+                    (spaceRows.size >= 3 && spaceRows.flatten().map { it.length }.average() <= 40.0) ||
+                    (firstCols.size >= 3 && spaceRows.size >= 2 && spaceRows.flatten().map { it.length }.average() <= 35.0)
+                if (isConvincingSpaceTable) {
+                    return ArticleContentBlock.TableBlock(
+                        headers = spaceRows.first(),
+                        rows = spaceRows.drop(1),
+                        hasHeaderRow = true
+                    ) to j
+                }
+            }
+        }
+
+        return null
+    }
+
+    private fun shouldBreakSingleNewlineParagraph(prevLine: String, nextLine: String): Boolean {
+        val prev = prevLine.trim()
+        val next = nextLine.trim()
+        if (prev.isEmpty() || next.isEmpty()) return false
+        if (prev.length <= 72 && prev.endsWith(":")) return true
+        if ((prev.startsWith("**") && prev.endsWith("**")) || (prev.startsWith("__") && prev.endsWith("__"))) return true
+        if (Regex("""^\*\*[^*\n]{2,48}:?\*\*(?:\s|$)""").containsMatchIn(next)) return true
+
+        val terminalChars = setOf('.', '!', '?', '।', '"', '”', '’', ')')
+        if (prev.last() in terminalChars && prev.length >= 28) {
+            val commonAbbrevs = listOf("Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "Sr.", "Jr.", "U.S.", "U.K.", "e.g.", "i.e.", "vs.", "etc.")
+            if (commonAbbrevs.any { prev.endsWith(it, ignoreCase = true) }) return false
+            val firstNext = next.first()
+            if (firstNext.isUpperCase() || isBengaliChar(firstNext) || firstNext in setOf('"', '“', '‘', '(') || firstNext.isDigit()) {
+                return true
+            }
+        }
+        return false
+    }
+
     /**
-     * Parses raw article content into structured headings, lists, quotes, images, and paragraphs.
+     * Parses raw article content into structured headings, lists, quotes, images, tables, code, dividers, and paragraphs.
      */
     fun parseBlocks(rawContent: String): List<ArticleContentBlock> {
-        val normalized = rawContent.replace("\r\n", "\n").replace("\r", "\n")
+        val normalized = normalizePastedFormatting(rawContent)
         val lines = normalized.lines()
         val blocks = mutableListOf<ArticleContentBlock>()
         val paragraphBuffer = mutableListOf<String>()
@@ -298,62 +670,125 @@ object ArticleRichContentParser {
             }
         }
 
-        for (rawLine in lines) {
+        var i = 0
+        while (i < lines.size) {
+            val rawLine = lines[i]
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) {
                 flushParagraph()
+                i++
                 continue
             }
 
-            // Image marker: ![caption](url)
+            // 1. Fenced Code Blocks (``` or ~~~)
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                flushParagraph()
+                val fence = trimmed.take(3)
+                val lang = trimmed.drop(3).trim()
+                val codeLines = mutableListOf<String>()
+                i++
+                while (i < lines.size && !lines[i].trim().startsWith(fence)) {
+                    codeLines.add(lines[i])
+                    i++
+                }
+                if (i < lines.size && lines[i].trim().startsWith(fence)) i++
+                val codeText = codeLines.joinToString("\n").trimEnd()
+                if (codeText.isNotBlank()) {
+                    blocks.add(ArticleContentBlock.CodeBlock(lang, codeText))
+                }
+                continue
+            }
+
+            // 2. Table Blocks (Markdown pipe, Unicode box-drawing, TSV copy-paste, space-aligned)
+            val tableMatch = tryConsumeTable(lines, i)
+            if (tableMatch != null) {
+                flushParagraph()
+                blocks.add(tableMatch.first)
+                i = tableMatch.second
+                continue
+            }
+
+            // 3. Image marker: ![caption](url)
             val imgMatch = imageBlockRegex.matchEntire(trimmed)
             if (imgMatch != null) {
                 flushParagraph()
                 val caption = imgMatch.groupValues[1].trim()
                 val url = imgMatch.groupValues[2].trim()
                 blocks.add(ArticleContentBlock.ImageBlock(caption, url))
+                i++
                 continue
             }
 
-            // Headings: ### or ##
-            if (trimmed.startsWith("### ")) {
-                flushParagraph()
-                val text = trimmed.removePrefix("### ").trim()
-                if (text.isNotBlank()) blocks.add(ArticleContentBlock.Heading(3, text))
-                continue
+            // 4. Setext Underline Heading (Title \n === or ---)
+            if (paragraphBuffer.isEmpty() && i + 1 < lines.size &&
+                trimmed.length <= 90 &&
+                !trimmed.startsWith("#") &&
+                !trimmed.endsWith(".") &&
+                !bulletItemRegex.matches(trimmed) &&
+                !trimmed.startsWith(">") &&
+                !horizontalRuleRegex.matches(trimmed)
+            ) {
+                val nextLine = lines[i + 1].trim()
+                if (setextEqualsRegex.matches(nextLine)) {
+                    blocks.add(ArticleContentBlock.Heading(2, trimmed))
+                    i += 2
+                    continue
+                } else if (setextDashRegex.matches(nextLine)) {
+                    blocks.add(ArticleContentBlock.Heading(3, trimmed))
+                    i += 2
+                    continue
+                }
             }
-            if (trimmed.startsWith("## ")) {
+
+            // 5. Horizontal Rule / Divider (---, ***, ___, ===)
+            if (horizontalRuleRegex.matches(trimmed)) {
                 flushParagraph()
-                val text = trimmed.removePrefix("## ").trim()
-                if (text.isNotBlank()) blocks.add(ArticleContentBlock.Heading(2, text))
-                continue
-            }
-            if (trimmed.startsWith("# ")) {
-                flushParagraph()
-                val text = trimmed.removePrefix("# ").trim()
-                if (text.isNotBlank()) blocks.add(ArticleContentBlock.Heading(2, text))
+                blocks.add(ArticleContentBlock.DividerBlock)
+                i++
                 continue
             }
 
-            // Blockquote: > ...
-            if (trimmed.startsWith("> ")) {
+            // 6. ATX Headings (# .. ######)
+            val atxMatch = atxHeadingRegex.matchEntire(trimmed) ?: compactHashHeadingRegex.matchEntire(trimmed)
+            if (atxMatch != null) {
                 flushParagraph()
-                val quote = trimmed.removePrefix("> ").trim()
+                val level = atxMatch.groupValues[1].length.coerceIn(2, 4)
+                val text = atxMatch.groupValues[2].trim()
+                if (text.isNotBlank()) blocks.add(ArticleContentBlock.Heading(level, text))
+                i++
+                continue
+            }
+
+            // 7. Blockquote (> ...) — merge contiguous > lines into one quote block
+            if (trimmed.startsWith(">")) {
+                flushParagraph()
+                val quoteLines = mutableListOf<String>()
+                while (i < lines.size) {
+                    val ql = lines[i].trim()
+                    if (!ql.startsWith(">")) break
+                    val cleaned = ql.removePrefix(">").trim()
+                    if (cleaned.isNotBlank()) quoteLines.add(cleaned)
+                    i++
+                }
+                val quote = quoteLines.joinToString(" ").trim()
                 if (quote.isNotBlank()) blocks.add(ArticleContentBlock.Blockquote(quote))
                 continue
             }
 
-            // Bullet lists: • , - , *
-            if (trimmed.startsWith("• ") || trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+            // 8. Bullet lists (•, -, *, +, ●, ▪, ◦, ✓, →)
+            val bulletMatch = bulletItemRegex.matchEntire(rawLine)
+            if (bulletMatch != null) {
                 flushParagraph()
-                val itemText = trimmed.drop(2).trim()
+                val marker = bulletMatch.groupValues[1].ifBlank { "•" }
+                val itemText = bulletMatch.groupValues[2].trim()
                 if (itemText.isNotBlank()) {
-                    blocks.add(ArticleContentBlock.BulletItem("•", itemText, isOrdered = false))
+                    blocks.add(ArticleContentBlock.BulletItem(marker, itemText, isOrdered = false))
                 }
+                i++
                 continue
             }
 
-            // Ordered lists: 1. , 2)
+            // 9. Ordered lists (1. , 2) )
             val ordMatch = orderedListRegex.matchEntire(trimmed)
             if (ordMatch != null) {
                 flushParagraph()
@@ -362,10 +797,16 @@ object ArticleRichContentParser {
                 if (itemText.isNotBlank()) {
                     blocks.add(ArticleContentBlock.BulletItem(marker, itemText, isOrdered = true))
                 }
+                i++
                 continue
             }
 
+            // 10. Normal Paragraph Line (preserving single-newline paragraph breaks cleanly)
+            if (paragraphBuffer.isNotEmpty() && shouldBreakSingleNewlineParagraph(paragraphBuffer.last(), trimmed)) {
+                flushParagraph()
+            }
             paragraphBuffer.add(trimmed)
+            i++
         }
         flushParagraph()
 
@@ -373,7 +814,7 @@ object ArticleRichContentParser {
     }
 
     /**
-     * Parses inline `[label](url)` and raw URLs into display segments.
+     * Parses inline `[label](url)`, raw URLs, `**bold**`, `*italic*`, `` `code` ``, and `~~strike~~`.
      */
     fun parseInlineSegments(text: String): List<InlineRichSegment> {
         if (text.isEmpty()) return emptyList()
@@ -384,7 +825,7 @@ object ArticleRichContentParser {
             if (m.range.first > cursor) {
                 appendWithRawUrls(text.substring(cursor, m.range.first), segments)
             }
-            val label = m.groupValues[1].trim()
+            val label = cleanStyleMarkersOnly(m.groupValues[1].trim())
             val url = m.groupValues[2].trim()
             segments.add(InlineRichSegment(label.ifBlank { url }, url))
             cursor = m.range.last + 1
@@ -400,23 +841,67 @@ object ArticleRichContentParser {
         var cursor = 0
         for (m in rawUrlRegex.findAll(chunk)) {
             if (m.range.first > cursor) {
-                out.add(InlineRichSegment(chunk.substring(cursor, m.range.first), null))
+                appendWithInlineStyles(chunk.substring(cursor, m.range.first), out)
             }
             val cleanUrl = m.value.trimEnd('.', ',', ';', ':')
             val trailing = m.value.removePrefix(cleanUrl)
             out.add(InlineRichSegment(cleanUrl, cleanUrl))
             if (trailing.isNotEmpty()) {
-                out.add(InlineRichSegment(trailing, null))
+                appendWithInlineStyles(trailing, out)
             }
             cursor = m.range.last + 1
         }
         if (cursor < chunk.length) {
-            out.add(InlineRichSegment(chunk.substring(cursor), null))
+            appendWithInlineStyles(chunk.substring(cursor), out)
         }
     }
 
+    private fun appendWithInlineStyles(chunk: String, out: MutableList<InlineRichSegment>) {
+        if (chunk.isEmpty()) return
+        var cursor = 0
+        for (m in inlineStyleRegex.findAll(chunk)) {
+            if (m.range.first > cursor) {
+                out.add(InlineRichSegment(chunk.substring(cursor, m.range.first)))
+            }
+            val token = m.value
+            val segment = when {
+                token.startsWith("`") && token.endsWith("`") && token.length >= 3 -> {
+                    InlineRichSegment(token.substring(1, token.length - 1), isCode = true)
+                }
+                (token.startsWith("***") && token.endsWith("***") && token.length >= 7) ||
+                    (token.startsWith("___") && token.endsWith("___") && token.length >= 7) -> {
+                    InlineRichSegment(token.substring(3, token.length - 3), isBold = true, isItalic = true)
+                }
+                (token.startsWith("**") && token.endsWith("**") && token.length >= 5) ||
+                    (token.startsWith("__") && token.endsWith("__") && token.length >= 5) -> {
+                    InlineRichSegment(token.substring(2, token.length - 2), isBold = true)
+                }
+                token.startsWith("~~") && token.endsWith("~~") && token.length >= 5 -> {
+                    InlineRichSegment(token.substring(2, token.length - 2), isStrikethrough = true)
+                }
+                ((token.startsWith("*") && token.endsWith("*")) || (token.startsWith("_") && token.endsWith("_"))) && token.length >= 3 -> {
+                    InlineRichSegment(token.substring(1, token.length - 1), isItalic = true)
+                }
+                else -> InlineRichSegment(token)
+            }
+            if (segment.text.isNotEmpty()) {
+                out.add(segment)
+            }
+            cursor = m.range.last + 1
+        }
+        if (cursor < chunk.length) {
+            out.add(InlineRichSegment(chunk.substring(cursor)))
+        }
+    }
+
+    private fun cleanStyleMarkersOnly(text: String): String {
+        val segments = mutableListOf<InlineRichSegment>()
+        appendWithInlineStyles(text, segments)
+        return segments.joinToString("") { it.text }
+    }
+
     /**
-     * Converts rich article markdown (`##`, `[text](url)`, `![caption](url)`) into clean readable
+     * Converts rich article markdown (`##`, `[text](url)`, `![caption](url)`, tables, `**bold**`) into clean readable
      * text for the in-app reader while preserving paragraph spacing and vocabulary matching.
      */
     fun toCleanReaderText(rawContent: String): String {
@@ -428,13 +913,24 @@ object ArticleRichContentParser {
                 is ArticleContentBlock.BulletItem -> "${block.marker} ${cleanInlineMarkup(block.text)}"
                 is ArticleContentBlock.Blockquote -> "“${cleanInlineMarkup(block.text)}”"
                 is ArticleContentBlock.ImageBlock -> block.caption.takeIf { it.isNotBlank() }?.let { "[$it]" }
+                is ArticleContentBlock.TableBlock -> {
+                    val allRows = buildList {
+                        if (block.headers.isNotEmpty()) add(block.headers)
+                        addAll(block.rows)
+                    }
+                    allRows.joinToString("\n") { row ->
+                        row.joinToString(" | ") { cleanInlineMarkup(it) }
+                    }.takeIf { it.isNotBlank() }
+                }
+                is ArticleContentBlock.CodeBlock -> block.code
+                is ArticleContentBlock.DividerBlock -> null
                 is ArticleContentBlock.Paragraph -> cleanInlineMarkup(block.text)
             }
         }.joinToString("\n\n")
     }
 
     private fun cleanInlineMarkup(text: String): String {
-        return markdownLinkRegex.replace(text) { m -> m.groupValues[1].trim() }
+        return parseInlineSegments(text).joinToString("") { it.text }
     }
 
     fun deriveWebsiteName(article: ArticleEntity): String {
@@ -500,13 +996,15 @@ object ArticlePdfBookGenerator {
         private val typeface: Typeface,
         private val fakeBold: Boolean = false,
         private val linkColor: Int? = null,
-        private val underline: Boolean = false
+        private val underline: Boolean = false,
+        private val strikethrough: Boolean = false
     ) : MetricAffectingSpan() {
         override fun updateDrawState(tp: TextPaint) {
             tp.typeface = typeface
             if (fakeBold) tp.isFakeBoldText = true
             if (linkColor != null) tp.color = linkColor
             if (underline) tp.isUnderlineText = true
+            if (strikethrough) tp.isStrikeThruText = true
         }
 
         override fun updateMeasureState(tp: TextPaint) {
@@ -656,6 +1154,28 @@ object ArticlePdfBookGenerator {
             val color: Int,
             val strokeWidth: Float
         ) : PageDrawOp()
+
+        data class DrawTableRow(
+            val cellLayouts: List<StaticLayout>,
+            val colWidths: List<Float>,
+            val x: Float,
+            val y: Float,
+            val rowHeight: Float,
+            val bgColor: Int,
+            val borderColor: Int,
+            val hPad: Float,
+            val vPad: Float
+        ) : PageDrawOp()
+
+        data class DrawCodeBox(
+            val layout: StaticLayout,
+            val firstLine: Int,
+            val lastLineExclusive: Int,
+            val x: Float,
+            val y: Float,
+            val width: Float,
+            val boxHeight: Float
+        ) : PageDrawOp()
     }
 
     suspend fun generateBookPdf(
@@ -696,6 +1216,7 @@ object ArticlePdfBookGenerator {
 
             // Layout all articles continuously starting right after TOC pages (no inter-article page breaks)
             val articlePages = mutableListOf<MutableList<PageDrawOp>>()
+            val articlePageTitles = mutableListOf<String>()
             val resolvedTocEntries = mutableListOf<TocEntryInfo>()
             layoutArticlesContinuously(
                 preparedArticles = prepared,
@@ -703,6 +1224,7 @@ object ArticlePdfBookGenerator {
                 bodyFontSizePt = effectiveBodyPt,
                 firstArticlePageNumber = tocPageCount + 1,
                 outPages = articlePages,
+                outPageArticleTitles = articlePageTitles,
                 outTocEntries = resolvedTocEntries
             )
 
@@ -743,18 +1265,23 @@ object ArticlePdfBookGenerator {
                     pageNumber = pageNumber,
                     totalPages = totalPages,
                     bookTitle = bookTitle,
+                    pageArticleTitle = "Table of Contents",
                     isTocPage = true,
                     ops = ops,
                     fonts = fonts
                 )
                 pageNumber++
             }
-            for (ops in articlePages) {
+            articlePages.forEachIndexed { pageIdx, ops ->
+                val activeTitleForPage = articlePageTitles.getOrElse(pageIdx) {
+                    prepared.firstOrNull()?.displayTitle ?: bookTitle
+                }
                 renderPdfPage(
                     pdfDocument = pdfDocument,
                     pageNumber = pageNumber,
                     totalPages = totalPages,
                     bookTitle = bookTitle,
+                    pageArticleTitle = activeTitleForPage,
                     isTocPage = false,
                     ops = ops,
                     fonts = fonts
@@ -908,25 +1435,29 @@ object ArticlePdfBookGenerator {
 
         for (seg in segments) {
             val isLink = seg.url != null
+            val segBold = isBold || seg.isBold
+            val segItalic = isItalic || seg.isItalic
             val runs = ArticleRichContentParser.splitScriptRuns(seg.text)
             for (run in runs) {
                 val start = builder.length
                 builder.append(run.text)
                 val end = builder.length
                 val tf = when {
-                    run.isBengali && isBold -> fonts.bengaliBold
+                    seg.isCode && !run.isBengali -> Typeface.MONOSPACE
+                    run.isBengali && segBold -> fonts.bengaliBold
                     run.isBengali -> fonts.bengaliRegular
-                    isBold -> fonts.latinBold
-                    isItalic -> fonts.latinItalic
+                    segBold -> fonts.latinBold
+                    segItalic -> fonts.latinItalic
                     else -> fonts.latinRegular
                 }
-                val needsFakeBold = isBold && (if (run.isBengali) !fonts.preferSystemBengali else !fonts.hasNativeBoldLatin)
+                val needsFakeBold = segBold && (if (run.isBengali) !fonts.preferSystemBengali else !fonts.hasNativeBoldLatin)
                 builder.setSpan(
                     BilingualTypefaceSpan(
                         typeface = tf,
                         fakeBold = needsFakeBold,
                         linkColor = if (isLink) linkColor else null,
-                        underline = isLink
+                        underline = isLink,
+                        strikethrough = seg.isStrikethrough
                     ),
                     start,
                     end,
@@ -1099,16 +1630,27 @@ object ArticlePdfBookGenerator {
         bodyFontSizePt: Float,
         firstArticlePageNumber: Int,
         outPages: MutableList<MutableList<PageDrawOp>>,
+        outPageArticleTitles: MutableList<String>,
         outTocEntries: MutableList<TocEntryInfo>
     ) {
         var currentPage = mutableListOf<PageDrawOp>()
         outPages.add(currentPage)
+        val pageArticleWeights = mutableListOf(mutableMapOf<String, Float>())
+        var activeArticleTitle = preparedArticles.firstOrNull()?.displayTitle ?: ""
         var currentPageNumber = firstArticlePageNumber
         var y = CONTENT_TOP
+
+        fun recordWeight(weight: Float) {
+            if (activeArticleTitle.isNotBlank()) {
+                val map = pageArticleWeights.last()
+                map[activeArticleTitle] = (map[activeArticleTitle] ?: 0f) + weight.coerceAtLeast(1f)
+            }
+        }
 
         fun startNewPage() {
             currentPage = mutableListOf()
             outPages.add(currentPage)
+            pageArticleWeights.add(mutableMapOf())
             currentPageNumber++
             y = CONTENT_TOP
         }
@@ -1140,6 +1682,21 @@ object ArticlePdfBookGenerator {
             color = Color.rgb(30, 41, 59)
             textSize = base
             typeface = fonts.latinRegular
+        }
+        val tableHeaderPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(15, 23, 42)
+            textSize = (base * 0.88f).coerceIn(7.8f, 13.5f)
+            typeface = fonts.latinBold
+        }
+        val tableCellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(30, 41, 59)
+            textSize = (base * 0.88f).coerceIn(7.8f, 13.5f)
+            typeface = fonts.latinRegular
+        }
+        val codePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(30, 41, 59)
+            textSize = (base * 0.86f).coerceIn(7.5f, 13f)
+            typeface = Typeface.MONOSPACE
         }
         val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(71, 85, 105)
@@ -1180,7 +1737,6 @@ object ArticlePdfBookGenerator {
                     }
                 }
                 if (endIdx == lineIdx) {
-                    // Single giant line fallback: render on fresh page
                     startNewPage()
                     endIdx = lineIdx + 1
                 }
@@ -1198,6 +1754,7 @@ object ArticlePdfBookGenerator {
                     )
                 )
                 val sliceHeight = (layout.getLineBottom(endIdx - 1) - sliceTopPx).toFloat()
+                recordWeight(sliceHeight)
                 y += sliceHeight
                 lineIdx = endIdx
                 if (lineIdx < layout.lineCount) {
@@ -1205,6 +1762,147 @@ object ArticlePdfBookGenerator {
                 }
             }
             y += bottomGap
+        }
+
+        fun emitCodeBlock(codeText: String) {
+            val hPad = 8f
+            val vPad = 6f
+            val codeLayout = createStaticLayout(
+                buildBilingualSpannable(codeText, fonts, parseLinks = false),
+                codePaint,
+                (CONTENT_WIDTH - hPad * 2).toInt(),
+                1.24f
+            )
+            var lineIdx = 0
+            while (lineIdx < codeLayout.lineCount) {
+                val firstLineH = codeLayout.getLineBottom(lineIdx) - codeLayout.getLineTop(lineIdx)
+                if (y + firstLineH + vPad * 2 > CONTENT_BOTTOM) {
+                    startNewPage()
+                }
+                val sliceTopPx = codeLayout.getLineTop(lineIdx)
+                var endIdx = lineIdx
+                while (endIdx < codeLayout.lineCount) {
+                    val needed = (codeLayout.getLineBottom(endIdx) - sliceTopPx).toFloat() + vPad * 2
+                    if (y + needed <= CONTENT_BOTTOM) endIdx++ else break
+                }
+                if (endIdx == lineIdx) {
+                    startNewPage()
+                    endIdx = lineIdx + 1
+                }
+                val sliceH = (codeLayout.getLineBottom(endIdx - 1) - sliceTopPx).toFloat()
+                val boxH = sliceH + vPad * 2
+                currentPage.add(
+                    PageDrawOp.DrawCodeBox(
+                        layout = codeLayout,
+                        firstLine = lineIdx,
+                        lastLineExclusive = endIdx,
+                        x = MARGIN_LEFT,
+                        y = y,
+                        width = CONTENT_WIDTH,
+                        boxHeight = boxH
+                    )
+                )
+                recordWeight(boxH)
+                y += boxH + 4f
+                lineIdx = endIdx
+                if (lineIdx < codeLayout.lineCount) startNewPage()
+            }
+            y += 5f
+        }
+
+        fun emitTable(table: ArticleContentBlock.TableBlock) {
+            val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+            val allRows = buildList {
+                if (table.headers.isNotEmpty()) add(table.headers)
+                addAll(table.rows)
+            }
+            if (allRows.isEmpty()) return
+
+            // Compute proportional column widths based on max text length in each column
+            val maxLens = (0 until colCount).map { colIdx ->
+                allRows.maxOfOrNull { r -> r.getOrNull(colIdx).orEmpty().length }?.coerceIn(4, 42) ?: 8
+            }
+            val minColW = (CONTENT_WIDTH / colCount).coerceAtMost(64f).coerceAtLeast(36f)
+            val totalWeight = maxLens.sum().toFloat().coerceAtLeast(1f)
+            val rawWidths = maxLens.map { w ->
+                (CONTENT_WIDTH * (w / totalWeight)).coerceAtLeast(minColW)
+            }
+            val rawSum = rawWidths.sum().coerceAtLeast(1f)
+            val colWidths = rawWidths.map { it * (CONTENT_WIDTH / rawSum) }
+
+            val hPad = 5.5f
+            val vPad = 4.5f
+            val borderColor = Color.rgb(203, 213, 225)
+            val headerBg = Color.rgb(238, 242, 255)
+            val zebraBg = Color.rgb(248, 250, 252)
+
+            fun measureTableRow(cells: List<String>, isHeader: Boolean): Pair<List<StaticLayout>, Float> {
+                val paint = if (isHeader) tableHeaderPaint else tableCellPaint
+                val layouts = (0 until colCount).map { colIdx ->
+                    val cellText = cells.getOrNull(colIdx).orEmpty()
+                    val innerW = (colWidths[colIdx] - hPad * 2).toInt().coerceAtLeast(24)
+                    val span = buildBilingualSpannable(cellText, fonts, isBold = isHeader, parseLinks = true)
+                    createStaticLayout(span, paint, innerW, 1.2f)
+                }
+                val maxCellH = layouts.maxOfOrNull { it.height.toFloat() } ?: 12f
+                return layouts to (maxCellH + vPad * 2).coerceAtLeast(20f)
+            }
+
+            val headerData = if (table.hasHeaderRow && table.headers.isNotEmpty()) {
+                measureTableRow(table.headers, isHeader = true)
+            } else null
+            val bodyRowsMeasured = table.rows.map { r -> measureTableRow(r, isHeader = false) }
+
+            // Guard against stranding just a table header at page bottom
+            val initialNeeded = (headerData?.second ?: 0f) + (bodyRowsMeasured.firstOrNull()?.second ?: 0f)
+            if (y + initialNeeded > CONTENT_BOTTOM && y > CONTENT_TOP + 20f) {
+                startNewPage()
+            }
+
+            fun drawHeaderRow() {
+                val (hLayouts, hHeight) = headerData ?: return
+                currentPage.add(
+                    PageDrawOp.DrawTableRow(
+                        cellLayouts = hLayouts,
+                        colWidths = colWidths,
+                        x = MARGIN_LEFT,
+                        y = y,
+                        rowHeight = hHeight,
+                        bgColor = headerBg,
+                        borderColor = borderColor,
+                        hPad = hPad,
+                        vPad = vPad
+                    )
+                )
+                recordWeight(hHeight)
+                y += hHeight
+            }
+
+            drawHeaderRow()
+
+            bodyRowsMeasured.forEachIndexed { rIdx, (rLayouts, rHeight) ->
+                if (y + rHeight > CONTENT_BOTTOM) {
+                    startNewPage()
+                    drawHeaderRow()
+                }
+                currentPage.add(
+                    PageDrawOp.DrawTableRow(
+                        cellLayouts = rLayouts,
+                        colWidths = colWidths,
+                        x = MARGIN_LEFT,
+                        y = y,
+                        rowHeight = rHeight,
+                        bgColor = if (rIdx % 2 == 1) zebraBg else Color.WHITE,
+                        borderColor = borderColor,
+                        hPad = hPad,
+                        vPad = vPad
+                    )
+                )
+                recordWeight(rHeight)
+                y += rHeight
+            }
+
+            y += 9f
         }
 
         fun emitBitmap(bitmap: Bitmap, caption: String?) {
@@ -1228,6 +1926,7 @@ object ArticlePdfBookGenerator {
             }
             val centeredX = MARGIN_LEFT + (CONTENT_WIDTH - drawW) / 2f
             currentPage.add(PageDrawOp.DrawImage(bitmap, captionLayout, centeredX, y, drawW, drawH))
+            recordWeight(totalH)
             y += totalH + 10f
         }
 
@@ -1265,11 +1964,11 @@ object ArticlePdfBookGenerator {
             val metaLayout = createStaticLayout(metaSpannable, metaPaint, CONTENT_WIDTH.toInt(), 1.2f)
 
             val headerTotalHeight = maxOf(titleLayout.height.toFloat(), 24f) + 5f + metaLayout.height + 12f
-            // Guard only against stranding article title+meta with zero body lines at page bottom
             if (y + headerTotalHeight + 24f > CONTENT_BOTTOM && y > CONTENT_TOP + 20f) {
                 startNewPage()
             }
 
+            activeArticleTitle = prep.displayTitle
             val articleStartPage = currentPageNumber
             outTocEntries.add(
                 TocEntryInfo(
@@ -1293,6 +1992,7 @@ object ArticlePdfBookGenerator {
                     y = y
                 )
             )
+            recordWeight(maxOf(titleLayout.height.toFloat(), 24f) + 20f)
             y += maxOf(titleLayout.height.toFloat(), 24f) + 4f
 
             currentPage.add(PageDrawOp.DrawMetadataRow(metaLayout, MARGIN_LEFT, y))
@@ -1309,7 +2009,6 @@ object ArticlePdfBookGenerator {
             )
             y += 10f
 
-            // Optional cover image at start of article if downloaded
             if (prep.coverBitmap != null) {
                 emitBitmap(prep.coverBitmap, null)
             }
@@ -1362,6 +2061,33 @@ object ArticlePdfBookGenerator {
                         }
                     }
 
+                    is ArticleContentBlock.TableBlock -> {
+                        emitTable(block)
+                    }
+
+                    is ArticleContentBlock.CodeBlock -> {
+                        emitCodeBlock(block.code)
+                    }
+
+                    is ArticleContentBlock.DividerBlock -> {
+                        if (y + 16f > CONTENT_BOTTOM) {
+                            startNewPage()
+                        } else {
+                            y += 4f
+                            currentPage.add(
+                                PageDrawOp.DrawDivider(
+                                    MARGIN_LEFT + 36f,
+                                    MARGIN_LEFT + CONTENT_WIDTH - 36f,
+                                    y,
+                                    Color.rgb(203, 213, 225),
+                                    0.75f
+                                )
+                            )
+                            recordWeight(10f)
+                            y += 10f
+                        }
+                    }
+
                     is ArticleContentBlock.Paragraph -> {
                         val pSpannable = buildBilingualSpannable(block.text, fonts, parseLinks = true)
                         val pLayout = createStaticLayout(pSpannable, bodyPaint, CONTENT_WIDTH.toInt(), 1.34f)
@@ -1370,6 +2096,16 @@ object ArticlePdfBookGenerator {
                 }
             }
         }
+
+        // Resolve dominant article title for each generated page
+        var lastKnown = preparedArticles.firstOrNull()?.displayTitle ?: ""
+        pageArticleWeights.forEach { weightMap ->
+            val dominant = weightMap.maxByOrNull { it.value }?.key
+            if (!dominant.isNullOrBlank()) {
+                lastKnown = dominant
+            }
+            outPageArticleTitles.add(lastKnown)
+        }
     }
 
     private fun renderPdfPage(
@@ -1377,6 +2113,7 @@ object ArticlePdfBookGenerator {
         pageNumber: Int,
         totalPages: Int,
         bookTitle: String,
+        pageArticleTitle: String,
         isTocPage: Boolean,
         ops: List<PageDrawOp>,
         fonts: FontSet
@@ -1390,16 +2127,55 @@ object ArticlePdfBookGenerator {
 
         // Running Header on non-first TOC / article pages
         if (!(isTocPage && pageNumber == 1)) {
-            val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.rgb(148, 163, 184)
                 textSize = 8.5f
                 typeface = fonts.latinItalic
             }
-            val headerTitle = bookTitle.trim().ifBlank { "Reading Book" }.take(64)
-            canvas.drawText(headerTitle, MARGIN_LEFT, HEADER_Y, headerPaint)
-            val labelRight = if (isTocPage) "Table of Contents" else "Compiled Articles"
-            val rightW = headerPaint.measureText(labelRight)
-            canvas.drawText(labelRight, MARGIN_LEFT + CONTENT_WIDTH - rightW, HEADER_Y, headerPaint)
+            val leftRaw = bookTitle.trim().replace(Regex("""\s+"""), " ").ifBlank { "Reading Book" }
+            val rightRaw = if (isTocPage) {
+                "Table of Contents"
+            } else {
+                pageArticleTitle.trim().replace(Regex("""\s+"""), " ").ifBlank { leftRaw }
+            }
+            val leftMaxPx = (CONTENT_WIDTH * 0.46f).toInt()
+            val rightMaxPx = (CONTENT_WIDTH * 0.50f).toInt()
+
+            val leftEllipsized = TextUtils.ellipsize(
+                buildBilingualSpannable(leftRaw, fonts, isItalic = true),
+                headerPaint,
+                (leftMaxPx - 2).toFloat(),
+                TextUtils.TruncateAt.END
+            )
+            val leftLayout = createStaticLayout(leftEllipsized, headerPaint, leftMaxPx, 1.0f)
+            if (leftLayout.lineCount > 0) {
+                val leftTopY = HEADER_Y - leftLayout.getLineBaseline(0).toFloat()
+                canvas.save()
+                canvas.translate(MARGIN_LEFT, leftTopY)
+                leftLayout.draw(canvas)
+                canvas.restore()
+            }
+
+            val rightEllipsized = TextUtils.ellipsize(
+                buildBilingualSpannable(rightRaw, fonts, isItalic = true),
+                headerPaint,
+                (rightMaxPx - 2).toFloat(),
+                TextUtils.TruncateAt.END
+            )
+            val rightLayout = createStaticLayout(
+                rightEllipsized,
+                headerPaint,
+                rightMaxPx,
+                1.0f,
+                Layout.Alignment.ALIGN_OPPOSITE
+            )
+            if (rightLayout.lineCount > 0) {
+                val rightTopY = HEADER_Y - rightLayout.getLineBaseline(0).toFloat()
+                canvas.save()
+                canvas.translate(MARGIN_LEFT + CONTENT_WIDTH - rightMaxPx, rightTopY)
+                rightLayout.draw(canvas)
+                canvas.restore()
+            }
 
             val hLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.rgb(226, 232, 240)
@@ -1412,6 +2188,20 @@ object ArticlePdfBookGenerator {
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val cellBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val cellBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 0.7f
+        }
+        val codeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(248, 250, 252)
+            style = Paint.Style.FILL
+        }
+        val codeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(203, 213, 225)
+            style = Paint.Style.STROKE
+            strokeWidth = 0.7f
+        }
         val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(238, 242, 255)
             style = Paint.Style.FILL
@@ -1503,6 +2293,49 @@ object ArticlePdfBookGenerator {
                     linePaint.color = op.color
                     linePaint.strokeWidth = op.strokeWidth
                     canvas.drawLine(op.x1, op.y, op.x2, op.y, linePaint)
+                }
+
+                is PageDrawOp.DrawTableRow -> {
+                    cellBgPaint.color = op.bgColor
+                    cellBorderPaint.color = op.borderColor
+                    var curX = op.x
+                    op.colWidths.forEachIndexed { colIdx, colW ->
+                        val cellRect = RectF(curX, op.y, curX + colW, op.y + op.rowHeight)
+                        canvas.drawRect(cellRect, cellBgPaint)
+                        canvas.drawRect(cellRect, cellBorderPaint)
+
+                        val cellLayout = op.cellLayouts.getOrNull(colIdx)
+                        if (cellLayout != null) {
+                            canvas.save()
+                            canvas.clipRect(
+                                curX + op.hPad - 1f,
+                                op.y + 1f,
+                                curX + colW - op.hPad + 1f,
+                                op.y + op.rowHeight - 1f
+                            )
+                            canvas.translate(curX + op.hPad, op.y + op.vPad)
+                            cellLayout.draw(canvas)
+                            canvas.restore()
+                        }
+                        curX += colW
+                    }
+                }
+
+                is PageDrawOp.DrawCodeBox -> {
+                    val rect = RectF(op.x, op.y, op.x + op.width, op.y + op.boxHeight)
+                    canvas.drawRoundRect(rect, 4f, 4f, codeBgPaint)
+                    canvas.drawRoundRect(rect, 4f, 4f, codeBorderPaint)
+
+                    val topPx = op.layout.getLineTop(op.firstLine)
+                    val bottomPx = op.layout.getLineBottom(op.lastLineExclusive - 1)
+                    val sliceH = (bottomPx - topPx).toFloat()
+                    canvas.save()
+                    canvas.clipRect(op.x + 6f, op.y + 4f, op.x + op.width - 6f, op.y + op.boxHeight - 4f)
+                    canvas.translate(op.x + 8f, op.y + 6f - topPx)
+                    op.layout.draw(canvas)
+                    canvas.restore()
+                    // Silence unused warning if sliceH not needed directly
+                    if (sliceH < 0f) Unit
                 }
             }
         }

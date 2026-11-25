@@ -192,7 +192,10 @@ fun BookLibraryScreen(
                                     showImportMenu = false
                                     filePickerLauncher.launch(
                                         arrayOf(
-                                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                            "application/msword",
+                                            "application/rtf",
+                                            "text/rtf"
                                         )
                                     )
                                 },
@@ -920,7 +923,7 @@ private fun DriveBooksCatalogSheet(
 
     MinimalBottomSheet(
         title = "Google Drive Library",
-        subtitle = "Download DOCX eBooks for offline study",
+        subtitle = "Download MS Word (.docx / .doc) eBooks for offline study",
         onDismiss = onDismiss
     ) {
         Row(
@@ -1023,7 +1026,7 @@ private fun DriveBooksCatalogSheet(
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
                 ) {
                     Text(
-                        text = "No DOCX eBooks discovered yet",
+                        text = "No Word eBooks discovered yet",
                         fontWeight = FontWeight.SemiBold,
                         fontSize = AppTypeSize.Body,
                         color = palette.textPrimary

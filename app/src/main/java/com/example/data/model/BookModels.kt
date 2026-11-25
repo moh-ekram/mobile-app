@@ -47,7 +47,8 @@ data class BookPageEntity(
     val pageNumber: Int,
     val chapterTitle: String = "",
     val textContent: String,
-    val wordCount: Int = 0
+    val wordCount: Int = 0,
+    val htmlContent: String = ""
 )
 
 @Entity(

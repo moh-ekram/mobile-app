@@ -33,6 +33,9 @@ interface BookDao {
     @Query("UPDATE books SET lastReadPage = :page, lastOpenedAt = :timestamp WHERE id = :bookId")
     suspend fun updateReadingProgress(bookId: String, page: Int, timestamp: Long = System.currentTimeMillis())
 
+    @Query("UPDATE books SET lastReadPage = 1, lastOpenedAt = 0")
+    suspend fun resetAllReadingProgress()
+
     @Query("UPDATE books SET indexStatus = :status, indexError = :error, totalPages = :totalPages WHERE id = :bookId")
     suspend fun updateIndexStatus(bookId: String, status: String, error: String?, totalPages: Int)
 
@@ -93,6 +96,9 @@ interface BookDao {
     @Query("DELETE FROM book_bookmarks WHERE id = :id")
     suspend fun deleteBookmarkById(id: String)
 
+    @Query("DELETE FROM book_bookmarks")
+    suspend fun clearAllBookmarks()
+
     // Highlights
     @Query("SELECT * FROM book_highlights WHERE bookId = :bookId ORDER BY pageNumber ASC, createdAt DESC")
     fun getHighlightsForBook(bookId: String): Flow<List<BookHighlightEntity>>
@@ -106,6 +112,9 @@ interface BookDao {
     @Query("DELETE FROM book_highlights WHERE id = :id")
     suspend fun deleteHighlightById(id: String)
 
+    @Query("DELETE FROM book_highlights")
+    suspend fun clearAllHighlights()
+
     // Notes
     @Query("SELECT * FROM book_notes WHERE bookId = :bookId ORDER BY pageNumber ASC, updatedAt DESC")
     fun getNotesForBook(bookId: String): Flow<List<BookNoteEntity>>
@@ -118,4 +127,7 @@ interface BookDao {
 
     @Query("DELETE FROM book_notes WHERE id = :id")
     suspend fun deleteNoteById(id: String)
+
+    @Query("DELETE FROM book_notes")
+    suspend fun clearAllNotes()
 }

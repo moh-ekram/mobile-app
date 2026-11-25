@@ -313,6 +313,7 @@ fun FlashcardScreen(
                         isFocusMode = isFocusMode,
                         isHapticEnabled = isHapticEnabled,
                         isAutoAdvanceEnabled = isAutoAdvanceEnabled,
+                        isCurrentCard = targetWord.id == currentWord.id,
                         designConfig = designConfig,
                         onRate = { newStatus ->
                             if (isHapticEnabled) hapticHelper.ratingSelected()
@@ -323,6 +324,8 @@ fun FlashcardScreen(
                             onNext()
                         },
                         onSpeak = { text -> ttsManager.speak(text) },
+                        onSpeakSequence = { texts -> ttsManager.speakSequence(texts) },
+                        onStopSpeak = { ttsManager.stop() },
                         onReportClick = { wordToReport = resolvedWord },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -518,7 +521,7 @@ private fun FlashcardFilterDialog(
                         Triple("know", Icons.Default.CheckCircle, EmeraldSuccess),
                         Triple("confusion", Icons.Default.Psychology, AmberWarning),
                         Triple("dont_know", Icons.Default.Cancel, RoseError),
-                        Triple("unrated", Icons.Default.HelpOutline, SlateText)
+                        Triple("unrated", Icons.Default.HelpOutline, palette.textPrimary)
                     )
 
                     Row(

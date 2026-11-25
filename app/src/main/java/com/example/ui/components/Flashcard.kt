@@ -26,9 +26,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.TouchApp
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.VocabularyWordEntity
 import com.example.ui.theme.*
+import com.example.ui.util.AutoPronunciationPrefs
 import com.example.ui.util.FlashcardDesignConfig
 import com.example.ui.util.FlashcardDesignManager
 import com.example.ui.util.HapticHelper
@@ -70,10 +74,13 @@ fun Flashcard(
     isFocusMode: Boolean = false,
     isHapticEnabled: Boolean = true,
     isAutoAdvanceEnabled: Boolean = false,
+    isCurrentCard: Boolean = true,
     designConfig: FlashcardDesignConfig? = null,
     onRate: (String) -> Unit,
     onNext: () -> Unit,
     onSpeak: (String) -> Unit,
+    onSpeakSequence: ((List<String>) -> Unit)? = null,
+    onStopSpeak: () -> Unit = {},
     onReportClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -96,6 +103,34 @@ fun Flashcard(
                 isFlipped = true
                 hasFlippedCurrentCard = true
             }
+        }
+    }
+
+    // Auto Pronunciation:
+    // - Place 1 auto-pronounces while the front side is visible.
+    // - Places 2..6 auto-pronounce sequentially while the back side is visible.
+    val autoPronounceEnabled = remember(word.id, isFlipped) { AutoPronunciationPrefs.isEnabled(context) }
+    val autoPronouncePlaces = remember(word.id, isFlipped) { AutoPronunciationPrefs.getSelectedPlaces(context) }
+    LaunchedEffect(word.id, isFlipped, isCurrentCard, autoPronounceEnabled, autoPronouncePlaces) {
+        if (!isCurrentCard) return@LaunchedEffect
+        onStopSpeak()
+        if (!autoPronounceEnabled || autoPronouncePlaces.isEmpty()) return@LaunchedEffect
+
+        val targetPlaces = if (!isFlipped) {
+            if (1 in autoPronouncePlaces) listOf(1) else emptyList()
+        } else {
+            autoPronouncePlaces.filter { it in 2..6 }.sorted()
+        }
+        if (targetPlaces.isEmpty()) return@LaunchedEffect
+
+        val textsToSpeak = extractPlaceTextsForWord(word, targetPlaces)
+        if (textsToSpeak.isEmpty()) return@LaunchedEffect
+
+        delay(if (!isFlipped) 180L else 220L)
+        if (onSpeakSequence != null) {
+            onSpeakSequence(textsToSpeak)
+        } else {
+            onSpeak(textsToSpeak.joinToString(". "))
         }
     }
 
@@ -299,6 +334,241 @@ fun extractPlaceNumberFromLabel(label: String): Int? {
         return digits.toIntOrNull()
     }
     return null
+}
+
+data class CoursePlaceOption(
+    val placeNumber: Int,
+    val label: String
+)
+
+private fun cleanPlaceHeaderLabel(rawHeader: String, placeNum: Int): String {
+    var clean = rawHeader.trim()
+    if (clean.contains(":")) {
+        clean = clean.substringAfter(":").trim()
+    }
+    clean = clean.replace(Regex("""(?i)^place[\s_-]*index[\s_.:#]*\d*[\s_.:#-]*"""), "").trim()
+    clean = clean.replace(Regex("""(?i)^place[\s_.:#]*\d*[\s_.:#-]*"""), "").trim()
+    clean = clean.replace(Regex("""(?i)^p[\s_.:#]*\d*[\s_.:#-]*"""), "").trim()
+    clean = clean.replace(Regex("""(?i)^(?:col|column)[\s_.:#]*\d*[\s_.:#-]*"""), "").trim()
+    clean = clean.replace(Regex("""(?i)\s*[\(\[]place[\s_-]*(?:index)?[\s_.:#]*\d*[\)\]]"""), "").trim()
+    clean = clean.replace(Regex("""(?i)^প্লেস[\s_-]*ইনডেক্স[\s_.:#]*[০-৯\d]*[\s_.:#-]*"""), "").trim()
+    clean = clean.replace(Regex("""(?i)^প্লেস[\s_.:#]*[০-৯\d]*[\s_.:#-]*"""), "").trim()
+    clean = clean.replace(Regex("""(?i)\s*[\(\[]প্লেস[\s_-]*(?:ইনডেক্স)?[\s_.:#]*[০-৯\d]*[\)\]]"""), "").trim()
+    clean = clean.replace("_", " ").replace(Regex("""\s+"""), " ").trim()
+
+    if (clean.isBlank() || clean.equals("place", ignoreCase = true) || clean.equals("প্লেস", ignoreCase = true)) {
+        return when (placeNum) {
+            1 -> "Word"
+            2 -> "Meaning"
+            3 -> "Example"
+            4 -> "Synonyms"
+            5 -> "Extra Word"
+            6 -> "Extra Meaning"
+            else -> "Place $placeNum"
+        }
+    }
+    return clean
+}
+
+/**
+ * Resolves a Place index (1..6) from an Excel column header or customPlacesJson key,
+ * supporting explicit `place#` markers as well as unnumbered column labels (Word, Meaning,
+ * Example, Synonyms, Mnemonic, Extra Word, Extra Meaning, etc.).
+ */
+private fun resolvePlaceNumberFromHeaderOrKey(rawKey: String): Int? {
+    val explicit = extractPlaceNumberFromLabel(rawKey)
+    if (explicit != null && explicit in 1..6) return explicit
+
+    val kLower = rawKey.lowercase().trim()
+    val kClean = kLower.replace("_", "").replace(" ", "").replace("-", "")
+    if (kClean.isBlank()) return null
+
+    // Ignore administrative / metadata columns
+    if (kClean in setOf("id", "group", "set", "lesson", "unit", "status", "course", "courseid", "serial", "sl", "no", "sn")) {
+        return null
+    }
+
+    return when {
+        kClean.startsWith("place1") || kClean == "word" || kLower == "headword" ||
+            kLower == "vocabulary" || kLower == "term" || kLower == "front" || kLower == "শব্দ" -> 1
+
+        (kClean.startsWith("place6") || kClean.contains("extrameaning") ||
+            (kLower.contains("extra") && kLower.contains("meaning")) ||
+            kLower.contains("explanation") || kLower.contains("ব্যাখ্যা")) -> 6
+
+        (kClean.startsWith("place5") || kLower.contains("mnemonic") || kLower.contains("trick") ||
+            kLower.contains("memory") || kLower.contains("hint") || kLower.contains("note") ||
+            kClean.contains("extraword") || (kLower.contains("extra") && kLower.contains("word"))) -> 5
+
+        (kClean.startsWith("place4") || kLower.contains("synonym") || kLower.contains("antonym") ||
+            kLower.contains("similar") || kLower.contains("সমার্থক")) -> 4
+
+        (kClean.startsWith("place3") || kLower.contains("example") || kLower.contains("sentence") ||
+            kLower.contains("usage") || kLower.contains("context") || kLower.contains("উদাহরণ")) -> 3
+
+        (kClean.startsWith("place2") || kLower.contains("meaning") || kLower.contains("definition") ||
+            kLower.contains("translation") || kLower.contains("bangla") || kLower.contains("bengali") ||
+            kLower.contains("অর্থ")) -> 2
+
+        else -> null
+    }
+}
+
+/**
+ * Resolves only the available Place 1..6 label names for the active course from its
+ * Excel column headers (`columnHeadersJson`, e.g. `place1: Word`), word `customPlacesJson`,
+ * and populated entity columns (`word`, `meaning`, `example`, `synonyms`, `mnemonic`,
+ * `extraWord`, `extraMeaning`) across ALL words in the course.
+ */
+fun resolveAvailablePlacesForCourse(
+    course: com.example.data.model.CourseEntity?,
+    courseWords: List<VocabularyWordEntity>
+): List<CoursePlaceOption> {
+    val labelsByPlace = linkedMapOf<Int, String>()
+
+    // 1. Primary source: Course Excel column headers (place#: label OR unnumbered standard headers)
+    val headersJson = course?.columnHeadersJson
+    if (!headersJson.isNullOrBlank()) {
+        try {
+            val arr = org.json.JSONArray(headersJson)
+            for (i in 0 until arr.length()) {
+                val rawH = arr.optString(i, "").trim()
+                if (rawH.isBlank()) continue
+                val placeNum = resolvePlaceNumberFromHeaderOrKey(rawH)
+                if (placeNum != null && placeNum in 1..6 && !labelsByPlace.containsKey(placeNum)) {
+                    labelsByPlace[placeNum] = cleanPlaceHeaderLabel(rawH, placeNum)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    // 2. Secondary source: customPlacesJson keys actually present across ALL active course words
+    for (w in courseWords) {
+        if (labelsByPlace.size >= 6) break
+        val cpJson = w.customPlacesJson
+        if (cpJson.isNullOrBlank()) continue
+        try {
+            val obj = org.json.JSONObject(cpJson)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k, "").trim()
+                if (v.isBlank()) continue
+                val resolvedPlace = resolvePlaceNumberFromHeaderOrKey(k)
+                if (resolvedPlace != null && resolvedPlace in 1..6 && !labelsByPlace.containsKey(resolvedPlace)) {
+                    labelsByPlace[resolvedPlace] = cleanPlaceHeaderLabel(k, resolvedPlace)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    // 3. Always detect populated entity columns for any place slot not yet listed
+    //    (covers older synced/imported courses where customPlacesJson only stored Word/Meaning or was null)
+    if (courseWords.isNotEmpty() && labelsByPlace.size < 6) {
+        if (!labelsByPlace.containsKey(1) && courseWords.any { it.word.isNotBlank() }) {
+            labelsByPlace[1] = "Word"
+        }
+        if (!labelsByPlace.containsKey(2) && courseWords.any { it.meaning.isNotBlank() }) {
+            labelsByPlace[2] = "Meaning"
+        }
+        if (!labelsByPlace.containsKey(3) && courseWords.any { !it.example.isNullOrBlank() }) {
+            labelsByPlace[3] = "Example"
+        }
+        if (!labelsByPlace.containsKey(4) && courseWords.any { !it.synonyms.isNullOrBlank() }) {
+            labelsByPlace[4] = "Synonyms"
+        }
+        if (!labelsByPlace.containsKey(5)) {
+            val hasMnemonic = courseWords.any { !it.mnemonic.isNullOrBlank() }
+            val hasExtraWord = courseWords.any { !it.extraWord.isNullOrBlank() }
+            if (hasMnemonic) {
+                labelsByPlace[5] = "Mnemonic"
+            } else if (hasExtraWord) {
+                labelsByPlace[5] = "Extra Word"
+            }
+        }
+        if (!labelsByPlace.containsKey(6) && courseWords.any { !it.extraMeaning.isNullOrBlank() }) {
+            labelsByPlace[6] = "Extra Meaning"
+        }
+    }
+
+    if (labelsByPlace.isEmpty()) {
+        return listOf(
+            CoursePlaceOption(1, "Word"),
+            CoursePlaceOption(2, "Meaning")
+        )
+    }
+
+    return labelsByPlace.entries
+        .sortedBy { it.key }
+        .map { (num, label) -> CoursePlaceOption(num, label) }
+}
+
+/**
+ * Resolves the text values for requested Place numbers (1..6) from a [VocabularyWordEntity],
+ * matching the exact Place mapping used by [FrontFaceContent] (Place 1) and [BackFaceContent] (Places 2..6).
+ */
+fun extractPlaceTextsForWord(word: VocabularyWordEntity, requestedPlaces: List<Int>): List<String> {
+    if (requestedPlaces.isEmpty()) return emptyList()
+    val placeValues = mutableMapOf<Int, MutableList<String>>()
+    val seenLower = mutableSetOf<String>()
+
+    fun addPlaceValue(placeNum: Int, rawValue: String) {
+        val trimmed = rawValue.trim()
+        if (trimmed.isBlank()) return
+        val key = trimmed.lowercase()
+        if (key in seenLower) return
+        seenLower.add(key)
+        placeValues.getOrPut(placeNum) { mutableListOf() }.add(trimmed)
+    }
+
+    // 1. Parse customPlacesJson first (keyed by explicit place# or recognized header alias)
+    if (!word.customPlacesJson.isNullOrBlank()) {
+        try {
+            val json = org.json.JSONObject(word.customPlacesJson)
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = json.optString(k, "").trim()
+                if (v.isBlank()) continue
+                val resolvedPlace = resolvePlaceNumberFromHeaderOrKey(k)
+                if (resolvedPlace != null && resolvedPlace in 1..6) {
+                    addPlaceValue(resolvedPlace, v)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    // 2. Fallback to standard entity columns for any place slot not yet populated
+    if (placeValues[1].isNullOrEmpty() && word.word.isNotBlank()) {
+        addPlaceValue(1, word.word)
+    }
+    if (placeValues[2].isNullOrEmpty() && word.meaning.isNotBlank()) {
+        addPlaceValue(2, word.meaning)
+    }
+    if (placeValues[3].isNullOrEmpty() && !word.example.isNullOrBlank()) {
+        addPlaceValue(3, word.example)
+    }
+    if (placeValues[4].isNullOrEmpty() && !word.synonyms.isNullOrBlank()) {
+        addPlaceValue(4, word.synonyms)
+    }
+    if (placeValues[5].isNullOrEmpty()) {
+        if (!word.mnemonic.isNullOrBlank()) {
+            addPlaceValue(5, word.mnemonic)
+        } else if (!word.extraWord.isNullOrBlank()) {
+            addPlaceValue(5, word.extraWord)
+        }
+    }
+    if (placeValues[6].isNullOrEmpty() && !word.extraMeaning.isNullOrBlank()) {
+        addPlaceValue(6, word.extraMeaning)
+    }
+
+    val result = mutableListOf<String>()
+    requestedPlaces.forEach { placeNum ->
+        placeValues[placeNum]?.let { values ->
+            result.addAll(values)
+        }
+    }
+    return result
 }
 
 /**
@@ -956,128 +1226,75 @@ private fun RatingFooter(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceAround,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val inactiveBorder = if (palette.isDark) palette.border else palette.cardBorder
+
             // Don't Know Button
-            RatingItem(
-                title = "don't know",
-                isActive = normStatus == "dont_know",
-                activeBg = RoseError,
-                activeBorder = Color(0xFFBE123C),
-                inactiveBg = if (palette.isDark) Color(0xFF381219) else RoseLight,
-                inactiveBorder = if (palette.isDark) Color(0xFF4C1D24) else RoseBorder,
-                tint = if (normStatus == "dont_know") Color.White else RoseError,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Don't know",
-                        tint = if (normStatus == "dont_know") Color.White else RoseError,
-                        modifier = Modifier.size(22.dp)
-                    )
-                },
-                onClick = { onRate("dont_know") }
+            MinimalStatusIconButton(
+                icon = Icons.Default.Cancel,
+                contentDescription = "Don't know",
+                brandColor = RoseError,
+                isSelected = normStatus == "dont_know",
+                onClick = { onRate("dont_know") },
+                height = 48.dp,
+                iconSize = 22.dp,
+                unselectedContainerColor = palette.surface,
+                unselectedBorderColor = inactiveBorder,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("flashcard_rate_dont_know")
             )
 
             // Confusion Button
-            RatingItem(
-                title = "confusion",
-                isActive = normStatus == "confusion",
-                activeBg = AmberWarning,
-                activeBorder = Color(0xFFB45309),
-                inactiveBg = if (palette.isDark) Color(0xFF362005) else AmberLight,
-                inactiveBorder = if (palette.isDark) Color(0xFF4D2E07) else AmberBorder,
-                tint = if (normStatus == "confusion") Color.White else AmberWarning,
-                icon = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                        contentDescription = "Confusion",
-                        tint = if (normStatus == "confusion") Color.White else AmberWarning,
-                        modifier = Modifier.size(22.dp)
-                    )
-                },
-                onClick = { onRate("confusion") }
+            MinimalStatusIconButton(
+                icon = Icons.Default.Psychology,
+                contentDescription = "Confusion",
+                brandColor = AmberWarning,
+                isSelected = normStatus == "confusion",
+                onClick = { onRate("confusion") },
+                height = 48.dp,
+                iconSize = 22.dp,
+                unselectedContainerColor = palette.surface,
+                unselectedBorderColor = inactiveBorder,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("flashcard_rate_confusion")
             )
 
             // Skip Button
-            RatingItem(
-                title = "skip",
-                isActive = false,
-                activeBg = if (palette.isDark) Color(0xFF334155) else Color(0xFFE2E8F0),
-                activeBorder = if (palette.isDark) Color(0xFF475569) else Color(0xFFCBD5E1),
-                inactiveBg = if (palette.isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9),
-                inactiveBorder = if (palette.isDark) Color(0xFF334155) else Color(0xFFE2E8F0),
-                tint = if (palette.isDark) Color(0xFF94A3B8) else Color(0xFF475569),
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Skip",
-                        tint = if (palette.isDark) Color(0xFF94A3B8) else Color(0xFF475569),
-                        modifier = Modifier.size(22.dp)
-                    )
-                },
-                onClick = onNext
+            MinimalStatusIconButton(
+                icon = Icons.Default.SkipNext,
+                contentDescription = "Skip",
+                brandColor = palette.textMuted,
+                isSelected = false,
+                onClick = onNext,
+                height = 48.dp,
+                iconSize = 22.dp,
+                unselectedContainerColor = palette.surface,
+                unselectedBorderColor = inactiveBorder,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("flashcard_rate_skip")
             )
 
             // Know Button
-            RatingItem(
-                title = "know",
-                isActive = normStatus == "know",
-                activeBg = EmeraldSuccess,
-                activeBorder = Color(0xFF047857),
-                inactiveBg = if (palette.isDark) Color(0xFF064E3B) else EmeraldLight,
-                inactiveBorder = if (palette.isDark) Color(0xFF065F46) else EmeraldBorder,
-                tint = if (normStatus == "know") Color.White else EmeraldSuccess,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Know",
-                        tint = if (normStatus == "know") Color.White else EmeraldSuccess,
-                        modifier = Modifier.size(22.dp)
-                    )
-                },
-                onClick = { onRate("know") }
+            MinimalStatusIconButton(
+                icon = Icons.Default.CheckCircle,
+                contentDescription = "Know",
+                brandColor = EmeraldSuccess,
+                isSelected = normStatus == "know",
+                onClick = { onRate("know") },
+                height = 48.dp,
+                iconSize = 22.dp,
+                unselectedContainerColor = palette.surface,
+                unselectedBorderColor = inactiveBorder,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("flashcard_rate_know")
             )
         }
-    }
-}
-
-@Composable
-private fun RatingItem(
-    title: String,
-    isActive: Boolean,
-    activeBg: Color,
-    activeBorder: Color,
-    inactiveBg: Color,
-    inactiveBorder: Color,
-    tint: Color,
-    icon: @Composable () -> Unit,
-    onClick: () -> Unit
-) {
-    val palette = LocalAppPalette.current
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (isActive) activeBg else inactiveBg)
-                .border(1.dp, if (isActive) activeBorder else inactiveBorder, RoundedCornerShape(16.dp))
-                .clickable { onClick() },
-            contentAlignment = Alignment.Center
-        ) {
-            icon()
-        }
-
-        Text(
-            text = title,
-            fontFamily = PoppinsFontFamily,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (isActive) (if (palette.isDark) Color.White else SlateText) else palette.textMuted
-        )
     }
 }
 

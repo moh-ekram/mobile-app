@@ -105,7 +105,12 @@ class BookRepository(
                         val name = child.name?.lowercase() ?: ""
                         val mime = child.type?.lowercase() ?: ""
                         if (name.endsWith(".docx") ||
-                            mime.contains("wordprocessingml.document")
+                            name.endsWith(".doc") ||
+                            name.endsWith(".rtf") ||
+                            mime.contains("wordprocessingml.document") ||
+                            mime == "application/msword" ||
+                            mime == "application/rtf" ||
+                            mime == "text/rtf"
                         ) {
                             supportedFiles.add(child)
                         }
@@ -115,7 +120,7 @@ class BookRepository(
             collectSupported(rootDoc, 0)
 
             if (supportedFiles.isEmpty()) {
-                return@withContext Result.failure(IllegalStateException("No DOCX eBook files found in the selected folder."))
+                return@withContext Result.failure(IllegalStateException("No MS Word (.docx / .doc / .rtf) eBook files found in the selected folder."))
             }
 
             val imported = mutableListOf<BookEntity>()
@@ -162,8 +167,10 @@ class BookRepository(
         try {
             val format = BookParserService.detectFormat(fileName, bytes)
             val lowerName = fileName.lowercase()
-            if (!lowerName.endsWith(".docx") && format != "DOCX") {
-                return@withContext Result.failure(IllegalArgumentException("Unsupported format. Only DOCX eBooks are supported."))
+            val isSupported = format == "DOCX" || format == "DOC" ||
+                lowerName.endsWith(".docx") || lowerName.endsWith(".doc") || lowerName.endsWith(".rtf")
+            if (!isSupported) {
+                return@withContext Result.failure(IllegalArgumentException("Unsupported format. Only MS Word (.docx, .doc, .rtf) eBooks are supported."))
             }
 
             val bookId = existingBookId ?: ("book_" + UUID.randomUUID().toString().replace("-", "").take(12))
@@ -354,6 +361,8 @@ class BookRepository(
         try {
             val file = File(book.localFilePath)
             if (file.exists()) file.delete()
+            val assetsDir = BookParserService.assetsRootDirForBook(context, book.id)
+            if (assetsDir.exists()) assetsDir.deleteRecursively()
         } catch (_: Exception) {}
     }
 

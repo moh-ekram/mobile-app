@@ -354,7 +354,7 @@ object GoogleDriveSyncService {
 
         return list.filter {
             val lower = it.title.lowercase()
-            lower.endsWith(".docx") || !lower.contains(".")
+            lower.endsWith(".docx") || lower.endsWith(".doc") || lower.endsWith(".rtf") || !lower.contains(".")
         }
     }
 
@@ -383,8 +383,10 @@ object GoogleDriveSyncService {
                     if (bytes.size < 32) return@use
 
                     val isZipMagic = bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() // PK.. (docx)
+                    val isOle2Magic = com.example.data.parser.LegacyDocParser.isOle2Binary(bytes)
+                    val isRtfMagic = com.example.data.parser.LegacyDocParser.isRtf(bytes)
 
-                    if (!isZipMagic) {
+                    if (!isZipMagic && !isOle2Magic && !isRtfMagic) {
                         if (contentType.contains("text/html")) return@use
                     }
 
@@ -399,12 +401,16 @@ object GoogleDriveSyncService {
 
                     val format = when {
                         isZipMagic -> "DOCX"
+                        isOle2Magic || isRtfMagic -> "DOC"
                         fileName.endsWith(".docx", true) -> "DOCX"
+                        fileName.endsWith(".doc", true) || fileName.endsWith(".rtf", true) -> "DOC"
                         else -> return@use
                     }
 
-                    if (!fileName.endsWith(".docx", true)) {
+                    if (format == "DOCX" && !fileName.endsWith(".docx", true)) {
                         fileName = "$fileName.docx"
+                    } else if (format == "DOC" && !fileName.endsWith(".doc", true) && !fileName.endsWith(".rtf", true)) {
+                        fileName = "$fileName.doc"
                     }
 
                     return@withContext DownloadedBookFile(
@@ -416,7 +422,7 @@ object GoogleDriveSyncService {
             } catch (_: Exception) {}
         }
 
-        throw IOException("Could not download '${item.title}' as DOCX eBook. Ensure sharing is 'Anyone with the link'.")
+        throw IOException("Could not download '${item.title}' as MS Word eBook. Ensure sharing is 'Anyone with the link'.")
     }
 
     /**

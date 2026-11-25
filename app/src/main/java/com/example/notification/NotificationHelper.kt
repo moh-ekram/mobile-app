@@ -7,11 +7,17 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.os.Build
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.MainActivity
 import com.example.data.local.AppDatabase
+import com.example.data.model.VocabularyWordEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,58 +30,40 @@ class DailyReminderReceiver : BroadcastReceiver() {
         if (!isEnabled) return
 
         val showWord = prefs.getBoolean(NotificationHelper.KEY_SHOW_WORD, true)
+        val showExample = prefs.getBoolean(NotificationHelper.KEY_SHOW_EXAMPLE, true)
+        val silent = prefs.getBoolean(NotificationHelper.KEY_SILENT_DELIVERY, false)
         val pendingResult = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                var title = "Daily Memorizer 📚"
-                var message = "Review your flashcards and articles to keep your streak alive! 🔥"
-
                 if (showWord) {
-                    val db = AppDatabase.getDatabase(context)
-                    val words = db.vocabularyDao().getAllWordsList()
-                    if (words.isNotEmpty()) {
-                        val selectedCourses = com.example.widget.DailyVocabWidgetProvider.getSelectedCourseIds(context)
-                        val selectedTags = com.example.widget.DailyVocabWidgetProvider.getSelectedTagFilters(context)
-
-                        val courseFiltered = if (selectedCourses.isNotEmpty()) {
-                            val cf = words.filter { it.courseId in selectedCourses }
-                            if (cf.isNotEmpty()) cf else words
-                        } else {
-                            words
-                        }
-
-                        val tagFiltered = if (selectedTags.isNotEmpty()) {
-                            courseFiltered.filter { w ->
-                                selectedTags.any { tag ->
-                                    if (tag == "flagged") w.isReported
-                                    else w.status.equals(tag, ignoreCase = true)
-                                }
-                            }
-                        } else {
-                            courseFiltered
-                        }
-
-                        val candidates = if (tagFiltered.isNotEmpty()) tagFiltered else courseFiltered
-                        val candidate = candidates.randomOrNull() ?: words.random()
-                        title = "💡 Word of the Hour: ${candidate.word}"
-                        val cleanMeaning = candidate.meaning.replace("\n", " ").trim()
-                        val shortMeaning = if (cleanMeaning.length > 90) cleanMeaning.take(87) + "..." else cleanMeaning
-                        val exampleText = candidate.example
-                        message = if (!exampleText.isNullOrBlank()) {
-                            "📖 $shortMeaning\n\"${exampleText.take(65)}\""
-                        } else {
-                            "📖 $shortMeaning"
-                        }
-                    }
+                    val payload = NotificationHelper.buildWordNotificationPayload(context, showExample)
+                    NotificationHelper.showNotification(
+                        context = context,
+                        title = payload.title,
+                        collapsedText = payload.collapsedText,
+                        expandedText = payload.expandedText,
+                        subText = payload.subText,
+                        silent = silent
+                    )
+                } else {
+                    NotificationHelper.showNotification(
+                        context = context,
+                        title = "Quiet Review",
+                        collapsedText = "A few saved words are ready whenever you have a moment.",
+                        expandedText = "A few saved words are ready whenever you have a moment.",
+                        subText = "Vocabulary",
+                        silent = silent
+                    )
                 }
-
-                NotificationHelper.showNotification(context, title, message)
             } catch (_: Exception) {
                 NotificationHelper.showNotification(
-                    context,
-                    "Daily Memorizer 📚",
-                    "Keep your vocabulary streak alive today! 🔥"
+                    context = context,
+                    title = "Quiet Review",
+                    collapsedText = "A calm moment to revisit your vocabulary.",
+                    expandedText = "A calm moment to revisit your vocabulary.",
+                    subText = "Vocabulary",
+                    silent = silent
                 )
             } finally {
                 NotificationHelper.rescheduleNext(context)
@@ -91,26 +79,175 @@ object NotificationHelper {
     const val KEY_HOUR = "notification_hour"
     const val KEY_MINUTE = "notification_minute"
     const val KEY_FREQUENCY = "notification_frequency" // "10m", "15m", "20m", "30m", "45m", "1h", "2h", "3h", "4h", "6h", "8h", "12h", "daily"
-    const val KEY_SHOW_WORD = "show_word_meaning" // boolean
+    const val KEY_SHOW_WORD = "show_word_meaning"
+    const val KEY_SHOW_EXAMPLE = "show_word_example"
+    const val KEY_SILENT_DELIVERY = "silent_delivery"
     const val KEY_STREAK_ALERT = "streak_alert_enabled"
     const val KEY_SOUND_ENABLED = "sound_enabled"
+    const val KEY_NOTIFICATION_COURSE_IDS = "notification_course_ids"
+    const val KEY_NOTIFICATION_TAG_FILTER = "notification_tag_filter"
 
     private const val CHANNEL_ID = "daily_study_reminders"
     private const val NOTIFICATION_ID = 1001
     private const val ALARM_REQUEST_CODE = 2001
 
+    fun getSelectedCourseIds(context: Context): Set<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_NOTIFICATION_COURSE_IDS, "all") ?: "all"
+        if (raw.isBlank() || raw == "all") return emptySet()
+        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun saveSelectedCourseIds(context: Context, courseIds: Set<String>) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val joined = if (courseIds.isEmpty()) "all" else courseIds.joinToString(",")
+        prefs.edit().putString(KEY_NOTIFICATION_COURSE_IDS, joined).apply()
+    }
+
+    fun getSelectedTagFilters(context: Context): Set<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_NOTIFICATION_TAG_FILTER, "all") ?: "all"
+        if (raw.isBlank() || raw == "all") return emptySet()
+        return raw.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun saveSelectedTagFilters(context: Context, tags: Set<String>) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val value = if (tags.isEmpty()) "all" else tags.joinToString(",")
+        prefs.edit().putString(KEY_NOTIFICATION_TAG_FILTER, value).apply()
+    }
+
+    data class WordNotificationPayload(
+        val title: String,
+        val collapsedText: CharSequence,
+        val expandedText: CharSequence,
+        val subText: String
+    )
+
+    private fun extractWordAndMeaning(word: VocabularyWordEntity): Pair<String, String> {
+        var place1Val: String? = null
+        var place2Val: String? = null
+
+        if (!word.customPlacesJson.isNullOrBlank()) {
+            try {
+                val json = org.json.JSONObject(word.customPlacesJson)
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = json.optString(k, "").trim()
+                    if (v.isNotBlank()) {
+                        val placeNum = com.example.ui.components.extractPlaceNumberFromLabel(k)
+                        val kClean = k.lowercase().replace("_", "").replace(" ", "").replace("-", "")
+                        if (place1Val == null && (placeNum == 1 || kClean.startsWith("place1") || kClean == "word")) {
+                            place1Val = v
+                        } else if (place2Val == null && (placeNum == 2 || kClean.startsWith("place2") || kClean == "meaning" || kClean == "definition")) {
+                            place2Val = v
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        val finalWord = com.example.ui.components.capitalizeEachWord((place1Val ?: word.word).ifBlank { "Ephemeral" })
+        val finalMeaning = (place2Val ?: word.meaning)
+            .replace("\n", " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .ifBlank { "Tap to view definition." }
+
+        return finalWord to finalMeaning
+    }
+
+    private fun formatCalmExpandedBody(meaning: String, example: String?, includeExample: Boolean): CharSequence {
+        val cleanExample = example?.replace("\n", " ")?.replace(Regex("""\s+"""), " ")?.trim()
+        if (!includeExample || cleanExample.isNullOrBlank()) {
+            return meaning
+        }
+        val clippedExample = if (cleanExample.length > 90) cleanExample.take(87) + "..." else cleanExample
+        return SpannableStringBuilder().apply {
+            append(meaning)
+            append("\n")
+            val start = length
+            append("“$clippedExample”")
+            setSpan(StyleSpan(Typeface.ITALIC), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(0xFF6E7781.toInt()), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    suspend fun buildWordNotificationPayload(context: Context, includeExample: Boolean): WordNotificationPayload {
+        return try {
+            val db = AppDatabase.getDatabase(context)
+            val words = db.vocabularyDao().getAllWordsList()
+            if (words.isNotEmpty()) {
+                val courseMap = db.courseDao().getAllCoursesList().associateBy { it.id }
+                val selectedCourses = getSelectedCourseIds(context)
+                val selectedTags = getSelectedTagFilters(context)
+
+                val courseFiltered = if (selectedCourses.isNotEmpty()) {
+                    val cf = words.filter { it.courseId in selectedCourses }
+                    if (cf.isNotEmpty()) cf else words
+                } else {
+                    words
+                }
+
+                val tagFiltered = if (selectedTags.isNotEmpty()) {
+                    courseFiltered.filter { w ->
+                        selectedTags.any { tag ->
+                            if (tag == "flagged") w.isReported
+                            else w.status.equals(tag, ignoreCase = true)
+                        }
+                    }
+                } else {
+                    courseFiltered
+                }
+
+                val candidates = if (tagFiltered.isNotEmpty()) tagFiltered else courseFiltered
+                val candidate = candidates.randomOrNull() ?: words.random()
+                val (wordTitle, fullMeaning) = extractWordAndMeaning(candidate)
+                val shortMeaning = if (fullMeaning.length > 100) fullMeaning.take(97) + "..." else fullMeaning
+                val courseLabel = courseMap[candidate.courseId]?.title?.takeIf { it.isNotBlank() }
+                    ?.let { com.example.ui.components.capitalizeEachWord(it) }
+                    ?: "Vocabulary"
+
+                WordNotificationPayload(
+                    title = wordTitle,
+                    collapsedText = shortMeaning,
+                    expandedText = formatCalmExpandedBody(shortMeaning, candidate.example, includeExample),
+                    subText = courseLabel
+                )
+            } else {
+                WordNotificationPayload(
+                    title = "Abate",
+                    collapsedText = "To become less intense or widespread.",
+                    expandedText = formatCalmExpandedBody(
+                        "To become less intense or widespread.",
+                        "The storm began to abate toward evening.",
+                        includeExample
+                    ),
+                    subText = "Vocabulary"
+                )
+            }
+        } catch (_: Exception) {
+            WordNotificationPayload(
+                title = "Abate",
+                collapsedText = "To become less intense or widespread.",
+                expandedText = "To become less intense or widespread.",
+                subText = "Vocabulary"
+            )
+        }
+    }
+
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                val name = "Daily Study Reminders"
-                val descriptionText = "Reminders to practice vocabulary, review flashcards, and read articles"
+                val name = "Vocabulary Reminders"
+                val descriptionText = "Calm vocabulary cards and study reminders"
                 val importance = NotificationManager.IMPORTANCE_HIGH
                 val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
                     description = descriptionText
                     enableVibration(true)
-                    enableLights(true)
-                    lightColor = 0xFF4F46E5.toInt()
-                    setShowBadge(true)
+                    enableLights(false)
+                    setShowBadge(false)
                     lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 }
                 val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -123,8 +260,28 @@ object NotificationHelper {
 
     fun showNotification(
         context: Context,
-        title: String = "Time for Daily Memorizer! 📚",
-        message: String = "Review your flashcards and articles today to keep your streak alive! 🔥"
+        title: String = "Ephemeral",
+        message: String = "Lasting for a very short time."
+    ) {
+        val silent = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SILENT_DELIVERY, false)
+        showNotification(
+            context = context,
+            title = title,
+            collapsedText = message,
+            expandedText = message,
+            subText = "Vocabulary",
+            silent = silent
+        )
+    }
+
+    fun showNotification(
+        context: Context,
+        title: String,
+        collapsedText: CharSequence,
+        expandedText: CharSequence,
+        subText: String? = "Vocabulary",
+        silent: Boolean = false
     ) {
         createNotificationChannel(context)
 
@@ -140,15 +297,29 @@ object NotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(com.example.R.drawable.ic_notification)
+            .setColor(0xFF475569.toInt()) // Calm iOS slate tint
             .setContentTitle(title)
-            .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setContentText(collapsedText)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(title)
+                    .bigText(expandedText)
+            )
+            .setPriority(if (silent) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setOnlyAlertOnce(true)
+            .setSilent(silent)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
+
+        if (!subText.isNullOrBlank()) {
+            builder.setSubText(subText)
+        }
+
+        if (!silent) {
+            builder.setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
+        }
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -174,7 +345,9 @@ object NotificationHelper {
         frequency: String,
         hour: Int,
         minute: Int,
-        showWordMeaning: Boolean
+        showWordMeaning: Boolean,
+        showExample: Boolean = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_SHOW_EXAMPLE, true),
+        silentDelivery: Boolean = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_SILENT_DELIVERY, false)
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
@@ -183,6 +356,8 @@ object NotificationHelper {
             .putInt(KEY_HOUR, hour)
             .putInt(KEY_MINUTE, minute)
             .putBoolean(KEY_SHOW_WORD, showWordMeaning)
+            .putBoolean(KEY_SHOW_EXAMPLE, showExample)
+            .putBoolean(KEY_SILENT_DELIVERY, silentDelivery)
             .apply()
 
         if (!enabled) {
@@ -230,7 +405,6 @@ object NotificationHelper {
                 )
             }
         } catch (_: Exception) {
-            // Fallback for security restrictions
             try {
                 alarmManager.set(AlarmManager.RTC_WAKEUP, triggerTimeMs, pendingIntent)
             } catch (_: Exception) {}
@@ -276,7 +450,9 @@ object NotificationHelper {
             val hour = prefs.getInt(KEY_HOUR, 20)
             val minute = prefs.getInt(KEY_MINUTE, 0)
             val showWord = prefs.getBoolean(KEY_SHOW_WORD, true)
-            scheduleReminder(context, true, frequency, hour, minute, showWord)
+            val showExample = prefs.getBoolean(KEY_SHOW_EXAMPLE, true)
+            val silent = prefs.getBoolean(KEY_SILENT_DELIVERY, false)
+            scheduleReminder(context, true, frequency, hour, minute, showWord, showExample, silent)
         } catch (e: Exception) {
             android.util.Log.e("NotificationHelper", "Failed to rescheduleNext", e)
         }
@@ -303,56 +479,29 @@ object NotificationHelper {
         CoroutineScope(Dispatchers.IO).launch {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val showWord = prefs.getBoolean(KEY_SHOW_WORD, true)
-            var title = "Daily Memorizer 📚"
-            var message = "Review your flashcards and articles to keep your streak alive! 🔥"
+            val showExample = prefs.getBoolean(KEY_SHOW_EXAMPLE, true)
+            val silent = prefs.getBoolean(KEY_SILENT_DELIVERY, false)
 
             if (showWord) {
-                try {
-                    val db = AppDatabase.getDatabase(context)
-                    val words = db.vocabularyDao().getAllWordsList()
-                    if (words.isNotEmpty()) {
-                        val selectedCourses = com.example.widget.DailyVocabWidgetProvider.getSelectedCourseIds(context)
-                        val selectedTags = com.example.widget.DailyVocabWidgetProvider.getSelectedTagFilters(context)
-
-                        val courseFiltered = if (selectedCourses.isNotEmpty()) {
-                            val cf = words.filter { it.courseId in selectedCourses }
-                            if (cf.isNotEmpty()) cf else words
-                        } else {
-                            words
-                        }
-
-                        val tagFiltered = if (selectedTags.isNotEmpty()) {
-                            courseFiltered.filter { w ->
-                                selectedTags.any { tag ->
-                                    if (tag == "flagged") w.isReported
-                                    else w.status.equals(tag, ignoreCase = true)
-                                }
-                            }
-                        } else {
-                            courseFiltered
-                        }
-
-                        val candidates = if (tagFiltered.isNotEmpty()) tagFiltered else courseFiltered
-                        val candidate = candidates.randomOrNull() ?: words.random()
-                        title = "💡 Word of the Hour: ${candidate.word}"
-                        val cleanMeaning = candidate.meaning.replace("\n", " ").trim()
-                        val shortMeaning = if (cleanMeaning.length > 90) cleanMeaning.take(87) + "..." else cleanMeaning
-                        val exampleText = candidate.example
-                        message = if (!exampleText.isNullOrBlank()) {
-                            "📖 $shortMeaning\n\"${exampleText.take(65)}\""
-                        } else {
-                            "📖 $shortMeaning"
-                        }
-                    } else {
-                        title = "💡 Word of the Hour: Abate"
-                        message = "📖 তীব্রতা হ্রাস পাওয়া; To lessen in intensity or subside\n\"The storm began to abate.\""
-                    }
-                } catch (_: Exception) {
-                    title = "💡 Word of the Hour: Abate"
-                    message = "📖 তীব্রতা হ্রাস পাওয়া; To lessen in intensity or subside"
-                }
+                val payload = buildWordNotificationPayload(context, showExample)
+                showNotification(
+                    context = context,
+                    title = payload.title,
+                    collapsedText = payload.collapsedText,
+                    expandedText = payload.expandedText,
+                    subText = payload.subText,
+                    silent = silent
+                )
+            } else {
+                showNotification(
+                    context = context,
+                    title = "Quiet Review",
+                    collapsedText = "A few saved words are ready whenever you have a moment.",
+                    expandedText = "A few saved words are ready whenever you have a moment.",
+                    subText = "Vocabulary",
+                    silent = silent
+                )
             }
-            showNotification(context, title, message)
         }
     }
 
@@ -379,7 +528,9 @@ object NotificationHelper {
             frequency = prefs.getString(KEY_FREQUENCY, "2h") ?: "2h",
             hour = prefs.getInt(KEY_HOUR, 20),
             minute = prefs.getInt(KEY_MINUTE, 0),
-            showWordMeaning = prefs.getBoolean(KEY_SHOW_WORD, true)
+            showWordMeaning = prefs.getBoolean(KEY_SHOW_WORD, true),
+            showExample = prefs.getBoolean(KEY_SHOW_EXAMPLE, true),
+            silentDelivery = prefs.getBoolean(KEY_SILENT_DELIVERY, false)
         )
     }
 }
@@ -389,6 +540,7 @@ data class NotificationSettings(
     val frequency: String,
     val hour: Int,
     val minute: Int,
-    val showWordMeaning: Boolean
+    val showWordMeaning: Boolean,
+    val showExample: Boolean = true,
+    val silentDelivery: Boolean = false
 )
-

@@ -1879,7 +1879,7 @@ class BackupManager(private val context: Context, private val database: AppDatab
         }
     }
 
-    private fun buildSettingsJson(): JSONObject {
+    internal fun buildSettingsJson(): JSONObject {
         val sObj = JSONObject()
         try {
             // General / Study / Screen Preferences
@@ -1942,7 +1942,7 @@ class BackupManager(private val context: Context, private val database: AppDatab
         return sObj
     }
 
-    private fun applySettingsFromJson(sObj: JSONObject) {
+    internal fun applySettingsFromJson(sObj: JSONObject) {
         try {
             // General
             val genObj = sObj.optJSONObject("general") ?: sObj.optJSONObject("study")

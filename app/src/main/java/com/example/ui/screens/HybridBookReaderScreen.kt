@@ -1,47 +1,59 @@
 package com.example.ui.screens
 
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.NightlightRound
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.*
 import com.example.data.search.BookSearchEngine
 import com.example.ui.components.MinimalBottomSheet
@@ -50,6 +62,8 @@ import com.example.ui.components.MinimalPrimaryButton
 import com.example.ui.components.MinimalSecondaryButton
 import com.example.ui.theme.*
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -72,13 +86,22 @@ fun HybridBookReaderScreen(
     onSaveNote: (bookId: String, page: Int, noteText: String, selectedText: String, existingId: String?) -> Unit,
     onDeleteNote: (String) -> Unit,
     onSearchInBook: suspend (bookId: String, query: String) -> List<BookPassageMatch>,
+    onReindexBook: (bookId: String) -> Unit = {},
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val totalPages = maxOf(book.totalPages, pages.size, 1)
+    val cleanBookTitle = remember(book.title) {
+        BookHtmlDocumentBuilder.cleanDisplayBookTitle(book.title)
+    }
 
     var currentPage by remember(initialTarget.bookId) {
         mutableIntStateOf(initialTarget.pageNumber.coerceIn(1, totalPages))
     }
+    var jumpTargetPage by remember(initialTarget.bookId) {
+        mutableIntStateOf(initialTarget.pageNumber.coerceIn(1, totalPages))
+    }
+    var jumpRevision by remember(initialTarget.bookId) { mutableIntStateOf(0) }
     var activeHighlightQuery by remember(initialTarget.bookId) {
         mutableStateOf(initialTarget.highlightQuery?.takeIf { it.isNotBlank() })
     }
@@ -93,16 +116,26 @@ fun HybridBookReaderScreen(
         )
     }
 
+    fun navigateToPage(target: Int) {
+        val clamped = target.coerceIn(1, totalPages)
+        currentPage = clamped
+        jumpTargetPage = clamped
+        jumpRevision++
+    }
+
     LaunchedEffect(
         initialTarget.pageNumber,
         initialTarget.highlightQuery,
         initialTarget.highlightParagraph
     ) {
-        currentPage = initialTarget.pageNumber.coerceIn(1, totalPages)
+        val clamped = initialTarget.pageNumber.coerceIn(1, totalPages)
+        currentPage = clamped
+        jumpTargetPage = clamped
+        jumpRevision++
         if (!initialTarget.highlightQuery.isNullOrBlank() || !initialTarget.highlightParagraph.isNullOrBlank()) {
             activeHighlightQuery = initialTarget.highlightQuery?.takeIf { it.isNotBlank() }
             activeHighlightParagraph = initialTarget.highlightParagraph?.takeIf { it.isNotBlank() }
-            activeHighlightPage = currentPage
+            activeHighlightPage = clamped
         }
     }
 
@@ -114,23 +147,44 @@ fun HybridBookReaderScreen(
         onBack()
     }
 
-    var barsVisible by remember { mutableStateOf(true) }
-    LaunchedEffect(currentPage) {
-        barsVisible = true
-    }
-
-    var showOverflowMenu by remember { mutableStateOf(false) }
     var showContentsSheet by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var showReaderSettingsSheet by remember { mutableStateOf(false) }
     var showJumpPageSheet by remember { mutableStateOf(false) }
+    var showPageNotesSheet by remember { mutableStateOf(false) }
     var annotatePrefillText by remember { mutableStateOf<String?>(null) }
     var editingNote by remember { mutableStateOf<BookNoteEntity?>(null) }
+
+    // Remember last light paper theme so the 1-tap Moon/Sun toggle restores Sepia/Mist/Paper seamlessly
+    var lastLightThemeKey by remember {
+        mutableStateOf(if (ebookPreferences.themeKey == "dark") "paper" else ebookPreferences.themeKey)
+    }
+    LaunchedEffect(ebookPreferences.themeKey) {
+        if (ebookPreferences.themeKey != "dark") {
+            lastLightThemeKey = ebookPreferences.themeKey
+        }
+    }
+
+    // Automatically upgrade previously imported books that predate rich HTML storage
+    var autoReindexTriggered by remember(book.id) { mutableStateOf(false) }
+    LaunchedEffect(book.id, pages.size, book.indexStatus) {
+        if (!autoReindexTriggered &&
+            pages.isNotEmpty() &&
+            pages.all { it.htmlContent.isBlank() } &&
+            book.indexStatus != "indexing" &&
+            book.localFilePath.isNotBlank() &&
+            File(book.localFilePath).exists()
+        ) {
+            autoReindexTriggered = true
+            onReindexBook(book.id)
+        }
+    }
 
     val currentPageEntity = remember(pages, currentPage) {
         pages.find { it.pageNumber == currentPage }
     }
     val pageText = currentPageEntity?.textContent.orEmpty()
+    val pageHtml = currentPageEntity?.htmlContent.orEmpty()
     val chapterTitle = currentPageEntity?.chapterTitle.orEmpty()
     val isCurrentBookmarked = remember(bookmarks, currentPage) {
         bookmarks.any { it.pageNumber == currentPage }
@@ -142,317 +196,528 @@ fun HybridBookReaderScreen(
         notes.filter { it.pageNumber == currentPage }
     }
 
-    val readerTheme = remember(ebookPreferences.themeKey) {
-        ReaderThemes.resolve(ebookPreferences.themeKey)
+    // Word count & estimated reading time for the Editorial Running Header (matching ArticleReaderScreen)
+    val pageWordCount = remember(pageText) {
+        pageText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+    }
+    val estReadingMinutes = remember(pageWordCount) {
+        maxOf(1, (pageWordCount / 180f).roundToInt())
     }
 
-    val scrollBarsConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y < -12f) {
-                    barsVisible = false
-                } else if (available.y > 12f) {
-                    barsVisible = true
-                }
-                return Offset.Zero
+    // Audio Reading (Text-To-Speech) — exact ArticleReaderScreen parity
+    var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+    var isSpeaking by remember { mutableStateOf(false) }
+
+    DisposableEffect(context) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId == "book_tts_last") {
+                            isSpeaking = false
+                        }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        isSpeaking = false
+                    }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        isSpeaking = false
+                    }
+                })
+                ttsEngine = engine
             }
+        }
+        onDispose {
+            runCatching {
+                engine?.stop()
+                engine?.shutdown()
+            }
+            ttsEngine = null
+            isSpeaking = false
         }
     }
 
-    Box(
+    LaunchedEffect(currentPage, book.id) {
+        if (isSpeaking) {
+            ttsEngine?.stop()
+            isSpeaking = false
+        }
+    }
+
+    fun toggleAudioReading() {
+        val engine = ttsEngine ?: return
+        if (isSpeaking) {
+            engine.stop()
+            isSpeaking = false
+            return
+        }
+        val spokenText = pageText.trim()
+        if (spokenText.isBlank()) return
+
+        val targetLocale = if (isBengaliText(spokenText)) Locale("bn", "BD") else Locale.US
+        val langResult = engine.setLanguage(targetLocale)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            engine.setLanguage(Locale.getDefault())
+        }
+
+        val chunks = chunkTextForTts(spokenText, maxChars = 3200)
+        chunks.forEachIndexed { idx, chunk ->
+            val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val uttId = if (idx == chunks.lastIndex) "book_tts_last" else "book_tts_$idx"
+            engine.speak(chunk, queueMode, null, uttId)
+        }
+        isSpeaking = true
+    }
+
+    fun toggleNightMode() {
+        val nextKey = if (ebookPreferences.themeKey == "dark") lastLightThemeKey else "dark"
+        onUpdateEbookPreferences(ebookPreferences.copy(themeKey = nextKey))
+    }
+
+    fun toggleCurrentPageBookmark() {
+        val snippet = pageText.lineSequence().firstOrNull { it.isNotBlank() }?.take(120) ?: ""
+        val title = chapterTitle.takeIf { it.isNotBlank() } ?: "Page $currentPage"
+        onToggleBookmark(book.id, currentPage, title, snippet)
+    }
+
+    val readerTheme = remember(ebookPreferences.themeKey) {
+        ReaderThemes.resolve(ebookPreferences.themeKey)
+    }
+    val isNightMode = readerTheme.isDark
+
+    // Exact ArticleReaderScreen editorial palette mapping across all 4 book themes
+    val deskBg = when (readerTheme.key) {
+        "dark" -> Color(0xFF0F172A)
+        "sepia" -> Color(0xFFEAE0CC)
+        "mist" -> Color(0xFFE2E8F0)
+        else -> Color(0xFFF1F5F9)
+    }
+    val paperBg = when (readerTheme.key) {
+        "dark" -> Color(0xFF1E293B)
+        "sepia" -> Color(0xFFFBF4E4)
+        "mist" -> Color(0xFFF8FAFC)
+        else -> Color.White
+    }
+    val toolbarBg = paperBg
+    val subtleMuted = when (readerTheme.key) {
+        "dark" -> Color(0xFF94A3B8)
+        "sepia" -> Color(0xFF7A6248)
+        else -> Color(0xFF64748B)
+    }
+    val hairlineColor = when (readerTheme.key) {
+        "dark" -> Color(0xFF334155)
+        "sepia" -> Color(0xFFE5D4B3)
+        else -> Color(0xFFE2E8F0)
+    }
+    val paperBorderColor = when (readerTheme.key) {
+        "dark" -> Color(0xFF334155)
+        "sepia" -> Color(0xFFDCC8A0)
+        else -> Color(0xFFCBD5E1)
+    }
+    val pillBg = when (readerTheme.key) {
+        "dark" -> Color(0xFF334155)
+        "sepia" -> Color(0xFFF2E6CE)
+        else -> Color(0xFFF1F5F9)
+    }
+    val pillTextColor = when (readerTheme.key) {
+        "dark" -> Color(0xFFE2E8F0)
+        "sepia" -> Color(0xFF433422)
+        else -> SlateText
+    }
+    val accentBlue = if (isNightMode) Color(0xFF818CF8) else readerTheme.accent
+
+    val isTargetPageForHighlight = activeHighlightPage == null || activeHighlightPage == currentPage
+    val activeSearchQueryForPage = if (isTargetPageForHighlight) activeHighlightQuery else null
+    val activeParagraphForPage = if (isTargetPageForHighlight) activeHighlightParagraph else null
+    val showHighlightBanner = !activeSearchQueryForPage.isNullOrBlank() || !activeParagraphForPage.isNullOrBlank()
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(readerTheme.background)
-            .nestedScroll(scrollBarsConnection)
+            .background(deskBg)
     ) {
-        val isTargetPageForHighlight = activeHighlightPage == null || activeHighlightPage == currentPage
-        EbookPageContent(
-            pageNumber = currentPage,
-            chapterTitle = chapterTitle,
-            pageText = pageText,
-            ebookPrefs = ebookPreferences,
-            readerTheme = readerTheme,
-            userHighlights = currentPageHighlights,
-            pageNotes = currentPageNotes,
-            searchHighlightQuery = if (isTargetPageForHighlight) activeHighlightQuery else null,
-            highlightParagraph = if (isTargetPageForHighlight) activeHighlightParagraph else null,
-            onClearSearchHighlight = {
-                activeHighlightQuery = null
-                activeHighlightParagraph = null
-                activeHighlightPage = null
-            },
-            onParagraphClick = { para -> annotatePrefillText = para },
-            onDeleteNote = onDeleteNote,
-            onEditNote = { editingNote = it }
-        )
-
-        // Single-row minimal top bar (hides on scroll down, returns on scroll up)
-        AnimatedVisibility(
-            visible = barsVisible,
-            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
+        // 1. Minimal Single-Row Top Reader Toolbar (1:1 match with ArticleReaderScreen)
+        Surface(
+            color = toolbarBg,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Surface(
-                color = readerTheme.chromeBg,
-                shadowElevation = AppElevation.None,
-                tonalElevation = AppElevation.None,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.statusBarsPadding()) {
-                    Row(
+            Column(modifier = Modifier.statusBarsPadding()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = onBack,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = AppSpacing.Xs, vertical = AppSpacing.Xs),
-                        verticalAlignment = Alignment.CenterVertically
+                            .minimumInteractiveComponentSize()
+                            .testTag("reader_back_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = subtleMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // Compact Page Pill (← 1 / 64 →), tapping opens Contents & Chapters
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = pillBg,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { showContentsSheet = true }
+                            .testTag("reader_page_pill")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (totalPages > 1 && currentPage > 1) {
+                                IconButton(
+                                    onClick = { navigateToPage(currentPage - 1) },
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("reader_prev_page_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Previous page",
+                                        tint = pillTextColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+
+                            Text(
+                                text = "$currentPage / $totalPages",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = pillTextColor,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+
+                            if (totalPages > 1 && currentPage < totalPages) {
+                                IconButton(
+                                    onClick = { navigateToPage(currentPage + 1) },
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("reader_next_page_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = "Next page",
+                                        tint = pillTextColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                        }
+                    }
+
+                    // 4 Calm Quick-Action Icons (Headphones TTS, Night Mode, Search, Reader Settings)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.size(AppSpacing.TouchMin)
+                            onClick = { toggleAudioReading() },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("reader_tts_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = "Back",
-                                tint = readerTheme.chromeText,
-                                modifier = Modifier.size(AppIconSize.Toolbar)
+                                imageVector = if (isSpeaking) Icons.Default.VolumeUp else Icons.Default.Headphones,
+                                contentDescription = if (isSpeaking) "Stop Audio Reading" else "Listen to Page",
+                                tint = if (isSpeaking) IndigoPrimary else subtleMuted,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
 
-                        Column(
+                        IconButton(
+                            onClick = { toggleNightMode() },
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(end = AppSpacing.Xs),
-                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("reader_theme_toggle_btn")
                         ) {
-                            Text(
-                                text = book.title,
-                                fontFamily = selectFontForText(book.title),
-                                fontSize = AppTypeSize.Title,
-                                fontWeight = FontWeight.SemiBold,
-                                color = readerTheme.chromeText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = if (isNightMode) Icons.Default.WbSunny else Icons.Default.NightlightRound,
+                                contentDescription = "Toggle Day/Night Mode",
+                                tint = if (isNightMode) Color(0xFFFDE047) else subtleMuted,
+                                modifier = Modifier.size(19.dp)
                             )
-                            if (chapterTitle.isNotBlank()) {
-                                Text(
-                                    text = chapterTitle,
-                                    fontFamily = selectFontForText(chapterTitle),
-                                    fontSize = AppTypeSize.Micro,
-                                    color = readerTheme.chromeMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
 
                         IconButton(
                             onClick = { showSearchSheet = true },
                             modifier = Modifier
-                                .size(AppSpacing.TouchMin)
+                                .minimumInteractiveComponentSize()
                                 .testTag("reader_search_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = "Search Book",
-                                tint = readerTheme.chromeText,
-                                modifier = Modifier.size(AppIconSize.Toolbar)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                val snippet = pageText.lineSequence().firstOrNull { it.isNotBlank() }?.take(120) ?: ""
-                                val title = chapterTitle.takeIf { it.isNotBlank() } ?: "Page $currentPage"
-                                onToggleBookmark(book.id, currentPage, title, snippet)
-                            },
-                            modifier = Modifier
-                                .size(AppSpacing.TouchMin)
-                                .testTag("reader_bookmark_btn")
-                        ) {
-                            Icon(
-                                imageVector = if (isCurrentBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                                contentDescription = "Toggle Bookmark",
-                                tint = if (isCurrentBookmarked) readerTheme.accent else readerTheme.chromeText,
-                                modifier = Modifier.size(AppIconSize.Toolbar)
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search Inside Book",
+                                tint = if (showHighlightBanner) accentBlue else subtleMuted,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
 
                         IconButton(
                             onClick = { showReaderSettingsSheet = true },
                             modifier = Modifier
-                                .size(AppSpacing.TouchMin)
-                                .testTag("reader_typography_btn")
+                                .minimumInteractiveComponentSize()
+                                .testTag("reader_settings_btn")
                         ) {
-                            Text(
-                                text = "Aa",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = AppTypeSize.Title,
-                                fontWeight = FontWeight.SemiBold,
-                                color = readerTheme.chromeText
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Reader Settings",
+                                tint = subtleMuted,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
+                    }
+                }
+                HorizontalDivider(thickness = 0.6.dp, color = hairlineColor)
+            }
+        }
 
-                        Box {
-                            IconButton(
-                                onClick = { showOverflowMenu = true },
+        // 2. Crisp PDF-Style Elevated Editorial Paper Sheet Card (1:1 match with ArticleReaderScreen)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = paperBg,
+                shadowElevation = 4.dp,
+                border = BorderStroke(0.8.dp, paperBorderColor),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                val contentHPad = ebookPreferences.horizontalMarginDp.toInt().coerceIn(12, 28).dp
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // A. Subtle Editorial Running Header
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = contentHPad, end = contentHPad, top = 10.dp, bottom = 2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = cleanBookTitle,
+                                fontFamily = selectFontForText(cleanBookTitle),
+                                fontSize = 10.5.sp,
+                                fontStyle = FontStyle.Italic,
+                                color = subtleMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
-                                    .size(AppSpacing.TouchMin)
-                                    .testTag("reader_more_btn")
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${estReadingMinutes}m • $pageWordCount w",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 10.5.sp,
+                                    fontStyle = FontStyle.Italic,
+                                    color = subtleMuted
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .clickable { toggleCurrentPageBookmark() }
+                                        .testTag("reader_bookmark_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCurrentBookmarked) Icons.Filled.Bookmark else Icons.Default.BookmarkBorder,
+                                        contentDescription = "Toggle Bookmark",
+                                        tint = if (isCurrentBookmarked) Color(0xFFD97706) else subtleMuted.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        HorizontalDivider(thickness = 0.6.dp, color = hairlineColor)
+                    }
+
+                    // Optional slim indexing status strip
+                    if (book.indexStatus == "indexing") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(accentBlue.copy(alpha = 0.08f))
+                                .padding(horizontal = contentHPad, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 1.8.dp,
+                                color = accentBlue
+                            )
+                            Text(
+                                text = "Loading full Word formatting...",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 11.sp,
+                                color = subtleMuted
+                            )
+                        }
+                    }
+
+                    // Optional slim matched-text highlight banner
+                    if (showHighlightBanner) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(accentBlue.copy(alpha = 0.09f))
+                                .padding(start = contentHPad, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.MoreVert,
-                                    contentDescription = "More Reading Options",
-                                    tint = readerTheme.chromeText,
-                                    modifier = Modifier.size(AppIconSize.Toolbar)
+                                    imageVector = Icons.Outlined.FindInPage,
+                                    contentDescription = null,
+                                    tint = accentBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Matched text highlighted",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = accentBlue,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false },
-                                containerColor = readerTheme.chromeBg
+                            IconButton(
+                                onClick = {
+                                    activeHighlightQuery = null
+                                    activeHighlightParagraph = null
+                                    activeHighlightPage = null
+                                },
+                                modifier = Modifier.size(36.dp)
                             ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "Contents & Notes",
-                                            fontFamily = PoppinsFontFamily,
-                                            fontSize = AppTypeSize.Body,
-                                            color = readerTheme.chromeText
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Toc,
-                                            contentDescription = null,
-                                            tint = readerTheme.chromeText,
-                                            modifier = Modifier.size(AppIconSize.Inline)
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showContentsSheet = true
-                                    },
-                                    modifier = Modifier.testTag("reader_contents_btn")
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "Add Highlight or Note",
-                                            fontFamily = PoppinsFontFamily,
-                                            fontSize = AppTypeSize.Body,
-                                            color = readerTheme.chromeText
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.EditNote,
-                                            contentDescription = null,
-                                            tint = readerTheme.chromeText,
-                                            modifier = Modifier.size(AppIconSize.Inline)
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        annotatePrefillText = activeHighlightQuery ?: pageText.trim().take(180)
-                                    },
-                                    modifier = Modifier.testTag("reader_annotate_btn")
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Clear highlight",
+                                    tint = accentBlue,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
                     }
-                    HorizontalDivider(
-                        thickness = AppBorder.Hairline,
-                        color = readerTheme.chromeBorder
-                    )
-                }
-            }
-        }
 
-        // Lightweight bottom bar (hairline top divider, no shadow, compact arrows/slider, plain page text)
-        AnimatedVisibility(
-            visible = barsVisible,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            Surface(
-                color = readerTheme.chromeBg,
-                shadowElevation = AppElevation.None,
-                tonalElevation = AppElevation.None,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        thickness = AppBorder.Hairline,
-                        color = readerTheme.chromeBorder
-                    )
-                    Row(
+                    // B. Continuously Scrollable Rich Word Content inside the Paper Card
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        RichWordPageContent(
+                            bookId = book.id,
+                            bookTitle = cleanBookTitle,
+                            pages = pages,
+                            currentPage = currentPage,
+                            jumpTargetPage = jumpTargetPage,
+                            jumpRevision = jumpRevision,
+                            chapterTitle = chapterTitle,
+                            pageHtml = pageHtml,
+                            pageText = pageText,
+                            ebookPrefs = ebookPreferences,
+                            readerTheme = readerTheme,
+                            paperBackgroundColor = paperBg,
+                            allHighlights = highlights,
+                            searchHighlightPage = activeHighlightPage,
+                            searchHighlightQuery = activeHighlightQuery,
+                            highlightParagraph = activeHighlightParagraph,
+                            onVisiblePageChanged = { visiblePage ->
+                                if (visiblePage != currentPage && visiblePage in 1..totalPages) {
+                                    currentPage = visiblePage
+                                }
+                            }
+                        )
+                    }
+
+                    // C. Subtle Centered Paper Page Footer (exact match to ArticleReaderScreen)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = AppSpacing.Sm, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clickable { showJumpPageSheet = true }
+                            .padding(horizontal = contentHPad, vertical = 8.dp)
+                            .testTag("reader_page_footer")
                     ) {
-                        IconButton(
-                            onClick = { if (currentPage > 1) currentPage-- },
-                            enabled = currentPage > 1,
-                            modifier = Modifier.size(AppSpacing.TouchMin)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = "Previous Page",
-                                tint = if (currentPage > 1) readerTheme.chromeText else readerTheme.chromeMuted.copy(alpha = 0.4f),
-                                modifier = Modifier.size(AppIconSize.Inline)
-                            )
-                        }
+                        Text(
+                            text = "Page $currentPage of $totalPages",
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 11.5.sp,
+                            color = subtleMuted,
+                            letterSpacing = 0.4.sp,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
 
-                        if (totalPages > 1) {
-                            Slider(
-                                value = currentPage.toFloat(),
-                                onValueChange = { currentPage = it.roundToInt().coerceIn(1, totalPages) },
-                                valueRange = 1f..totalPages.toFloat(),
+                        if (currentPageNotes.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = pillBg,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = AppSpacing.Sm),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = readerTheme.accent,
-                                    activeTrackColor = readerTheme.accent,
-                                    inactiveTrackColor = readerTheme.chromeBorder
-                                )
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(AppShapes.Small)
-                                .clickable { showJumpPageSheet = true }
-                                .padding(horizontal = AppSpacing.Sm, vertical = AppSpacing.Xs),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "$currentPage/$totalPages",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = AppTypeSize.Caption,
-                                fontWeight = FontWeight.Medium,
-                                color = readerTheme.chromeMuted
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { if (currentPage < totalPages) currentPage++ },
-                            enabled = currentPage < totalPages,
-                            modifier = Modifier.size(AppSpacing.TouchMin)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                                contentDescription = "Next Page",
-                                tint = if (currentPage < totalPages) readerTheme.chromeText else readerTheme.chromeMuted.copy(alpha = 0.4f),
-                                modifier = Modifier.size(AppIconSize.Inline)
-                            )
+                                    .align(Alignment.CenterEnd)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showPageNotesSheet = true }
+                                    .testTag("reader_page_notes_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.EditNote,
+                                        contentDescription = "View Page Notes",
+                                        tint = accentBlue,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "${currentPageNotes.size}",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = pillTextColor
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -461,10 +726,39 @@ fun HybridBookReaderScreen(
     }
 
     if (showReaderSettingsSheet) {
-        EbookSettingsSheet(
+        EbookControlsBottomSheet(
+            bookTitle = cleanBookTitle,
+            chapterTitle = chapterTitle,
+            currentPage = currentPage,
+            totalPages = totalPages,
+            isSpeaking = isSpeaking,
+            isBookmarked = isCurrentBookmarked,
             prefs = ebookPreferences,
             readerTheme = readerTheme,
-            onChange = onUpdateEbookPreferences,
+            canReindex = book.localFilePath.isNotBlank() && File(book.localFilePath).exists(),
+            onToggleAudio = { toggleAudioReading() },
+            onToggleNightMode = { toggleNightMode() },
+            onToggleBookmark = { toggleCurrentPageBookmark() },
+            onOpenContents = {
+                showReaderSettingsSheet = false
+                showContentsSheet = true
+            },
+            onOpenAnnotate = {
+                showReaderSettingsSheet = false
+                annotatePrefillText = activeHighlightQuery ?: pageText.trim().take(180)
+            },
+            onOpenJumpPage = {
+                showReaderSettingsSheet = false
+                showJumpPageSheet = true
+            },
+            onPageScrub = { target ->
+                navigateToPage(target)
+            },
+            onReindex = {
+                showReaderSettingsSheet = false
+                onReindexBook(book.id)
+            },
+            onChangePrefs = onUpdateEbookPreferences,
             onDismiss = { showReaderSettingsSheet = false }
         )
     }
@@ -477,11 +771,11 @@ fun HybridBookReaderScreen(
             notes = notes,
             readerTheme = readerTheme,
             onJumpToPage = { page, highlightSnippet ->
-                currentPage = page.coerceIn(1, totalPages)
+                navigateToPage(page)
                 if (!highlightSnippet.isNullOrBlank()) {
                     activeHighlightQuery = highlightSnippet
                     activeHighlightParagraph = highlightSnippet
-                    activeHighlightPage = currentPage
+                    activeHighlightPage = page.coerceIn(1, totalPages)
                 }
                 showContentsSheet = false
             },
@@ -494,16 +788,17 @@ fun HybridBookReaderScreen(
 
     if (showSearchSheet) {
         InBookSearchSheet(
-            bookTitle = book.title,
+            bookTitle = cleanBookTitle,
             readerTheme = readerTheme,
             onSearch = { query -> onSearchInBook(book.id, query) },
             onSelectResult = { match ->
-                currentPage = match.pageNumber.coerceIn(1, totalPages)
+                val targetPage = match.pageNumber.coerceIn(1, totalPages)
                 activeHighlightQuery = match.bestLine.ifBlank {
                     match.matchedTerms.firstOrNull() ?: match.passageSnippet.take(80)
                 }
                 activeHighlightParagraph = match.passageSnippet
-                activeHighlightPage = currentPage
+                activeHighlightPage = targetPage
+                navigateToPage(targetPage)
                 showSearchSheet = false
             },
             onDismiss = { showSearchSheet = false }
@@ -516,7 +811,7 @@ fun HybridBookReaderScreen(
             totalPages = totalPages,
             readerTheme = readerTheme,
             onJump = { page ->
-                currentPage = page.coerceIn(1, totalPages)
+                navigateToPage(page)
                 showJumpPageSheet = false
             },
             onDismiss = { showJumpPageSheet = false }
@@ -551,270 +846,312 @@ fun HybridBookReaderScreen(
             }
         )
     }
+
+    if (showPageNotesSheet) {
+        PageNotesBottomSheet(
+            pageNumber = currentPage,
+            pageNotes = currentPageNotes,
+            readerTheme = readerTheme,
+            onAddNote = {
+                showPageNotesSheet = false
+                annotatePrefillText = pageText.trim().take(180)
+            },
+            onEditNote = { note ->
+                showPageNotesSheet = false
+                editingNote = note
+            },
+            onDeleteNote = onDeleteNote,
+            onDismiss = { showPageNotesSheet = false }
+        )
+    }
 }
 
+private fun chunkTextForTts(text: String, maxChars: Int = 3200): List<String> {
+    if (text.length <= maxChars) return listOf(text)
+    val result = mutableListOf<String>()
+    var remaining = text
+    while (remaining.length > maxChars) {
+        val cut = remaining.lastIndexOfAny(charArrayOf('।', '.', '!', '?', '\n'), startIndex = maxChars)
+            .takeIf { it > maxChars / 3 }
+            ?: remaining.lastIndexOf(' ', startIndex = maxChars).takeIf { it > 0 }
+            ?: maxChars
+        result.add(remaining.substring(0, cut + 1).trim())
+        remaining = remaining.substring(cut + 1).trim()
+    }
+    if (remaining.isNotBlank()) result.add(remaining)
+    return result
+}
+
+@SuppressLint("ClickableViewAccessibility")
 @Composable
-private fun EbookPageContent(
-    pageNumber: Int,
+private fun RichWordPageContent(
+    bookId: String,
+    bookTitle: String,
+    pages: List<BookPageEntity>,
+    currentPage: Int,
+    jumpTargetPage: Int,
+    jumpRevision: Int,
     chapterTitle: String,
+    pageHtml: String,
     pageText: String,
     ebookPrefs: EbookReaderPreferences,
     readerTheme: ReaderThemePalette,
-    userHighlights: List<BookHighlightEntity>,
-    pageNotes: List<BookNoteEntity>,
+    paperBackgroundColor: Color,
+    allHighlights: List<BookHighlightEntity>,
+    searchHighlightPage: Int?,
     searchHighlightQuery: String?,
     highlightParagraph: String?,
-    onClearSearchHighlight: () -> Unit,
-    onParagraphClick: (String) -> Unit,
-    onDeleteNote: (String) -> Unit,
-    onEditNote: (BookNoteEntity) -> Unit
+    onVisiblePageChanged: (Int) -> Unit
 ) {
-    val resolvedFont = resolveEbookFontFamily(ebookPrefs.fontFamilyKey, pageText)
-    val isBengali = remember(pageText) { isBengaliText(pageText) }
-    val effectiveLineSpacing = if (isBengali) {
-        maxOf(ebookPrefs.lineSpacingMultiplier, 1.85f)
-    } else {
-        ebookPrefs.lineSpacingMultiplier
-    }
-    val paragraphGap = ((ebookPrefs.fontSizeSp * 0.65f).roundToInt().coerceAtLeast(12)).dp
-
-    val paragraphs = remember(pageText, pageNumber) {
-        val split = pageText.split(Regex("\n{2,}")).map { it.trim() }.filter { it.isNotBlank() }
-        if (split.isNotEmpty()) split else listOf(pageText.ifBlank { "No extractable text on Page $pageNumber." })
-    }
-
-    val (matchedParaIndex, matchedBestLine) = remember(paragraphs, highlightParagraph, searchHighlightQuery) {
-        findMatchedParagraphAndLine(
-            paragraphs = paragraphs,
-            highlightParagraph = highlightParagraph,
-            searchQuery = searchHighlightQuery
-        )
-    }
-
-    val showHighlightBanner = !searchHighlightQuery.isNullOrBlank() || !highlightParagraph.isNullOrBlank()
-    val listState = rememberLazyListState()
-
-    LaunchedEffect(pageNumber, matchedParaIndex, showHighlightBanner) {
-        if (matchedParaIndex >= 0) {
-            val headerCount = (if (showHighlightBanner) 1 else 0) + (if (chapterTitle.isNotBlank()) 1 else 0)
-            listState.animateScrollToItem((headerCount + matchedParaIndex).coerceAtLeast(0))
-        } else {
-            listState.scrollToItem(0)
+    val sortedPages = remember(pages) { pages.sortedBy { it.pageNumber } }
+    // Render up to 120 pages in one seamless scrollable document; for giant books, center a generous 100-page window around jumpTargetPage.
+    val visibleWindowPages = remember(sortedPages, jumpTargetPage) {
+        when {
+            sortedPages.isEmpty() -> emptyList()
+            sortedPages.size <= 120 -> sortedPages
+            else -> {
+                val targetIdx = sortedPages.indexOfFirst { it.pageNumber == jumpTargetPage }.coerceAtLeast(0)
+                val startIdx = (targetIdx - 35).coerceAtLeast(0)
+                val endIdx = (startIdx + 100).coerceAtMost(sortedPages.size)
+                sortedPages.subList(startIdx, endIdx)
+            }
         }
     }
 
-    Box(
+    val highlightsByPage = remember(allHighlights) { allHighlights.groupBy { it.pageNumber } }
+    val windowStartPage = visibleWindowPages.firstOrNull()?.pageNumber ?: currentPage
+    val windowEndPage = visibleWindowPages.lastOrNull()?.pageNumber ?: currentPage
+
+    val fullHtml = remember(
+        bookId,
+        bookTitle,
+        visibleWindowPages,
+        pageHtml,
+        pageText,
+        chapterTitle,
+        ebookPrefs,
+        readerTheme,
+        paperBackgroundColor,
+        highlightsByPage,
+        searchHighlightPage,
+        searchHighlightQuery,
+        highlightParagraph
+    ) {
+        if (visibleWindowPages.isNotEmpty()) {
+            BookHtmlDocumentBuilder.buildContinuousBookHtml(
+                pages = visibleWindowPages,
+                ebookPrefs = ebookPrefs,
+                readerTheme = readerTheme,
+                highlightsByPage = highlightsByPage,
+                searchHighlightPage = searchHighlightPage,
+                searchHighlightQuery = searchHighlightQuery,
+                highlightParagraph = highlightParagraph,
+                topInsetPx = 12,
+                bottomInsetPx = 32,
+                paperBackgroundColor = paperBackgroundColor,
+                bookTitle = bookTitle
+            )
+        } else {
+            BookHtmlDocumentBuilder.buildPageHtml(
+                pageNumber = currentPage,
+                chapterTitle = chapterTitle,
+                rawHtmlContent = pageHtml,
+                plainTextFallback = pageText,
+                ebookPrefs = ebookPrefs,
+                readerTheme = readerTheme,
+                userHighlights = highlightsByPage[currentPage].orEmpty(),
+                searchHighlightQuery = searchHighlightQuery,
+                highlightParagraph = highlightParagraph,
+                topInsetPx = 12,
+                bottomInsetPx = 32,
+                paperBackgroundColor = paperBackgroundColor,
+                bookTitle = bookTitle
+            )
+        }
+    }
+
+    val latestBookId by rememberUpdatedState(bookId)
+    val latestSearchQuery by rememberUpdatedState(searchHighlightQuery)
+    val latestOnVisiblePageChanged by rememberUpdatedState(onVisiblePageChanged)
+    val latestWindowStart by rememberUpdatedState(windowStartPage)
+    val latestWindowEnd by rememberUpdatedState(windowEndPage)
+
+    var lastLoadedSignature by remember { mutableStateOf("") }
+    var lastHandledJumpRevision by remember { mutableIntStateOf(-1) }
+    val contentSignature = remember(bookId, windowStartPage, windowEndPage, fullHtml) {
+        "${bookId}_${windowStartPage}_${windowEndPage}_${fullHtml.hashCode()}"
+    }
+
+    val htmlRef = remember { java.util.concurrent.atomic.AtomicReference("") }
+    val loadRevisionRef = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    val suppressScrollSyncUntilMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+
+    AndroidView(
         modifier = Modifier
             .fillMaxSize()
-            .background(readerTheme.background),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .widthIn(max = AppSpacing.MaxReaderWidth)
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(
-                start = ebookPrefs.horizontalMarginDp.dp,
-                end = ebookPrefs.horizontalMarginDp.dp,
-                top = 68.dp,
-                bottom = 76.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(paragraphGap)
-        ) {
-            if (showHighlightBanner) {
-                item(key = "highlight_banner") {
-                    Surface(
-                        shape = AppShapes.Small,
-                        color = readerTheme.accent.copy(alpha = 0.08f),
-                        border = BorderStroke(AppBorder.Hairline, readerTheme.accent.copy(alpha = 0.28f)),
-                        shadowElevation = AppElevation.None,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = AppSpacing.Md, vertical = AppSpacing.Sm),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.FindInPage,
-                                    contentDescription = null,
-                                    tint = readerTheme.accent,
-                                    modifier = Modifier.size(AppIconSize.Inline)
-                                )
-                                Text(
-                                    text = "Matched line highlighted",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = AppTypeSize.Caption,
-                                    fontWeight = FontWeight.Medium,
-                                    color = readerTheme.accent
-                                )
-                            }
-                            IconButton(
-                                onClick = onClearSearchHighlight,
-                                modifier = Modifier.size(AppSpacing.TouchMin)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Clear highlight",
-                                    tint = readerTheme.accent,
-                                    modifier = Modifier.size(AppIconSize.Inline)
-                                )
-                            }
-                        }
+            .testTag("rich_word_webview"),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setBackgroundColor(paperBackgroundColor.toArgb())
+                isVerticalScrollBarEnabled = true
+                isScrollbarFadingEnabled = true
+                isHorizontalScrollBarEnabled = false
+                isNestedScrollingEnabled = true
+                overScrollMode = WebView.OVER_SCROLL_IF_CONTENT_SCROLLS
+
+                // Ensure Compose ancestors never intercept vertical scroll drags meant for the book WebView
+                setOnTouchListener { v, _ ->
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    false
+                }
+
+                // Sync the page pill gently as the reader scrolls through the continuous book
+                setOnScrollChangeListener { view, _, scrollY, _, _ ->
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (now < suppressScrollSyncUntilMs.get()) return@setOnScrollChangeListener
+                    val wv = view as? WebView ?: return@setOnScrollChangeListener
+                    val startP = latestWindowStart
+                    val endP = latestWindowEnd
+                    val pageSpan = (endP - startP).coerceAtLeast(0)
+                    if (pageSpan <= 0) return@setOnScrollChangeListener
+                    @Suppress("DEPRECATION")
+                    val contentPx = (wv.contentHeight * wv.scale).toInt()
+                    val maxScroll = (contentPx - wv.height).coerceAtLeast(1)
+                    if (maxScroll > 40) {
+                        val fraction = (scrollY.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
+                        val approxPage = (startP + (fraction * pageSpan).roundToInt()).coerceIn(startP, endP)
+                        latestOnVisiblePageChanged(approxPage)
                     }
                 }
-            }
 
-            if (chapterTitle.isNotBlank()) {
-                item(key = "chapter_title") {
-                    Text(
-                        text = chapterTitle,
-                        fontFamily = selectFontForText(chapterTitle),
-                        fontSize = (ebookPrefs.fontSizeSp + 2f).sp,
-                        fontWeight = FontWeight.Bold,
-                        color = readerTheme.accent,
-                        modifier = Modifier.padding(bottom = AppSpacing.Xs)
-                    )
-                }
-            }
-
-            itemsIndexed(paragraphs) { idx, para ->
-                val isMatchedParagraph = idx == matchedParaIndex
-                val bestLineForThisPara = if (isMatchedParagraph) matchedBestLine else ""
-                val annotated = remember(para, userHighlights, bestLineForThisPara, readerTheme) {
-                    buildEbookParagraphText(
-                        text = para,
-                        userHighlights = userHighlights,
-                        bestLine = bestLineForThisPara,
-                        accentColor = readerTheme.accent,
-                        inkColor = readerTheme.ink
-                    )
+                settings.apply {
+                    // Strict sandbox: zero JavaScript, zero file/content/geo access
+                    javaScriptEnabled = false
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    allowUniversalAccessFromFileURLs = false
+                    databaseEnabled = false
+                    domStorageEnabled = false
+                    setGeolocationEnabled(false)
+                    loadsImagesAutomatically = true
+                    blockNetworkLoads = false
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    builtInZoomControls = true
+                    displayZoomControls = false
+                    useWideViewPort = true
+                    loadWithOverviewMode = false
+                    setSupportZoom(true)
+                    defaultTextEncodingName = "utf-8"
                 }
 
-                SelectionContainer {
-                    if (isMatchedParagraph) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(IntrinsicSize.Min)
-                                .clip(AppShapes.Medium)
-                                .background(readerTheme.accent.copy(alpha = 0.06f))
-                                .clickable { onParagraphClick(para) }
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .fillMaxHeight()
-                                    .background(readerTheme.accent.copy(alpha = 0.85f))
-                            )
-                            Text(
-                                text = annotated,
-                                fontFamily = resolvedFont,
-                                fontSize = ebookPrefs.fontSizeSp.sp,
-                                lineHeight = (ebookPrefs.fontSizeSp * effectiveLineSpacing).sp,
-                                color = readerTheme.ink,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = AppSpacing.Md, vertical = AppSpacing.Sm)
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = annotated,
-                            fontFamily = resolvedFont,
-                            fontSize = ebookPrefs.fontSizeSp.sp,
-                            lineHeight = (ebookPrefs.fontSizeSp * effectiveLineSpacing).sp,
-                            color = readerTheme.ink,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(AppShapes.Small)
-                                .clickable { onParagraphClick(para) }
-                                .padding(vertical = 2.dp)
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val uri = request?.url ?: return BookHtmlDocumentBuilder.interceptLocalAssetRequest(
+                            ctx,
+                            latestBookId,
+                            Uri.EMPTY
                         )
-                    }
-                }
-            }
-
-            if (pageNotes.isNotEmpty()) {
-                item(key = "notes_divider") {
-                    HorizontalDivider(
-                        thickness = AppBorder.Hairline,
-                        color = readerTheme.chromeBorder
-                    )
-                    Spacer(modifier = Modifier.height(AppSpacing.Sm))
-                    Text(
-                        text = "Page Notes (${pageNotes.size})",
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = AppTypeSize.Caption,
-                        fontWeight = FontWeight.SemiBold,
-                        color = readerTheme.accent
-                    )
-                }
-                items(pageNotes, key = { it.id }) { note ->
-                    Surface(
-                        shape = AppShapes.Medium,
-                        color = readerTheme.subtleSurface,
-                        border = BorderStroke(AppBorder.Hairline, readerTheme.chromeBorder),
-                        shadowElevation = AppElevation.None,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(AppSpacing.Md),
-                            verticalArrangement = Arrangement.spacedBy(AppSpacing.Xs)
+                        if (uri.scheme.equals("https", ignoreCase = true) &&
+                            uri.host.equals(BookHtmlDocumentBuilder.ASSET_HOST, ignoreCase = true) &&
+                            uri.path?.startsWith("/page/") == true
                         ) {
-                            if (note.selectedText.isNotBlank()) {
-                                Text(
-                                    text = "\"${note.selectedText}\"",
-                                    fontFamily = selectFontForText(note.selectedText),
-                                    fontSize = AppTypeSize.Micro,
-                                    color = readerTheme.chromeMuted,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            return BookHtmlDocumentBuilder.buildLocalHtmlResponse(htmlRef.get())
+                        }
+                        return BookHtmlDocumentBuilder.interceptLocalAssetRequest(ctx, latestBookId, uri)
+                    }
+
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val uri = request?.url ?: return true
+                        val scheme = uri.scheme?.lowercase().orEmpty()
+                        // Allow only safe external http/https/mailto links via Android chooser; block all other schemes
+                        if (scheme == "https" || scheme == "http" || scheme == "mailto") {
+                            if (uri.host.equals(BookHtmlDocumentBuilder.ASSET_HOST, ignoreCase = true)) {
+                                return !(uri.path?.startsWith("/page/") == true && !uri.fragment.isNullOrBlank())
                             }
-                            Text(
-                                text = note.noteText,
-                                fontFamily = selectFontForText(note.noteText),
-                                fontSize = AppTypeSize.Body,
-                                fontWeight = FontWeight.Medium,
-                                color = readerTheme.ink
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                TextButton(onClick = { onEditNote(note) }) {
-                                    Text("Edit", fontSize = AppTypeSize.Caption, color = readerTheme.accent)
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 }
-                                TextButton(onClick = { onDeleteNote(note.id) }) {
-                                    Text("Delete", fontSize = AppTypeSize.Caption, color = RoseError)
-                                }
+                                ctx.startActivity(intent)
                             }
+                        }
+                        return true
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        val q = latestSearchQuery?.trim().orEmpty()
+                        if (q.length >= 2) {
+                            view?.findAllAsync(q)
+                        } else {
+                            view?.clearMatches()
                         }
                     }
                 }
             }
+        },
+        update = { webView ->
+            webView.setBackgroundColor(paperBackgroundColor.toArgb())
+            val needsReload = lastLoadedSignature != contentSignature
+            val needsAnchorJump = lastHandledJumpRevision != jumpRevision
+
+            if (needsReload) {
+                lastLoadedSignature = contentSignature
+                lastHandledJumpRevision = jumpRevision
+                val rev = loadRevisionRef.incrementAndGet()
+                htmlRef.set(fullHtml)
+                suppressScrollSyncUntilMs.set(android.os.SystemClock.uptimeMillis() + 700L)
+                val anchor = when {
+                    !searchHighlightQuery.isNullOrBlank() || !highlightParagraph.isNullOrBlank() -> "#search-target"
+                    jumpTargetPage > windowStartPage -> "#page-$jumpTargetPage"
+                    else -> ""
+                }
+                webView.loadUrl("${BookHtmlDocumentBuilder.BASE_URL}page/$windowStartPage?rev=$rev$anchor")
+            } else if (needsAnchorJump) {
+                lastHandledJumpRevision = jumpRevision
+                suppressScrollSyncUntilMs.set(android.os.SystemClock.uptimeMillis() + 500L)
+                val rev = loadRevisionRef.get()
+                val anchor = if (jumpTargetPage <= windowStartPage) "" else "#page-$jumpTargetPage"
+                if (anchor.isEmpty()) {
+                    webView.scrollTo(0, 0)
+                } else {
+                    webView.loadUrl("${BookHtmlDocumentBuilder.BASE_URL}page/$windowStartPage?rev=$rev$anchor")
+                }
+            }
+        },
+        onRelease = { webView ->
+            webView.stopLoading()
+            webView.destroy()
         }
-    }
+    )
 }
 
 @Composable
-private fun EbookSettingsSheet(
-    prefs: EbookReaderPreferences,
+private fun PageNotesBottomSheet(
+    pageNumber: Int,
+    pageNotes: List<BookNoteEntity>,
     readerTheme: ReaderThemePalette,
-    onChange: (EbookReaderPreferences) -> Unit,
+    onAddNote: () -> Unit,
+    onEditNote: (BookNoteEntity) -> Unit,
+    onDeleteNote: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     MinimalBottomSheet(
-        title = "Reading Settings",
+        title = "Page $pageNumber Notes",
+        subtitle = "${pageNotes.size} saved",
         onDismiss = onDismiss,
         containerColor = readerTheme.chromeBg,
         titleColor = readerTheme.chromeText,
@@ -824,159 +1161,540 @@ private fun EbookSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 380.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(AppSpacing.Lg)
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Xs)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            pageNotes.forEach { note ->
+                Surface(
+                    shape = AppShapes.Medium,
+                    color = readerTheme.subtleSurface,
+                    shadowElevation = AppElevation.None,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(AppSpacing.Md),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Xs)
+                    ) {
+                        if (note.selectedText.isNotBlank()) {
+                            Text(
+                                text = "\"${note.selectedText}\"",
+                                fontFamily = selectFontForText(note.selectedText),
+                                fontSize = AppTypeSize.Micro,
+                                color = readerTheme.chromeMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = note.noteText,
+                            fontFamily = selectFontForText(note.noteText),
+                            fontSize = AppTypeSize.Body,
+                            fontWeight = FontWeight.Medium,
+                            color = readerTheme.ink
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = { onEditNote(note) }) {
+                                Text("Edit", fontSize = AppTypeSize.Caption, color = readerTheme.accent)
+                            }
+                            TextButton(onClick = { onDeleteNote(note.id) }) {
+                                Text("Delete", fontSize = AppTypeSize.Caption, color = RoseError)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        MinimalPrimaryButton(
+            text = "Add Note",
+            onClick = onAddNote,
+            accentColor = IndigoPrimary,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+/**
+ * Unified Article-Reader-style Controls Bottom Sheet:
+ * Circular quick-action bar (TTS, Day/Night, Bookmark, Contents/TOC, Highlight/Note),
+ * Chapter & Page Scrubber, Quick Text Size pills, Font Style, Line Spacing, Margins, and Paper Themes.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EbookControlsBottomSheet(
+    bookTitle: String,
+    chapterTitle: String,
+    currentPage: Int,
+    totalPages: Int,
+    isSpeaking: Boolean,
+    isBookmarked: Boolean,
+    prefs: EbookReaderPreferences,
+    readerTheme: ReaderThemePalette,
+    canReindex: Boolean,
+    onToggleAudio: () -> Unit,
+    onToggleNightMode: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onOpenContents: () -> Unit,
+    onOpenAnnotate: () -> Unit,
+    onOpenJumpPage: () -> Unit,
+    onPageScrub: (Int) -> Unit,
+    onReindex: () -> Unit,
+    onChangePrefs: (EbookReaderPreferences) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isNight = readerTheme.isDark
+    val sheetBg = if (isNight) Color(0xFF1E293B) else readerTheme.chromeBg
+    val controlBg = if (isNight) Color(0xFF334155) else Color(0xFFF1F5F9)
+    val cardBg = if (isNight) Color(0xFF334155) else Color(0xFFF8FAFC)
+    val borderCol = if (isNight) Color(0xFF475569) else Color(0xFFE2E8F0)
+    val iconTint = if (isNight) Color(0xFFE2E8F0) else Color(0xFF475569)
+    val titleCol = if (isNight) Color(0xFFE2E8F0) else Color(0xFF0F172A)
+    val mutedCol = if (isNight) Color(0xFF94A3B8) else Color(0xFF64748B)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = sheetBg,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 8.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(if (isNight) Color(0xFF475569) else Color(0xFFCBD5E1))
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // 1. Top Circular Quick-Action Buttons (Exact ArticleReaderScreen Rhythm)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Headphones (Audio Reading / TTS)
+                IconButton(
+                    onClick = onToggleAudio,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (isSpeaking) IndigoPrimary else controlBg)
+                        .testTag("sheet_tts_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isSpeaking) Icons.Default.VolumeUp else Icons.Default.Headphones,
+                        contentDescription = "Audio Reading",
+                        tint = if (isSpeaking) Color.White else iconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                // Day / Night Mode
+                IconButton(
+                    onClick = onToggleNightMode,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (isNight) Color(0xFF312E81) else controlBg)
+                        .testTag("sheet_theme_toggle_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isNight) Icons.Default.WbSunny else Icons.Default.NightlightRound,
+                        contentDescription = "Toggle Day/Night Mode",
+                        tint = if (isNight) Color(0xFFFDE047) else iconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                // Bookmark Page
+                IconButton(
+                    onClick = onToggleBookmark,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (isBookmarked) Color(0xFFFEF3C7) else controlBg)
+                        .testTag("sheet_bookmark_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = "Bookmark Page",
+                        tint = if (isBookmarked) Color(0xFFD97706) else iconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                // Contents / TOC & Notes
+                IconButton(
+                    onClick = onOpenContents,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(controlBg)
+                        .testTag("reader_contents_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Toc,
+                        contentDescription = "Contents & Notes",
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                // Add Highlight / Note
+                IconButton(
+                    onClick = onOpenAnnotate,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(controlBg)
+                        .testTag("reader_annotate_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EditNote,
+                        contentDescription = "Add Highlight or Note",
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            // 2. Chapters & Page Navigation Box (matching ArticleReaderScreen's Chapters selector)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = "Font Size",
+                        text = "Chapters & Pages",
                         fontFamily = PoppinsFontFamily,
-                        fontSize = AppTypeSize.Body,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = titleCol
+                    )
+                    Text(
+                        text = "Jump to Page",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = readerTheme.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenJumpPage)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cardBg)
+                        .border(1.dp, borderCol, RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenContents)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val displaySection = chapterTitle.ifBlank { bookTitle }
+                        Text(
+                            text = "$currentPage   $displaySection",
+                            fontFamily = selectFontForText(displaySection),
+                            fontSize = 13.5.sp,
+                            color = if (isNight) Color.White else Color(0xFF1E293B),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Open Contents",
+                            tint = mutedCol
+                        )
+                    }
+                }
+
+                if (totalPages > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "p.$currentPage",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = mutedCol
+                        )
+                        Slider(
+                            value = currentPage.toFloat(),
+                            onValueChange = { onPageScrub(it.roundToInt()) },
+                            valueRange = 1f..totalPages.toFloat(),
+                            modifier = Modifier.weight(1f),
+                            colors = SliderDefaults.colors(
+                                thumbColor = IndigoPrimary,
+                                activeTrackColor = IndigoPrimary,
+                                inactiveTrackColor = borderCol
+                            )
+                        )
+                        Text(
+                            text = "$totalPages",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 11.5.sp,
+                            color = mutedCol
+                        )
+                    }
+                }
+            }
+
+            // 3. Text Size (Segmented A | A | A + Fine Slider, matching ArticleReaderScreen)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Text Size",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = readerTheme.chromeText
+                        color = mutedCol
                     )
                     Text(
                         text = "${prefs.fontSizeSp.toInt()} sp",
                         fontFamily = PoppinsFontFamily,
-                        fontSize = AppTypeSize.Body,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = readerTheme.accent
                     )
                 }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(controlBg)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(14f, 17f, 21f).forEach { sz ->
+                        val isSelected = kotlin.math.abs(prefs.fontSizeSp - sz) < 1.5f
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSelected) (if (isNight) Color(0xFF1E293B) else Color.White) else Color.Transparent)
+                                .clickable { onChangePrefs(prefs.copy(fontSizeSp = sz)) }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "A",
+                                fontFamily = FontFamily.Serif,
+                                fontSize = (sz * 0.9f).sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) IndigoPrimary else iconTint
+                            )
+                        }
+                    }
+                }
+
                 Slider(
                     value = prefs.fontSizeSp,
-                    onValueChange = { onChange(prefs.copy(fontSizeSp = it.roundToInt().toFloat())) },
+                    onValueChange = { onChangePrefs(prefs.copy(fontSizeSp = it.roundToInt().toFloat())) },
                     valueRange = 12f..28f,
                     colors = SliderDefaults.colors(
-                        thumbColor = readerTheme.accent,
-                        activeTrackColor = readerTheme.accent,
-                        inactiveTrackColor = readerTheme.chromeBorder
+                        thumbColor = IndigoPrimary,
+                        activeTrackColor = IndigoPrimary,
+                        inactiveTrackColor = borderCol
                     )
                 )
             }
 
+            // 4. Font Style
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)) {
                 Text(
                     text = "Font Style",
                     fontFamily = PoppinsFontFamily,
-                    fontSize = AppTypeSize.Body,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = readerTheme.chromeText
+                    color = mutedCol
                 )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
-                ) {
-                    listOf(
-                        "auto" to "Auto",
-                        "kalpurush" to "Kalpurush",
-                        "aikya" to "Aikya",
-                        "poppins" to "Poppins",
-                        "serif" to "Serif",
-                        "sans" to "Sans",
-                        "mono" to "Mono"
-                    ).forEach { (key, label) ->
-                        MinimalChip(
-                            label = label,
-                            selected = prefs.fontFamilyKey == key,
-                            onClick = { onChange(prefs.copy(fontFamilyKey = key)) },
-                            accentColor = readerTheme.accent,
-                            surfaceColor = readerTheme.subtleSurface,
-                            textColor = readerTheme.chromeText,
-                            borderColor = readerTheme.chromeBorder
-                        )
+                val fontOptions = listOf(
+                    "auto" to "Auto",
+                    "aikya" to "Aikya",
+                    "kalpurush" to "Kalpurush",
+                    "poppins" to "Poppins",
+                    "serif" to "Serif",
+                    "sans" to "Sans",
+                    "mono" to "Mono"
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)) {
+                    fontOptions.chunked(4).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
+                        ) {
+                            rowItems.forEach { (key, label) ->
+                                MinimalChip(
+                                    label = label,
+                                    selected = prefs.fontFamilyKey == key,
+                                    onClick = { onChangePrefs(prefs.copy(fontFamilyKey = key)) },
+                                    accentColor = readerTheme.accent,
+                                    surfaceColor = readerTheme.subtleSurface,
+                                    textColor = readerTheme.chromeText,
+                                    borderColor = readerTheme.chromeBorder,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(4 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }
 
+            // 5. Line Spacing
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)) {
                 Text(
                     text = "Line Spacing",
                     fontFamily = PoppinsFontFamily,
-                    fontSize = AppTypeSize.Body,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = readerTheme.chromeText
+                    color = mutedCol
                 )
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
                 ) {
                     listOf(
-                        1.25f to "Tight",
-                        1.55f to "Normal",
-                        1.8f to "Relaxed",
+                        1.45f to "Tight",
+                        1.65f to "Normal",
+                        1.85f to "Relaxed",
                         2.05f to "Wide"
                     ).forEach { (valF, label) ->
                         MinimalChip(
                             label = label,
-                            selected = kotlin.math.abs(prefs.lineSpacingMultiplier - valF) < 0.05f,
-                            onClick = { onChange(prefs.copy(lineSpacingMultiplier = valF)) },
+                            selected = kotlin.math.abs(prefs.lineSpacingMultiplier - valF) < 0.08f,
+                            onClick = { onChangePrefs(prefs.copy(lineSpacingMultiplier = valF)) },
                             accentColor = readerTheme.accent,
                             surfaceColor = readerTheme.subtleSurface,
                             textColor = readerTheme.chromeText,
-                            borderColor = readerTheme.chromeBorder
+                            borderColor = readerTheme.chromeBorder,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
 
+            // 6. Page Margins
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)) {
                 Text(
                     text = "Page Margins",
                     fontFamily = PoppinsFontFamily,
-                    fontSize = AppTypeSize.Body,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = readerTheme.chromeText
+                    color = mutedCol
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.Sm)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
+                ) {
                     listOf(
-                        12f to "Narrow",
+                        14f to "Narrow",
                         20f to "Medium",
-                        32f to "Wide"
+                        28f to "Wide"
                     ).forEach { (valM, label) ->
                         MinimalChip(
                             label = label,
-                            selected = kotlin.math.abs(prefs.horizontalMarginDp - valM) < 1f,
-                            onClick = { onChange(prefs.copy(horizontalMarginDp = valM)) },
+                            selected = kotlin.math.abs(prefs.horizontalMarginDp - valM) < 2f,
+                            onClick = { onChangePrefs(prefs.copy(horizontalMarginDp = valM)) },
                             accentColor = readerTheme.accent,
                             surfaceColor = readerTheme.subtleSurface,
                             textColor = readerTheme.chromeText,
-                            borderColor = readerTheme.chromeBorder
+                            borderColor = readerTheme.chromeBorder,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
 
+            // 7. Paper Theme
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)) {
                 Text(
-                    text = "Theme",
+                    text = "Paper Theme",
                     fontFamily = PoppinsFontFamily,
-                    fontSize = AppTypeSize.Body,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = readerTheme.chromeText
+                    color = mutedCol
                 )
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
                 ) {
                     ReaderThemes.All.forEach { themeOption ->
                         MinimalChip(
                             label = themeOption.label,
                             selected = prefs.themeKey == themeOption.key,
-                            onClick = { onChange(prefs.copy(themeKey = themeOption.key)) },
+                            onClick = { onChangePrefs(prefs.copy(themeKey = themeOption.key)) },
                             accentColor = readerTheme.accent,
                             surfaceColor = readerTheme.subtleSurface,
                             textColor = readerTheme.chromeText,
                             borderColor = readerTheme.chromeBorder,
-                            leadingDotColor = themeOption.background
+                            leadingDotColor = themeOption.background,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
+
+            if (canReindex) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    TextButton(onClick = onReindex) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            tint = mutedCol,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Re-index Book Formatting",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 12.sp,
+                            color = mutedCol
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
+
 
 @Composable
 private fun BookContentsSheet(
@@ -1007,22 +1725,32 @@ private fun BookContentsSheet(
         mutedColor = readerTheme.chromeMuted,
         borderColor = readerTheme.chromeBorder
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
         ) {
-            tabs.forEachIndexed { idx, label ->
-                MinimalChip(
-                    label = label,
-                    selected = selectedTab == idx,
-                    onClick = { selectedTab = idx },
-                    accentColor = readerTheme.accent,
-                    surfaceColor = readerTheme.subtleSurface,
-                    textColor = readerTheme.chromeText,
-                    borderColor = readerTheme.chromeBorder
-                )
+            tabs.chunked(2).forEachIndexed { rowIdx, rowTabs ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
+                ) {
+                    rowTabs.forEachIndexed { colIdx, label ->
+                        val idx = rowIdx * 2 + colIdx
+                        MinimalChip(
+                            label = label,
+                            selected = selectedTab == idx,
+                            onClick = { selectedTab = idx },
+                            accentColor = readerTheme.accent,
+                            surfaceColor = readerTheme.subtleSurface,
+                            textColor = readerTheme.chromeText,
+                            borderColor = readerTheme.chromeBorder,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(2 - rowTabs.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
             }
         }
 
@@ -1597,81 +2325,6 @@ private fun readerTextFieldColors(readerTheme: ReaderThemePalette) = OutlinedTex
     focusedPlaceholderColor = readerTheme.chromeMuted,
     unfocusedPlaceholderColor = readerTheme.chromeMuted
 )
-
-private fun resolveEbookFontFamily(key: String, sampleText: String): FontFamily {
-    return when (key) {
-        "poppins" -> PoppinsFontFamily
-        "kalpurush" -> KalpurushFontFamily
-        "aikya" -> AikyaFontFamily
-        "serif" -> FontFamily.Serif
-        "sans" -> FontFamily.SansSerif
-        "mono" -> FontFamily.Monospace
-        else -> selectArticleFontForText(sampleText)
-    }
-}
-
-private fun normalizeWhitespace(text: String): String {
-    return text.lowercase().replace(Regex("\\s+"), " ").trim()
-}
-
-private fun findMatchedParagraphAndLine(
-    paragraphs: List<String>,
-    highlightParagraph: String?,
-    searchQuery: String?
-): Pair<Int, String> {
-    val cleanParaQuery = highlightParagraph
-        ?.removePrefix("...")
-        ?.removeSuffix("...")
-        ?.trim()
-        .orEmpty()
-    val cleanLineQuery = searchQuery?.trim().orEmpty()
-    if (cleanParaQuery.isBlank() && cleanLineQuery.isBlank()) return -1 to ""
-
-    var matchedIdx = -1
-    if (cleanParaQuery.length >= 4) {
-        val normParaQ = normalizeWhitespace(cleanParaQuery)
-        matchedIdx = paragraphs.indexOfFirst { para ->
-            para.contains(cleanParaQuery, ignoreCase = true) ||
-                cleanParaQuery.contains(para, ignoreCase = true) ||
-                normalizeWhitespace(para).contains(normParaQ)
-        }
-    }
-
-    if (matchedIdx < 0 && cleanLineQuery.length >= 2) {
-        val normLineQ = normalizeWhitespace(cleanLineQuery)
-        matchedIdx = paragraphs.indexOfFirst { para ->
-            para.contains(cleanLineQuery, ignoreCase = true) ||
-                normalizeWhitespace(para).contains(normLineQ)
-        }
-    }
-
-    if (matchedIdx < 0 && cleanLineQuery.length >= 2) {
-        val tokens = BookSearchEngine.tokenize(cleanLineQuery).filter { it.length >= 2 }.distinct()
-        if (tokens.isNotEmpty()) {
-            var bestScore = 0
-            paragraphs.forEachIndexed { idx, para ->
-                val paraTokens = BookSearchEngine.tokenize(para).toHashSet()
-                val hits = tokens.count { it in paraTokens }
-                if (hits > bestScore) {
-                    bestScore = hits
-                    matchedIdx = idx
-                }
-            }
-        }
-    }
-
-    if (matchedIdx < 0) return -1 to ""
-
-    val targetPara = paragraphs[matchedIdx]
-    val bestLine = when {
-        cleanLineQuery.length >= 2 && targetPara.contains(cleanLineQuery, ignoreCase = true) -> cleanLineQuery
-        cleanLineQuery.length >= 2 -> BookSearchEngine.findBestMatchingLine(targetPara, cleanLineQuery)
-        cleanParaQuery.length >= 2 -> BookSearchEngine.findBestMatchingLine(targetPara, cleanParaQuery)
-        else -> ""
-    }
-
-    return matchedIdx to bestLine
-}
 
 private fun buildEbookParagraphText(
     text: String,

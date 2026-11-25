@@ -1,30 +1,549 @@
 package com.example.ui.viewmodel
 
+import android.app.Activity
 import android.app.Application
+import android.app.PendingIntent
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.backup.DriveBackupDomain
+import com.example.data.backup.GoogleDriveBackupCoordinator
+import com.example.data.backup.GoogleDriveBackupUiState
+import com.example.data.firebase.FirebaseAuthManager
+import com.example.data.firebase.FirestoreErrorHandler
+import com.example.data.firebase.FirestoreSyncRepository
+import com.example.data.firebase.GlobalAppConfig
+import com.example.data.firebase.GoogleSignInResult
+import com.example.data.firebase.PhoneVerificationEvent
+import com.example.data.local.AppDatabase
 import com.example.data.model.*
 import com.example.data.repository.*
 import com.example.data.sync.DiscoveredDriveFile
 import com.example.data.sync.GoogleDriveSyncService
 import com.example.ui.screens.QuizQuestionItem
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.PhoneAuthProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MemorizerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("memorizer_prefs", android.content.Context.MODE_PRIVATE)
     private val profilePrefs = application.getSharedPreferences("memorizer_user_profile", android.content.Context.MODE_PRIVATE)
-    val repository = MemorizerRepository(application)
+    private val adminUsersPrefs = application.getSharedPreferences("memorizer_admin_users", android.content.Context.MODE_PRIVATE)
+    private val appDatabase = AppDatabase.getDatabase(application)
+    val repository = MemorizerRepository(application, appDatabase)
     val bookRepository = BookRepository(application)
+    val firebaseAuthManager = FirebaseAuthManager(application)
+    val firestoreSyncRepository = FirestoreSyncRepository(application, firebaseAuthManager.auth)
+    private val googleDriveBackupCoordinator = GoogleDriveBackupCoordinator(
+        context = application,
+        database = appDatabase,
+        backupManager = repository.backupManager
+    )
+    val googleDriveBackupState: StateFlow<GoogleDriveBackupUiState> = googleDriveBackupCoordinator.uiState
+    val pendingDriveAuthIntent: StateFlow<PendingIntent?> = googleDriveBackupCoordinator.pendingAuthIntent
+
+    companion object {
+        const val ADMIN_EMAIL = "mohammad.001ekram@gmail.com"
+    }
+
+    // Admin User Directory State (synced with Firestore when verified admin)
+    private val _managedUsers = MutableStateFlow<List<ManagedUserRecord>>(emptyList())
+    val managedUsers: StateFlow<List<ManagedUserRecord>> = _managedUsers.asStateFlow()
+
+    // Auth & Cloud Sync States
+    private val _isAuthLoading = MutableStateFlow(false)
+    val isAuthLoading: StateFlow<Boolean> = _isAuthLoading.asStateFlow()
+
+    private val _phoneVerificationId = MutableStateFlow<String?>(null)
+    val phoneVerificationId: StateFlow<String?> = _phoneVerificationId.asStateFlow()
+
+    private val _pendingPhoneNumber = MutableStateFlow("")
+    val pendingPhoneNumber: StateFlow<String> = _pendingPhoneNumber.asStateFlow()
+
+    private var phoneResendToken: PhoneAuthProvider.ForceResendingToken? = null
+
+    private val _isSyncingCloud = MutableStateFlow(false)
+    val isSyncingCloud: StateFlow<Boolean> = _isSyncingCloud.asStateFlow()
+
+    private val _lastCloudSyncAt = MutableStateFlow(prefs.getLong("last_cloud_sync_at", 0L))
+    val lastCloudSyncAt: StateFlow<Long> = _lastCloudSyncAt.asStateFlow()
+
+    private val _isAdminEmailVerified = MutableStateFlow(
+        firebaseAuthManager.currentUser?.isEmailVerified == true
+    )
+    val isAdminEmailVerified: StateFlow<Boolean> = _isAdminEmailVerified.asStateFlow()
 
     // Auth State
-    private val _currentUser = MutableStateFlow<UserSession?>(loadSavedUserSession())
+    private val _currentUser = MutableStateFlow<UserSession?>(resolveInitialUserSession())
     val currentUser: StateFlow<UserSession?> = _currentUser.asStateFlow()
 
+    private val _loginError = MutableStateFlow<String?>(null)
+    val loginError: StateFlow<String?> = _loginError.asStateFlow()
+
+    private val _loginInfo = MutableStateFlow<String?>(null)
+    val loginInfo: StateFlow<String?> = _loginInfo.asStateFlow()
+
+    fun clearLoginError() {
+        _loginError.value = null
+        _loginInfo.value = null
+    }
+
+    private fun resolveInitialUserSession(): UserSession? {
+        val fbUser = firebaseAuthManager.currentUser
+        if (fbUser != null) {
+            return buildSessionFromFirebaseUser(fbUser)
+        }
+        val isGuestSaved = profilePrefs.getBoolean("auth_has_entered", false) &&
+            profilePrefs.getString("auth_method", "") == "guest"
+        return if (isGuestSaved) loadSavedUserSession() else null
+    }
+
+    private fun loadManagedUsersFromPrefs(): List<ManagedUserRecord> {
+        val raw = adminUsersPrefs.getString("users_json", null)
+        val parsed = mutableListOf<ManagedUserRecord>()
+        if (!raw.isNullOrBlank()) {
+            try {
+                val arr = org.json.JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    parsed.add(
+                        ManagedUserRecord(
+                            id = obj.optString("id"),
+                            displayName = obj.optString("displayName", "User"),
+                            email = obj.optString("email", "").takeIf { it.isNotBlank() },
+                            phoneNumber = obj.optString("phoneNumber", ""),
+                            authMethod = obj.optString("authMethod", "email"),
+                            isAdmin = obj.optBoolean("isAdmin", false),
+                            isSuspended = obj.optBoolean("isSuspended", false),
+                            dailyWordGoal = obj.optInt("dailyWordGoal", 20),
+                            targetExam = obj.optString("targetExam", "GRE / IELTS"),
+                            lastActiveAt = obj.optLong("lastActiveAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            } catch (_: Exception) {}
+        }
+        if (parsed.none { it.email.equals(ADMIN_EMAIL, ignoreCase = true) }) {
+            parsed.add(
+                0,
+                ManagedUserRecord(
+                    id = "admin_primary",
+                    displayName = "Admin",
+                    email = ADMIN_EMAIL,
+                    authMethod = "email",
+                    isAdmin = true,
+                    isSuspended = false,
+                    dailyWordGoal = 30,
+                    targetExam = "GRE / IELTS"
+                )
+            )
+        }
+        _currentUser.value?.let { active ->
+            val keyMatch = parsed.indexOfFirst { u ->
+                (!active.email.isNullOrBlank() && u.email.equals(active.email, ignoreCase = true)) ||
+                    (active.phoneNumber.isNotBlank() && u.phoneNumber == active.phoneNumber) ||
+                    (active.isGuest && u.authMethod == "guest")
+            }
+            if (keyMatch < 0) {
+                parsed.add(
+                    ManagedUserRecord(
+                        id = "user_${active.authMethod}_${System.currentTimeMillis()}",
+                        displayName = active.displayName,
+                        email = active.email,
+                        phoneNumber = active.phoneNumber,
+                        authMethod = active.authMethod,
+                        isAdmin = active.isAdmin,
+                        isSuspended = false,
+                        dailyWordGoal = active.dailyWordGoal,
+                        targetExam = active.targetExam
+                    )
+                )
+            }
+        }
+        saveManagedUsersToPrefs(parsed)
+        return parsed
+    }
+
+    private fun saveManagedUsersToPrefs(users: List<ManagedUserRecord>) {
+        val arr = org.json.JSONArray()
+        users.forEach { u ->
+            val obj = org.json.JSONObject()
+            obj.put("id", u.id)
+            obj.put("displayName", u.displayName)
+            obj.put("email", u.email ?: "")
+            obj.put("phoneNumber", u.phoneNumber)
+            obj.put("authMethod", u.authMethod)
+            obj.put("isAdmin", u.isAdmin)
+            obj.put("isSuspended", u.isSuspended)
+            obj.put("dailyWordGoal", u.dailyWordGoal)
+            obj.put("targetExam", u.targetExam)
+            obj.put("lastActiveAt", u.lastActiveAt)
+            arr.put(obj)
+        }
+        adminUsersPrefs.edit().putString("users_json", arr.toString()).apply()
+    }
+
+    private fun upsertManagedUserFromSession(
+        displayName: String,
+        email: String? = null,
+        phone: String = "",
+        authMethod: String,
+        isAdmin: Boolean,
+        dailyGoal: Int = 20,
+        targetExam: String = "GRE / IELTS"
+    ) {
+        val list = _managedUsers.value.toMutableList()
+        val now = System.currentTimeMillis()
+        val idx = list.indexOfFirst { u ->
+            (!email.isNullOrBlank() && u.email.equals(email, ignoreCase = true)) ||
+                (phone.isNotBlank() && u.phoneNumber == phone) ||
+                (authMethod == "guest" && u.authMethod == "guest") ||
+                (authMethod == "google" && u.authMethod == "google" && u.email.equals(email, ignoreCase = true))
+        }
+        if (idx >= 0) {
+            val existing = list[idx]
+            list[idx] = existing.copy(
+                displayName = displayName,
+                email = email ?: existing.email,
+                phoneNumber = phone.ifBlank { existing.phoneNumber },
+                authMethod = authMethod,
+                isAdmin = isAdmin || existing.email.equals(ADMIN_EMAIL, ignoreCase = true),
+                dailyWordGoal = dailyGoal,
+                targetExam = targetExam,
+                lastActiveAt = now
+            )
+        } else {
+            list.add(
+                ManagedUserRecord(
+                    id = "user_${now}_${list.size}",
+                    displayName = displayName,
+                    email = email,
+                    phoneNumber = phone,
+                    authMethod = authMethod,
+                    isAdmin = isAdmin,
+                    isSuspended = false,
+                    dailyWordGoal = dailyGoal,
+                    targetExam = targetExam,
+                    lastActiveAt = now
+                )
+            )
+        }
+        _managedUsers.value = list
+        saveManagedUsersToPrefs(list)
+    }
+
+    fun adminAddOrUpdateUser(record: ManagedUserRecord) {
+        val list = _managedUsers.value.toMutableList()
+        val isPrimaryAdmin = record.email.equals(ADMIN_EMAIL, ignoreCase = true)
+        val normalized = record.copy(
+            isAdmin = if (isPrimaryAdmin) true else record.isAdmin,
+            isSuspended = if (isPrimaryAdmin) false else record.isSuspended
+        )
+        val idx = list.indexOfFirst { it.id == normalized.id }
+        if (idx >= 0) {
+            list[idx] = normalized
+        } else {
+            list.add(0, normalized)
+        }
+        _managedUsers.value = list
+        saveManagedUsersToPrefs(list)
+        if (firebaseAuthManager.currentUser != null) {
+            viewModelScope.launch {
+                firestoreSyncRepository.adminUpsertUser(normalized)
+            }
+        }
+        _statusMessage.value = "User '${normalized.displayName}' saved"
+    }
+
+    fun adminToggleUserSuspended(userId: String) {
+        val list = _managedUsers.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == userId }
+        if (idx < 0) return
+        val target = list[idx]
+        if (target.email.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            _statusMessage.value = "Primary admin cannot be suspended"
+            return
+        }
+        val nextSuspended = !target.isSuspended
+        val updated = target.copy(isSuspended = nextSuspended)
+        list[idx] = updated
+        _managedUsers.value = list
+        saveManagedUsersToPrefs(list)
+        if (firebaseAuthManager.currentUser != null) {
+            viewModelScope.launch {
+                firestoreSyncRepository.adminUpsertUser(updated)
+            }
+        }
+        _statusMessage.value = if (nextSuspended) "${target.displayName} suspended" else "${target.displayName} activated"
+    }
+
+    fun adminToggleUserRole(userId: String) {
+        val list = _managedUsers.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == userId }
+        if (idx < 0) return
+        val target = list[idx]
+        if (target.email.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            _statusMessage.value = "Primary admin role is locked"
+            return
+        }
+        val nextAdmin = !target.isAdmin
+        val updated = target.copy(isAdmin = nextAdmin)
+        list[idx] = updated
+        _managedUsers.value = list
+        saveManagedUsersToPrefs(list)
+        if (firebaseAuthManager.currentUser != null) {
+            viewModelScope.launch {
+                firestoreSyncRepository.adminUpsertUser(updated)
+            }
+        }
+        _statusMessage.value = "${target.displayName} set to ${if (nextAdmin) "Admin" else "User"}"
+    }
+
+    fun adminDeleteUser(userId: String) {
+        val list = _managedUsers.value.toMutableList()
+        val target = list.firstOrNull { it.id == userId } ?: return
+        if (target.email.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            _statusMessage.value = "Primary admin cannot be deleted"
+            return
+        }
+        list.removeAll { it.id == userId }
+        _managedUsers.value = list
+        saveManagedUsersToPrefs(list)
+        if (firebaseAuthManager.currentUser != null) {
+            viewModelScope.launch {
+                firestoreSyncRepository.adminDeleteUser(userId)
+            }
+        }
+        _statusMessage.value = "Removed user '${target.displayName}'"
+    }
+
+    fun refreshAdminUsersFromCloud(showFeedback: Boolean = true) {
+        val fbUser = firebaseAuthManager.currentUser ?: return
+        if (!fbUser.email.equals(ADMIN_EMAIL, ignoreCase = true)) return
+        viewModelScope.launch {
+            val res = firestoreSyncRepository.fetchAllUsersForAdmin()
+            res.onSuccess { remoteUsers ->
+                if (remoteUsers.isNotEmpty()) {
+                    _managedUsers.value = remoteUsers
+                    saveManagedUsersToPrefs(remoteUsers)
+                }
+                if (showFeedback) {
+                    _statusMessage.value = "Synced ${remoteUsers.size} user(s) from cloud"
+                }
+            }.onFailure { err ->
+                if (showFeedback) {
+                    _statusMessage.value = err.message ?: "Could not load cloud users"
+                }
+            }
+        }
+    }
+
+    fun resendAdminVerificationEmail() {
+        viewModelScope.launch {
+            val res = firebaseAuthManager.sendEmailVerification()
+            res.onSuccess {
+                _statusMessage.value = "Verification link sent to $ADMIN_EMAIL"
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Failed to send verification email"
+            }
+        }
+    }
+
+    fun refreshAdminVerificationStatus() {
+        viewModelScope.launch {
+            val res = firebaseAuthManager.reloadUser()
+            res.onSuccess { user ->
+                val verified = user?.isEmailVerified == true
+                _isAdminEmailVerified.value = verified
+                if (verified && user != null) {
+                    firestoreSyncRepository.syncUserProfileOnLogin(
+                        firebaseUser = user,
+                        authMethod = _currentUser.value?.authMethod ?: "email",
+                        localFallback = _currentUser.value
+                    )
+                    refreshAdminUsersFromCloud(showFeedback = false)
+                    _statusMessage.value = "Admin email verified! Cloud controls enabled."
+                } else {
+                    _statusMessage.value = "Email not verified yet. Open the link in $ADMIN_EMAIL."
+                }
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to refresh verification status"
+            }
+        }
+    }
+
+    fun syncCloudNow(showToast: Boolean = true) {
+        if (firebaseAuthManager.currentUser == null) {
+            if (showToast) {
+                _statusMessage.value = "Sign in with Google, Email, or Phone to use cloud sync."
+            }
+            return
+        }
+        if (_isSyncingCloud.value) return
+        viewModelScope.launch {
+            _isSyncingCloud.value = true
+            val res = firestoreSyncRepository.performFullHybridSync(appDatabase)
+            _isSyncingCloud.value = false
+            res.onSuccess { summary ->
+                _lastCloudSyncAt.value = summary.syncedAt
+                prefs.edit().putLong("last_cloud_sync_at", summary.syncedAt).apply()
+                if (showToast) {
+                    val pulledTotal = summary.pulledCourses + summary.pulledWords + summary.pulledQb + summary.pulledArticles
+                    _statusMessage.value = if (pulledTotal > 0) {
+                        "Cloud synced: pulled $pulledTotal updates, pushed ${summary.pushedCount} items"
+                    } else {
+                        "Cloud synced (${summary.pushedCount} items up to date)"
+                    }
+                }
+            }.onFailure { err ->
+                if (showToast) {
+                    _statusMessage.value = FirestoreErrorHandler.toUserFriendlyMessage(err, "Cloud sync failed")
+                }
+            }
+        }
+    }
+
+    fun saveGlobalConfigToCloud(dailyGoal: Int, flipAnim: Boolean, haptic: Boolean, notice: String = "") {
+        if (firebaseAuthManager.currentUser == null) return
+        viewModelScope.launch {
+            val res = firestoreSyncRepository.saveGlobalAppConfig(
+                GlobalAppConfig(
+                    defaultDailyWordGoal = dailyGoal,
+                    defaultFlipAnimation = flipAnim,
+                    defaultHaptic = haptic,
+                    maintenanceNotice = notice
+                )
+            )
+            res.onSuccess {
+                _statusMessage.value = "Global defaults published to cloud"
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Could not publish global config"
+            }
+        }
+    }
+
+    private fun syncWordByIdInCloud(wordId: String) {
+        if (firebaseAuthManager.currentUser == null) return
+        viewModelScope.launch {
+            appDatabase.vocabularyDao().getWordById(wordId)?.let { w ->
+                firestoreSyncRepository.syncSingleWord(w)
+            }
+        }
+    }
+
+    private fun syncWordsByIdsInCloud(ids: List<String>) {
+        if (firebaseAuthManager.currentUser == null || ids.isEmpty()) return
+        viewModelScope.launch {
+            ids.chunked(100).forEach { chunk ->
+                appDatabase.vocabularyDao().getWordsByIds(chunk).forEach { w ->
+                    firestoreSyncRepository.syncSingleWord(w)
+                }
+            }
+        }
+    }
+
+    private fun syncProgressInCloud(userId: String) {
+        if (firebaseAuthManager.currentUser == null) return
+        viewModelScope.launch {
+            appDatabase.userProgressDao().getProgressOnce(userId)?.let { prog ->
+                firestoreSyncRepository.syncProgressSummary(prog)
+            }
+        }
+    }
+
+    private fun syncCourseByIdInCloud(courseId: String) {
+        if (firebaseAuthManager.currentUser == null || courseId.isBlank()) return
+        viewModelScope.launch {
+            appDatabase.courseDao().getCourseById(courseId)?.let { c ->
+                firestoreSyncRepository.syncSingleCourse(c)
+            }
+        }
+    }
+
+    private fun buildSessionFromFirebaseUser(
+        fbUser: FirebaseUser,
+        useStoredProfilePrefs: Boolean = true
+    ): UserSession {
+        val email = fbUser.email?.takeIf { it.isNotBlank() }
+        val phone = fbUser.phoneNumber?.takeIf { it.isNotBlank() } ?: ""
+        val providers = fbUser.providerData.map { it.providerId }
+        val method = when {
+            "google.com" in providers -> "google"
+            "phone" in providers && phone.isNotBlank() -> "phone"
+            else -> if (useStoredProfilePrefs) {
+                profilePrefs.getString("auth_method", "email")?.takeIf { it.isNotBlank() } ?: "email"
+            } else {
+                "email"
+            }
+        }
+        val isAdmin = email.equals(ADMIN_EMAIL, ignoreCase = true)
+        val savedName = if (useStoredProfilePrefs) {
+            profilePrefs.getString("display_name", null)?.takeIf { it.isNotBlank() && it != "Guest" }
+        } else null
+        val resolvedName = fbUser.displayName?.takeIf { it.isNotBlank() }
+            ?: savedName
+            ?: if (isAdmin) "Admin" else email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+            ?: phone.takeIf { it.isNotBlank() }
+            ?: "Learner"
+
+        var savedAvatar = if (useStoredProfilePrefs) {
+            profilePrefs.getString("avatar_uri", null)
+        } else null
+        if (savedAvatar.isNullOrBlank()) {
+            val localAvatar = java.io.File(getApplication<Application>().filesDir, "profile_avatar.jpg")
+            if (useStoredProfilePrefs && localAvatar.exists() && localAvatar.length() > 0) {
+                savedAvatar = Uri.fromFile(localAvatar).toString()
+            } else {
+                savedAvatar = fbUser.photoUrl?.toString()
+            }
+        }
+        val savedExam = if (useStoredProfilePrefs) {
+            profilePrefs.getString("target_exam", "GRE / IELTS") ?: "GRE / IELTS"
+        } else "GRE / IELTS"
+        val savedGoal = if (useStoredProfilePrefs) {
+            profilePrefs.getInt("daily_goal", 20)
+        } else 20
+        val savedBio = if (useStoredProfilePrefs) {
+            profilePrefs.getString("bio", "Aiming for GRE 330+ and IELTS 8.0")
+                ?: "Aiming for GRE 330+ and IELTS 8.0"
+        } else "Aiming for GRE 330+ and IELTS 8.0"
+
+        return UserSession(
+            userId = fbUser.uid,
+            email = email,
+            phoneNumber = phone,
+            displayName = resolvedName,
+            isGuest = false,
+            isGoogleUser = method == "google",
+            isAdmin = isAdmin,
+            authMethod = method,
+            avatarUri = savedAvatar,
+            targetExam = savedExam,
+            dailyWordGoal = savedGoal,
+            bio = savedBio
+        )
+    }
+
     private fun loadSavedUserSession(): UserSession {
-        val savedName = profilePrefs.getString("display_name", "User #1235") ?: "User #1235"
+        val fbUser = firebaseAuthManager.currentUser
+        if (fbUser != null) {
+            return buildSessionFromFirebaseUser(fbUser)
+        }
+        val method = profilePrefs.getString("auth_method", "guest") ?: "guest"
+        val savedEmail = profilePrefs.getString("auth_email", null)?.takeIf { it.isNotBlank() }
+        val savedPhone = profilePrefs.getString("auth_phone", "") ?: ""
+        val defaultName = when (method) {
+            "email" -> savedEmail?.substringBefore("@")?.ifBlank { "Learner" } ?: "Learner"
+            "phone" -> savedPhone.ifBlank { "Phone User" }
+            "google" -> "Google User"
+            else -> "Guest"
+        }
+        val savedName = profilePrefs.getString("display_name", defaultName)?.takeIf { it.isNotBlank() } ?: defaultName
         var savedAvatar = profilePrefs.getString("avatar_uri", null)
         if (savedAvatar.isNullOrBlank()) {
             val localAvatar = java.io.File(getApplication<Application>().filesDir, "profile_avatar.jpg")
@@ -36,11 +555,14 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         val savedGoal = profilePrefs.getInt("daily_goal", 20)
         val savedBio = profilePrefs.getString("bio", "Aiming for GRE 330+ and IELTS 8.0") ?: "Aiming for GRE 330+ and IELTS 8.0"
         return UserSession(
-            userId = "1235",
-            email = "user1235@memorizer.app",
+            userId = "guest_local",
+            email = savedEmail,
+            phoneNumber = savedPhone,
             displayName = savedName,
-            isGuest = false,
+            isGuest = true,
             isGoogleUser = false,
+            isAdmin = false,
+            authMethod = "guest",
             avatarUri = savedAvatar,
             targetExam = savedExam,
             dailyWordGoal = savedGoal,
@@ -49,10 +571,15 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun reloadProfileFromStorage() {
-        _currentUser.value = loadSavedUserSession()
+        val fbUser = firebaseAuthManager.currentUser
+        if (fbUser != null) {
+            _currentUser.value = buildSessionFromFirebaseUser(fbUser)
+        } else if (profilePrefs.getBoolean("auth_has_entered", false)) {
+            _currentUser.value = loadSavedUserSession()
+        }
     }
 
-    // Navigation State: "home", "flashcard", "games", "admin", "profile", "article_reader"
+    // Navigation State: "home", "flashcard", "books", "exam", "settings", "games", "profile", "article_reader"
     private val _currentRoute = MutableStateFlow("home")
     val currentRoute: StateFlow<String> = _currentRoute.asStateFlow()
     private val routeBackStack = mutableListOf<String>()
@@ -200,8 +727,14 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+        _managedUsers.value = loadManagedUsersFromPrefs()
         refreshDriveCoursesList()
         refreshDriveQBList()
+        firebaseAuthManager.currentUser?.let { existingUser ->
+            viewModelScope.launch {
+                completeFirebaseSignIn(existingUser, existingUser.providerData.lastOrNull()?.providerId ?: "email", initialBoot = true)
+            }
+        }
     }
 
     fun toggleCourseSelection(courseId: String) {
@@ -329,7 +862,9 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                     val matching = allC.find { it.title.equals(detail.courseTitle, ignoreCase = true) } ?: allC.last()
                     selectCourse(matching.id)
                     toggleCourseSelection(matching.id)
+                    syncCourseByIdInCloud(matching.id)
                 }
+                syncCloudNow(showToast = false)
             }.onFailure { err ->
                 _statusMessage.value = "Failed to download ${item.title}: ${err.message}"
             }
@@ -384,6 +919,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                         selectCourse(courses.first().id)
                     }
                 }
+                syncCloudNow(showToast = false)
             }.onFailure { err ->
                 _statusMessage.value = "Sync failed: ${err.message}"
             }
@@ -410,6 +946,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                         selectCourse(courses.first().id)
                     }
                 }
+                syncCloudNow(showToast = false)
             }.onFailure { err ->
                 _statusMessage.value = "Batch import failed: ${err.message}"
             }
@@ -439,12 +976,17 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             _selectedCourseIds.value = curSel
             coursePrefs.edit().putStringSet("selected_course_ids", curSel).apply()
 
+            if (firebaseAuthManager.currentUser != null) {
+                firestoreSyncRepository.syncSingleCourse(course)
+            }
+
             _statusMessage.value = "Course '${course.title}' created & selected!"
             if (!initialContent.isNullOrBlank()) {
                 val uid = _currentUser.value?.userId ?: "1235"
                 val res = repository.importCourseFile(initialContent, isJson, course.id, uid)
                 res.onSuccess { count ->
                     _statusMessage.value = "Course '${course.title}' created with $count words!"
+                    syncCloudNow(showToast = false)
                 }
             }
         }
@@ -453,6 +995,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateCourseTitle(courseId: String, newTitle: String) {
         viewModelScope.launch {
             repository.updateCourseTitle(courseId, newTitle)
+            syncCourseByIdInCloud(courseId)
             _statusMessage.value = "Course renamed to '$newTitle'"
         }
     }
@@ -461,6 +1004,10 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.deleteCourse(courseId, keepProgress, uid)
+            if (firebaseAuthManager.currentUser != null) {
+                firestoreSyncRepository.deleteRemoteCourse(courseId)
+                syncProgressInCloud(uid)
+            }
             val curSel = _selectedCourseIds.value.toMutableSet()
             curSel.remove(courseId)
             _selectedCourseIds.value = curSel
@@ -602,6 +1149,9 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 coverImageUrl = coverImageUrl
             )
             activeArticle.value = saved
+            if (firebaseAuthManager.currentUser != null) {
+                firestoreSyncRepository.syncSingleArticle(saved)
+            }
             _statusMessage.value = "Article '${saved.title}' saved locally!"
         }
     }
@@ -625,6 +1175,9 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             val entities = repository.saveParsedArticlesBatch(items, activeCourseId.value)
             if (entities.isNotEmpty()) {
                 activeArticle.value = entities.first()
+                if (firebaseAuthManager.currentUser != null) {
+                    entities.forEach { firestoreSyncRepository.syncSingleArticle(it) }
+                }
                 _statusMessage.value = "${entities.size} articles imported successfully!"
             }
         }
@@ -648,6 +1201,9 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             if (entities.isNotEmpty()) {
                 repository.saveArticles(entities)
                 activeArticle.value = entities.first()
+                if (firebaseAuthManager.currentUser != null) {
+                    entities.forEach { firestoreSyncRepository.syncSingleArticle(it) }
+                }
                 _statusMessage.value = "${entities.size} articles imported successfully!"
             }
         }
@@ -688,6 +1244,9 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteArticle(id: String) {
         viewModelScope.launch {
             repository.deleteArticle(id)
+            if (firebaseAuthManager.currentUser != null) {
+                firestoreSyncRepository.deleteRemoteArticle(id)
+            }
             if (activeArticle.value?.id == id) {
                 activeArticle.value = null
             }
@@ -1024,6 +1583,22 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     val allQuestions: StateFlow<List<QuestionBankEntity>> = repository.allQuestions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // Exams State
+    val allExamCourses: StateFlow<List<ExamCourseEntity>> = repository.allExamCourses
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allExams: StateFlow<List<ExamEntity>> = repository.allExams
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allExamAttempts: StateFlow<List<ExamAttemptEntity>> = repository.allExamAttempts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isImportingExams = MutableStateFlow(false)
+    val isImportingExams: StateFlow<Boolean> = _isImportingExams.asStateFlow()
+
+    private val _examSyncUrl = MutableStateFlow(prefs.getString("exam_sync_url", "") ?: "")
+    val examSyncUrl: StateFlow<String> = _examSyncUrl.asStateFlow()
+
     // User Progress State
     val userProgress: StateFlow<UserProgressEntity?> = _currentUser.flatMapLatest { user ->
         val id = user?.userId ?: "1235"
@@ -1079,17 +1654,33 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             .apply()
 
         val current = _currentUser.value ?: UserSession(userId = "1235", displayName = displayName)
-        _currentUser.value = current.copy(
+        val updatedSession = current.copy(
             displayName = displayName,
             avatarUri = finalAvatarUri,
             targetExam = targetExam,
             dailyWordGoal = dailyGoal,
             bio = bio
         )
+        _currentUser.value = updatedSession
+        upsertManagedUserFromSession(
+            displayName = displayName,
+            email = updatedSession.email,
+            phone = updatedSession.phoneNumber,
+            authMethod = updatedSession.authMethod,
+            isAdmin = updatedSession.isAdmin,
+            dailyGoal = dailyGoal,
+            targetExam = targetExam
+        )
         _statusMessage.value = "Profile updated successfully!"
 
+        if (firebaseAuthManager.currentUser != null) {
+            viewModelScope.launch {
+                firestoreSyncRepository.updateUserProfileFields(displayName, targetExam, dailyGoal, bio)
+            }
+        }
+
         // Auto-save backup file in background so photo and profile are backed up immediately
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 val json = repository.backupManager.generateBackupJsonString(current.userId)
                 repository.backupManager.getJsonBackupFile().writeText(json)
@@ -1099,34 +1690,350 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // Auth Actions
-    fun loginWithCredentials(id: String, pass: String) {
+    // -------------------------------------------------------------------------
+    // Real Firebase Auth Actions + Guest Offline Skip
+    // -------------------------------------------------------------------------
+
+    /**
+     * Wipes all locally cached user-specific progress, study filters, cached profile/avatar,
+     * and Drive session state so switching Gmail accounts never leaks progress from A to B.
+     */
+    private suspend fun clearLocalAccountSessionState() {
+        repository.clearLocalUserProgressForAccountSwitch()
+        currentWordIndex.value = 0
+        selectedGroups.value = emptySet()
+        selectedStatuses.value = emptySet()
+        hasUserExplicitlySetStatus.value = false
+        _lastCloudSyncAt.value = 0L
+        prefs.edit().remove("last_cloud_sync_at").apply()
+        profilePrefs.edit()
+            .putBoolean("auth_has_entered", false)
+            .putBoolean("auth_is_admin", false)
+            .putString("auth_method", "")
+            .putString("auth_email", "")
+            .putString("auth_phone", "")
+            .remove("display_name")
+            .remove("avatar_uri")
+            .remove("target_exam")
+            .remove("daily_goal")
+            .remove("bio")
+            .apply()
+        try {
+            val localAvatar = java.io.File(getApplication<Application>().filesDir, "profile_avatar.jpg")
+            if (localAvatar.exists()) localAvatar.delete()
+        } catch (_: Exception) {}
+        googleDriveBackupCoordinator.onUserSignedOut()
+    }
+
+    private suspend fun completeFirebaseSignIn(
+        fbUser: FirebaseUser,
+        methodOverride: String,
+        initialBoot: Boolean = false
+    ) {
+        val previousUid = prefs.getString("last_active_user_uid", "") ?: ""
+        val isSwitchingOrFreshLogin = !initialBoot && (previousUid.isBlank() || previousUid != fbUser.uid)
+        if (isSwitchingOrFreshLogin) {
+            clearLocalAccountSessionState()
+        }
+
+        val providers = fbUser.providerData.map { it.providerId }
+        val resolvedMethod = when {
+            "google.com" in providers -> "google"
+            "phone" in providers && !fbUser.phoneNumber.isNullOrBlank() -> "phone"
+            else -> methodOverride
+        }
+        var session = buildSessionFromFirebaseUser(
+            fbUser = fbUser,
+            useStoredProfilePrefs = !isSwitchingOrFreshLogin
+        ).copy(
+            authMethod = resolvedMethod,
+            isGoogleUser = resolvedMethod == "google"
+        )
+        _isAdminEmailVerified.value = fbUser.isEmailVerified
+
+        val cloudProfileRes = firestoreSyncRepository.syncUserProfileOnLogin(
+            firebaseUser = fbUser,
+            authMethod = resolvedMethod,
+            localFallback = session
+        )
+        val outcome = cloudProfileRes.getOrNull()
+        if (outcome?.isSuspended == true) {
+            firebaseAuthManager.signOut()
+            clearLocalAccountSessionState()
+            prefs.edit().remove("last_active_user_uid").apply()
+            _currentUser.value = null
+            _loginError.value = "This account is suspended by admin"
+            _isAuthLoading.value = false
+            return
+        }
+
+        if (outcome != null) {
+            session = session.copy(
+                displayName = outcome.displayName?.takeIf { it.isNotBlank() } ?: session.displayName,
+                targetExam = outcome.targetExam?.takeIf { it.isNotBlank() } ?: session.targetExam,
+                dailyWordGoal = outcome.dailyWordGoal ?: session.dailyWordGoal,
+                bio = outcome.bio?.takeIf { it.isNotBlank() } ?: session.bio,
+                isAdmin = session.isAdmin || outcome.isAdmin
+            )
+        }
+
+        prefs.edit().putString("last_active_user_uid", fbUser.uid).apply()
+        profilePrefs.edit()
+            .putBoolean("auth_has_entered", true)
+            .putString("auth_method", resolvedMethod)
+            .putString("auth_email", session.email ?: "")
+            .putString("auth_phone", session.phoneNumber)
+            .putBoolean("auth_is_admin", session.isAdmin)
+            .putString("display_name", session.displayName)
+            .putString("target_exam", session.targetExam)
+            .putInt("daily_goal", session.dailyWordGoal)
+            .putString("bio", session.bio)
+            .apply()
+
+        _loginError.value = null
+        _loginInfo.value = null
+        _phoneVerificationId.value = null
+        phoneResendToken = null
+        _currentUser.value = session
+        if (!initialBoot) {
+            routeBackStack.clear()
+            _currentRoute.value = "home"
+        }
+
+        upsertManagedUserFromSession(
+            displayName = session.displayName,
+            email = session.email,
+            phone = session.phoneNumber,
+            authMethod = resolvedMethod,
+            isAdmin = session.isAdmin,
+            dailyGoal = session.dailyWordGoal,
+            targetExam = session.targetExam
+        )
+
+        // Sync ONLY this signed-in account's Firestore data first, then check this Gmail's Google Drive
         viewModelScope.launch {
-            val result = repository.supabaseService.loginWithCredentials(id, pass)
-            result.onSuccess { session ->
-                _currentUser.value = session
-                _statusMessage.value = "Welcome back, ${session.displayName}!"
-                repository.refreshProgressAndSync(session.userId)
+            _isSyncingCloud.value = true
+            val syncRes = firestoreSyncRepository.performFullHybridSync(appDatabase)
+            _isSyncingCloud.value = false
+            syncRes.onSuccess { summary ->
+                _lastCloudSyncAt.value = summary.syncedAt
+                prefs.edit().putLong("last_cloud_sync_at", summary.syncedAt).apply()
+            }
+            googleDriveBackupCoordinator.onUserSignedIn(
+                session = session,
+                authMethod = resolvedMethod,
+                isFreshSignIn = !initialBoot,
+                scope = viewModelScope
+            )
+        }
+        if (session.isAdmin && fbUser.isEmailVerified) {
+            refreshAdminUsersFromCloud(showFeedback = false)
+        } else if (session.isAdmin && !fbUser.isEmailVerified && !initialBoot) {
+            _statusMessage.value = "Verification link sent to ${session.email}. Verify email for cloud admin directory."
+        }
+    }
+
+    fun loginWithEmail(emailInput: String, passwordInput: String, isSignUp: Boolean) {
+        val email = emailInput.trim()
+        if (email.isBlank() || !email.contains("@")) {
+            _loginError.value = "Enter a valid email address"
+            return
+        }
+        if (passwordInput.length < 6) {
+            _loginError.value = "Password must be at least 6 characters"
+            return
+        }
+        if (_isAuthLoading.value) return
+
+        viewModelScope.launch {
+            _isAuthLoading.value = true
+            _loginError.value = null
+            _loginInfo.value = null
+            val res = if (isSignUp) {
+                firebaseAuthManager.signUpWithEmail(email, passwordInput)
+            } else {
+                firebaseAuthManager.signInWithEmail(email, passwordInput)
+            }
+            res.onSuccess { fbUser ->
+                completeFirebaseSignIn(fbUser, "email")
+                _isAuthLoading.value = false
             }.onFailure { err ->
-                _statusMessage.value = err.message ?: "Authentication failed"
+                _isAuthLoading.value = false
+                _loginError.value = err.message ?: "Email authentication failed"
             }
         }
     }
 
-    fun loginWithGoogle() {
+    fun sendPasswordReset(emailInput: String) {
+        if (_isAuthLoading.value) return
         viewModelScope.launch {
-            val result = repository.supabaseService.loginWithGoogle("Google User")
-            result.onSuccess { session ->
-                _currentUser.value = session
-                _statusMessage.value = "Signed in with Google"
-                repository.refreshProgressAndSync(session.userId)
+            _isAuthLoading.value = true
+            _loginError.value = null
+            _loginInfo.value = null
+            val res = firebaseAuthManager.sendPasswordReset(emailInput)
+            _isAuthLoading.value = false
+            res.onSuccess {
+                _loginInfo.value = "Password reset link sent to ${emailInput.trim()}"
+            }.onFailure { err ->
+                _loginError.value = err.message ?: "Failed to send reset link"
             }
         }
+    }
+
+    fun requestPhoneOtp(activity: Activity?, phoneInput: String) {
+        if (activity == null) {
+            _loginError.value = "Unable to launch verification from this context."
+            return
+        }
+        val normalized = firebaseAuthManager.normalizePhoneNumber(phoneInput)
+        if (!normalized.startsWith("+") || normalized.count { it.isDigit() } < 8) {
+            _loginError.value = "Enter a valid phone number with country code (e.g. +8801XXXXXXXXX)"
+            return
+        }
+        _isAuthLoading.value = true
+        _loginError.value = null
+        _loginInfo.value = null
+        _pendingPhoneNumber.value = normalized
+
+        firebaseAuthManager.startPhoneVerification(
+            activity = activity,
+            rawPhoneNumber = normalized,
+            resendToken = null
+        ) { event ->
+            handlePhoneVerificationEvent(event)
+        }
+    }
+
+    fun resendPhoneOtp(activity: Activity?) {
+        val phone = _pendingPhoneNumber.value
+        if (activity == null || phone.isBlank()) return
+        _isAuthLoading.value = true
+        _loginError.value = null
+        firebaseAuthManager.startPhoneVerification(
+            activity = activity,
+            rawPhoneNumber = phone,
+            resendToken = phoneResendToken
+        ) { event ->
+            handlePhoneVerificationEvent(event)
+        }
+    }
+
+    private fun handlePhoneVerificationEvent(event: PhoneVerificationEvent) {
+        when (event) {
+            is PhoneVerificationEvent.CodeSent -> {
+                _isAuthLoading.value = false
+                _phoneVerificationId.value = event.verificationId
+                phoneResendToken = event.resendToken
+                _loginInfo.value = "SMS verification code sent"
+            }
+            is PhoneVerificationEvent.AutoVerified -> {
+                viewModelScope.launch {
+                    completeFirebaseSignIn(event.user, "phone")
+                    _isAuthLoading.value = false
+                }
+            }
+            is PhoneVerificationEvent.Failed -> {
+                _isAuthLoading.value = false
+                _loginError.value = event.message
+            }
+        }
+    }
+
+    fun verifyPhoneOtp(code: String) {
+        val verId = _phoneVerificationId.value ?: return
+        if (_isAuthLoading.value) return
+        viewModelScope.launch {
+            _isAuthLoading.value = true
+            _loginError.value = null
+            val res = firebaseAuthManager.verifyPhoneOtp(verId, code)
+            res.onSuccess { fbUser ->
+                completeFirebaseSignIn(fbUser, "phone")
+                _isAuthLoading.value = false
+            }.onFailure { err ->
+                _isAuthLoading.value = false
+                _loginError.value = err.message ?: "OTP verification failed"
+            }
+        }
+    }
+
+    fun resetPhoneVerificationStep() {
+        _phoneVerificationId.value = null
+        phoneResendToken = null
+        _loginError.value = null
+        _loginInfo.value = null
+    }
+
+    fun loginWithGoogle(activity: Activity?) {
+        if (activity == null) {
+            _loginError.value = "Google Sign-In requires an active screen."
+            return
+        }
+        if (_isAuthLoading.value) return
+        viewModelScope.launch {
+            _isAuthLoading.value = true
+            _loginError.value = null
+            _loginInfo.value = null
+            when (val result = firebaseAuthManager.signInWithGoogle(activity)) {
+                is GoogleSignInResult.Success -> {
+                    completeFirebaseSignIn(result.user, "google")
+                    _isAuthLoading.value = false
+                }
+                is GoogleSignInResult.Cancelled -> {
+                    _isAuthLoading.value = false
+                }
+                is GoogleSignInResult.Error -> {
+                    _isAuthLoading.value = false
+                    _loginError.value = result.message
+                }
+            }
+        }
+    }
+
+    fun skipLoginAsGuest() {
+        profilePrefs.edit()
+            .putBoolean("auth_has_entered", true)
+            .putString("auth_method", "guest")
+            .putString("auth_email", "")
+            .putString("auth_phone", "")
+            .putBoolean("auth_is_admin", false)
+            .putString("display_name", "Guest")
+            .apply()
+        _loginError.value = null
+        _loginInfo.value = null
+        _phoneVerificationId.value = null
+        routeBackStack.clear()
+        _currentRoute.value = "home"
+        val session = loadSavedUserSession()
+        _currentUser.value = session
+    }
+
+    fun loginWithCredentials(id: String, pass: String) {
+        loginWithEmail(id, pass, isSignUp = false)
     }
 
     fun logout() {
-        _currentUser.value = null
-        _statusMessage.value = "Signed out"
+        viewModelScope.launch {
+            // Best-effort final cloud push for the outgoing account before clearing local progress
+            if (firebaseAuthManager.currentUser != null) {
+                try {
+                    withTimeoutOrNull(4000L) {
+                        firestoreSyncRepository.performFullHybridSync(appDatabase)
+                    }
+                } catch (_: Exception) {}
+            }
+            firebaseAuthManager.signOut()
+            clearLocalAccountSessionState()
+            prefs.edit().remove("last_active_user_uid").apply()
+            routeBackStack.clear()
+            _currentRoute.value = "home"
+            _loginError.value = null
+            _loginInfo.value = null
+            _phoneVerificationId.value = null
+            phoneResendToken = null
+            _isAdminEmailVerified.value = false
+            _currentUser.value = null
+            _statusMessage.value = "Signed out"
+        }
     }
 
     // Flashcard & Word Actions: Persist status across all screens (Reader, Flashcards, Quiz)
@@ -1135,6 +2042,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             val uid = _currentUser.value?.userId ?: "1235"
             // Always persist status to database immediately
             repository.updateWordStatus(wordId, status, uid)
+            syncWordByIdInCloud(wordId)
+            syncProgressInCloud(uid)
 
             val currentList = filteredWords.value
             if (currentList.isEmpty() || !currentList.any { it.id == wordId }) return@launch
@@ -1191,6 +2100,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.reportWord(wordId, isReported, reason, uid)
+            syncWordByIdInCloud(wordId)
             _statusMessage.value = if (isReported) "Word reported. Review it in Control panel." else "Report cleared."
         }
     }
@@ -1199,6 +2109,9 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.updateWord(word, uid)
+            if (firebaseAuthManager.currentUser != null) {
+                firestoreSyncRepository.syncSingleWord(word)
+            }
             _statusMessage.value = "Word '${word.word}' updated!"
         }
     }
@@ -1206,6 +2119,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateCourse(courseId: String, newTitle: String, newDescription: String? = null) {
         viewModelScope.launch {
             repository.updateCourseTitle(courseId, newTitle.trim())
+            syncCourseByIdInCloud(courseId)
             _statusMessage.value = "Course updated!"
         }
     }
@@ -1233,6 +2147,106 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // Backup & Sync
+    fun connectGoogleDriveBackup() {
+        val user = _currentUser.value
+        googleDriveBackupCoordinator.connectGoogleDrive(
+            userId = user?.userId ?: "1235",
+            accountEmail = user?.email.orEmpty(),
+            scope = viewModelScope,
+            showFeedback = { msg -> _statusMessage.value = msg }
+        )
+    }
+
+    fun dismissGoogleDriveConnectOffer() {
+        val email = _currentUser.value?.email.orEmpty()
+        googleDriveBackupCoordinator.dismissPostSignInConnectPrompt(email)
+    }
+
+    fun disconnectGoogleDriveBackup() {
+        googleDriveBackupCoordinator.disconnect { msg -> _statusMessage.value = msg }
+    }
+
+    fun setAutoDriveBackupEnabled(enabled: Boolean) {
+        googleDriveBackupCoordinator.setAutoBackupEnabled(enabled)
+    }
+
+    fun setAutoDriveRestorePromptEnabled(enabled: Boolean) {
+        googleDriveBackupCoordinator.setAutoRestorePromptEnabled(enabled)
+    }
+
+    fun backupToGoogleDriveNow() {
+        val user = _currentUser.value
+        googleDriveBackupCoordinator.backupNow(
+            userId = user?.userId ?: "1235",
+            accountEmail = user?.email.orEmpty(),
+            scope = viewModelScope,
+            showFeedback = { msg -> _statusMessage.value = msg }
+        )
+    }
+
+    fun checkGoogleDriveBackupForRestore() {
+        googleDriveBackupCoordinator.checkForRestoreManually(
+            accountEmail = _currentUser.value?.email.orEmpty(),
+            scope = viewModelScope,
+            showFeedback = { msg -> _statusMessage.value = msg }
+        )
+    }
+
+    fun confirmRestoreFromGoogleDrive(selectedDomains: Set<DriveBackupDomain>) {
+        val user = _currentUser.value
+        val uid = user?.userId ?: "1235"
+        googleDriveBackupCoordinator.confirmRestoreSelected(
+            selectedDomains = selectedDomains,
+            userId = uid,
+            accountEmail = user?.email.orEmpty(),
+            scope = viewModelScope,
+            onAfterRestore = { refreshStateAfterDriveRestore(uid) },
+            showFeedback = { msg -> _statusMessage.value = msg }
+        )
+    }
+
+    fun dismissGoogleDriveRestoreOffer() {
+        googleDriveBackupCoordinator.dismissRestoreOffer { msg -> _statusMessage.value = msg }
+    }
+
+    fun onGoogleDriveAuthResult(resultCode: Int, data: Intent?) {
+        val user = _currentUser.value
+        val uid = user?.userId ?: "1235"
+        googleDriveBackupCoordinator.onAuthResolutionResult(
+            resultCode = resultCode,
+            data = data,
+            userId = uid,
+            accountEmail = user?.email.orEmpty(),
+            scope = viewModelScope,
+            onAfterRestore = { refreshStateAfterDriveRestore(uid) },
+            showFeedback = { msg -> _statusMessage.value = msg }
+        )
+    }
+
+    fun consumePendingDriveAuthIntent() {
+        googleDriveBackupCoordinator.consumePendingAuthIntent()
+    }
+
+    private suspend fun refreshStateAfterDriveRestore(uid: String) {
+        reloadProfileFromStorage()
+        reloadAllPreferences()
+        repository.refreshProgressAndSync(uid)
+        val courses = repository.allCourses.firstOrNull() ?: emptyList()
+        val savedId = coursePrefs.getString("saved_active_course_id", "") ?: ""
+        val words = repository.allWords.firstOrNull() ?: emptyList()
+        if (courses.isNotEmpty()) {
+            val targetCourseId = if (savedId.isNotBlank() && courses.any { it.id == savedId }) {
+                savedId
+            } else {
+                courses.maxByOrNull { c ->
+                    val cWords = words.filter { it.courseId == c.id }
+                    cWords.count { it.status != "unrated" } * 20 + cWords.size
+                }?.id ?: courses.first().id
+            }
+            selectCourse(targetCourseId)
+        }
+    }
+
     fun triggerManualBackup() {
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
@@ -1378,6 +2392,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             val result = repository.importCourseFile(content, isJson, courseId, uid)
             result.onSuccess { count ->
                 _statusMessage.value = "Imported $count words into course!"
+                syncCourseByIdInCloud(courseId)
+                syncCloudNow(showToast = false)
             }.onFailure { err ->
                 _statusMessage.value = "Import failed: ${err.message}"
             }
@@ -1398,6 +2414,11 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateQuestionStatus(id: String, status: String) {
         viewModelScope.launch {
             repository.updateQuestionStatus(id, status)
+            if (firebaseAuthManager.currentUser != null) {
+                appDatabase.questionBankDao().getQuestionById(id)?.let { q ->
+                    firestoreSyncRepository.syncSingleQuestionProgress(q)
+                }
+            }
         }
     }
 
@@ -1514,6 +2535,10 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.addWord(word, uid)
+            if (firebaseAuthManager.currentUser != null) {
+                firestoreSyncRepository.syncSingleWord(word)
+                syncProgressInCloud(uid)
+            }
             _statusMessage.value = "Word '${word.word}' added!"
         }
     }
@@ -1522,6 +2547,10 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.deleteWord(id, uid)
+            if (firebaseAuthManager.currentUser != null) {
+                firestoreSyncRepository.deleteRemoteWords(listOf(id))
+                syncProgressInCloud(uid)
+            }
             _statusMessage.value = "Word removed"
         }
     }
@@ -1531,6 +2560,10 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.deleteWords(ids, uid)
+            if (firebaseAuthManager.currentUser != null) {
+                firestoreSyncRepository.deleteRemoteWords(ids)
+                syncProgressInCloud(uid)
+            }
             _statusMessage.value = "${ids.size} words deleted"
         }
     }
@@ -1540,6 +2573,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.updateGroupForWords(ids, newGroup, uid)
+            syncWordsByIdsInCloud(ids)
             _statusMessage.value = "${ids.size} words moved to group '$newGroup'"
         }
     }
@@ -1549,6 +2583,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.moveWordsToCourse(ids, newCourseId, uid)
+            syncWordsByIdsInCloud(ids)
             _statusMessage.value = "${ids.size} words moved to selected course"
         }
     }
@@ -1558,6 +2593,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.updateStatusForWords(ids, newStatus, uid)
+            syncWordsByIdsInCloud(ids)
+            syncProgressInCloud(uid)
             _statusMessage.value = "Status updated for ${ids.size} words"
         }
     }
@@ -1567,6 +2604,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val uid = _currentUser.value?.userId ?: "1235"
                 repository.recordWordQuizAnswer(wordId, isCorrect, uid)
+                syncWordByIdInCloud(wordId)
             } catch (_: Exception) {}
         }
     }
@@ -1575,6 +2613,22 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.deleteQuestionBankItem(id)
             _statusMessage.value = "Question bank item removed"
+        }
+    }
+
+    fun updateQuestionBankItem(item: QuestionBankEntity) {
+        viewModelScope.launch {
+            repository.updateQuestionBankItem(item)
+            _statusMessage.value = "Question updated"
+        }
+    }
+
+    fun renameQuestionBank(oldBankName: String, newBankName: String) {
+        val cleanNew = newBankName.trim()
+        if (cleanNew.isBlank() || cleanNew == oldBankName) return
+        viewModelScope.launch {
+            repository.renameBank(oldBankName, cleanNew)
+            _statusMessage.value = "Bank renamed to \"$cleanNew\""
         }
     }
 
@@ -1589,6 +2643,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.recordQuizResult(score, total, uid)
+            syncProgressInCloud(uid)
             _statusMessage.value = "Practice completed! Score: $score / $total"
         }
     }
@@ -1758,6 +2813,11 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateBookReadingProgress(bookId: String, page: Int) {
         viewModelScope.launch {
             bookRepository.updateReadingProgress(bookId, page)
+            if (firebaseAuthManager.currentUser != null) {
+                appDatabase.bookDao().getBookById(bookId)?.let { book ->
+                    firestoreSyncRepository.syncBookReadingProgress(book.id, book.title, page, book.totalPages)
+                }
+            }
         }
     }
 
@@ -1820,5 +2880,219 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     suspend fun findBookPassagesForQuestion(questionItem: QuizQuestionItem): List<BookPassageMatch> {
         return bookRepository.searchForMcqPassages(questionItem, maxResults = 3)
+    }
+
+    // ---------------------------------------------------------
+    // Exam Management (Excel / CSV / Google Drive)
+    // ---------------------------------------------------------
+    fun observeQuestionsForExam(examId: String): Flow<List<ExamQuestionEntity>> =
+        repository.getQuestionsForExam(examId)
+
+    suspend fun loadQuestionsForExam(examId: String): List<ExamQuestionEntity> =
+        repository.getQuestionsForExamList(examId)
+
+    fun importExamsFromBytes(bytes: ByteArray, fileName: String, replaceExisting: Boolean = false) {
+        if (_isImportingExams.value) return
+        viewModelScope.launch {
+            _isImportingExams.value = true
+            val result = repository.importExamsFromBytes(bytes, fileName, replaceExisting)
+            _isImportingExams.value = false
+            result.onSuccess { summary ->
+                val examCount = summary.exams.size
+                val qCount = summary.totalQuestions
+                val skippedNote = if (summary.skippedRows > 0) " (${summary.skippedRows} rows skipped)" else ""
+                _statusMessage.value = "Imported $examCount exam${if (examCount == 1) "" else "s"} with $qCount questions$skippedNote."
+            }.onFailure { err ->
+                _statusMessage.value = "Exam import failed: ${err.localizedMessage ?: "Unsupported file format."}"
+            }
+        }
+    }
+
+    fun importExamsFromUrl(inputUrl: String, replaceExisting: Boolean = false) {
+        if (_isImportingExams.value) return
+        val trimmed = inputUrl.trim()
+        if (trimmed.isBlank()) {
+            _statusMessage.value = "Please enter a valid Google Drive or Excel file link."
+            return
+        }
+        prefs.edit().putString("exam_sync_url", trimmed).apply()
+        _examSyncUrl.value = trimmed
+        viewModelScope.launch {
+            _isImportingExams.value = true
+            val result = repository.importExamsFromUrl(trimmed, replaceExisting)
+            _isImportingExams.value = false
+            result.onSuccess { summary ->
+                val examCount = summary.exams.size
+                val qCount = summary.totalQuestions
+                _statusMessage.value = "Synced $examCount exam${if (examCount == 1) "" else "s"} ($qCount questions) from link."
+            }.onFailure { err ->
+                _statusMessage.value = "Exam sync failed: ${err.localizedMessage ?: "Unable to read link."}"
+            }
+        }
+    }
+
+    fun deleteExam(examId: String) {
+        viewModelScope.launch {
+            repository.deleteExam(examId)
+            _statusMessage.value = "Exam deleted."
+        }
+    }
+
+    fun deleteExamCourse(courseId: String) {
+        viewModelScope.launch {
+            repository.deleteExamCourse(courseId)
+            _statusMessage.value = "Exam course deleted."
+        }
+    }
+
+    fun toggleExamCourseEnrollment(courseId: String, enrolled: Boolean) {
+        viewModelScope.launch {
+            val updated = repository.setExamCourseEnrolled(courseId, enrolled)
+            if (updated != null) {
+                firestoreSyncRepository.syncExamEnrollment(updated)
+                _statusMessage.value = if (enrolled) {
+                    "Enrolled in ${updated.title}."
+                } else {
+                    "Unenrolled from ${updated.title}."
+                }
+            }
+        }
+    }
+
+    fun updateExamStatus(examId: String, newStatus: String) {
+        viewModelScope.launch {
+            repository.updateExamStatus(examId, newStatus)
+            _statusMessage.value = "Exam moved to $newStatus."
+        }
+    }
+
+    fun clearAllExams() {
+        viewModelScope.launch {
+            repository.clearAllExams()
+            _statusMessage.value = "All exams cleared."
+        }
+    }
+
+    fun recordExamAttempt(exam: ExamEntity, attempt: ExamAttemptEntity) {
+        viewModelScope.launch {
+            val user = _currentUser.value
+            val participantName = user?.displayName?.takeIf { it.isNotBlank() && it != "Guest" }
+                ?: user?.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+                ?: "You"
+            val enriched = attempt.copy(
+                examCourseId = exam.courseId,
+                participantUid = firebaseAuthManager.currentUser?.uid ?: user?.userId ?: "local_user",
+                participantName = participantName
+            )
+            repository.recordExamAttempt(enriched)
+            val courseAttempts = repository.getAttemptsForCourseList(exam.courseId)
+            firestoreSyncRepository.syncExamAttemptAndLeaderboard(
+                exam = exam,
+                attempt = enriched,
+                participantName = participantName,
+                courseAttemptsForUser = courseAttempts
+            )
+        }
+    }
+
+    suspend fun loadExamLeaderboard(exam: ExamEntity): Pair<List<ExamLeaderboardEntry>, String?> {
+        val currentUid = firebaseAuthManager.currentUser?.uid ?: _currentUser.value?.userId ?: "local_user"
+        val currentName = _currentUser.value?.displayName?.takeIf { it.isNotBlank() && it != "Guest" }
+            ?: _currentUser.value?.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+            ?: "You"
+
+        val localRunning = allExamAttempts.value
+            .filter { it.examId == exam.id && it.isRunningAttempt }
+            .minByOrNull { it.attemptedAt }
+
+        val cloudResult = firestoreSyncRepository.fetchExamLeaderboard(exam.id)
+        val cloudEntries = cloudResult.getOrNull().orEmpty()
+        val note = when {
+            firebaseAuthManager.currentUser == null -> "Sign in with Google/Email to compare live rankings with other participants."
+            cloudResult.isFailure -> "Showing local ranking (${FirestoreErrorHandler.toUserFriendlyMessage(cloudResult.exceptionOrNull()!!, "Cloud leaderboard unavailable")})."
+            else -> null
+        }
+
+        val merged = cloudEntries.toMutableList()
+        if (localRunning != null && merged.none { it.isCurrentUser || it.userId == currentUid }) {
+            merged.add(
+                ExamLeaderboardEntry(
+                    userId = currentUid,
+                    examId = exam.id,
+                    examCourseId = exam.courseId,
+                    participantName = localRunning.participantName.ifBlank { currentName },
+                    obtainedMarks = localRunning.obtainedMarks,
+                    totalMarks = localRunning.totalMarks,
+                    correctCount = localRunning.correctCount,
+                    wrongCount = localRunning.wrongCount,
+                    skippedCount = localRunning.skippedCount,
+                    durationSecondsUsed = localRunning.durationSecondsUsed,
+                    passed = localRunning.passed,
+                    attemptedAt = localRunning.attemptedAt,
+                    isCurrentUser = true
+                )
+            )
+        }
+
+        val sorted = merged.sortedWith(
+            compareByDescending<ExamLeaderboardEntry> { it.obtainedMarks }
+                .thenBy { it.durationSecondsUsed }
+                .thenByDescending { it.correctCount }
+        )
+        return sorted to note
+    }
+
+    suspend fun loadCourseLeaderboard(courseId: String): Pair<List<ExamCourseLeaderboardEntry>, String?> {
+        val currentUid = firebaseAuthManager.currentUser?.uid ?: _currentUser.value?.userId ?: "local_user"
+        val currentName = _currentUser.value?.displayName?.takeIf { it.isNotBlank() && it != "Guest" }
+            ?: _currentUser.value?.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+            ?: "You"
+
+        val courseAttempts = repository.getAttemptsForCourseList(courseId)
+        val bestPerExam = courseAttempts
+            .groupBy { it.examId }
+            .values
+            .mapNotNull { list ->
+                list.filter { it.isRunningAttempt }.minByOrNull { it.attemptedAt }
+                    ?: list.maxByOrNull { it.obtainedMarks }
+            }
+
+        val cloudResult = firestoreSyncRepository.fetchCourseLeaderboard(courseId)
+        val cloudEntries = cloudResult.getOrNull().orEmpty()
+        val note = when {
+            firebaseAuthManager.currentUser == null -> "Sign in with Google/Email to view shared batch rankings."
+            cloudResult.isFailure -> "Showing local ranking (${FirestoreErrorHandler.toUserFriendlyMessage(cloudResult.exceptionOrNull()!!, "Cloud leaderboard unavailable")})."
+            else -> null
+        }
+
+        val merged = cloudEntries.toMutableList()
+        if (bestPerExam.isNotEmpty() && merged.none { it.isCurrentUser || it.userId == currentUid }) {
+            val totalObtained = bestPerExam.sumOf { it.obtainedMarks }
+            val totalPossible = bestPerExam.sumOf { it.totalMarks }
+            val totalAns = bestPerExam.sumOf { it.answeredCount }
+            val totalCor = bestPerExam.sumOf { it.correctCount }
+            val totalTime = bestPerExam.sumOf { it.durationSecondsUsed }
+            merged.add(
+                ExamCourseLeaderboardEntry(
+                    rank = 0,
+                    userId = currentUid,
+                    participantName = currentName,
+                    totalObtainedMarks = totalObtained,
+                    totalPossibleMarks = totalPossible,
+                    examsParticipated = bestPerExam.size,
+                    avgAccuracyPercent = if (totalAns > 0) (totalCor * 100 / totalAns) else 0,
+                    totalDurationSeconds = totalTime,
+                    isCurrentUser = true
+                )
+            )
+        }
+
+        val sorted = merged.sortedWith(
+            compareByDescending<ExamCourseLeaderboardEntry> { it.totalObtainedMarks }
+                .thenByDescending { it.avgAccuracyPercent }
+                .thenBy { it.totalDurationSeconds }
+        ).mapIndexed { idx, item -> item.copy(rank = idx + 1) }
+
+        return sorted to note
     }
 }

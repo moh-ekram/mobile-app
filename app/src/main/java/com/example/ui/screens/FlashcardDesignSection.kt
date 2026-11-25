@@ -4,9 +4,7 @@ import android.widget.Toast
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -15,13 +13,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -32,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.MinimalOptionGrid
 import com.example.ui.theme.*
 import com.example.ui.util.FlashcardDesignConfig
 import com.example.ui.util.FlashcardDesignManager
@@ -39,9 +38,7 @@ import com.example.ui.util.HapticHelper
 import kotlin.math.roundToInt
 
 /**
- * Dedicated, minimal, and highly professional settings tab for Flashcard Design.
- * Allows users to customize card styles, background colors, font sizes for every place,
- * left-right swipe transitions, and flip animations.
+ * Minimal, borderless iOS-style settings tab for Flashcard Design.
  */
 @Composable
 fun FlashcardDesignTab(
@@ -49,6 +46,7 @@ fun FlashcardDesignTab(
 ) {
     val context = LocalContext.current
     val palette = LocalAppPalette.current
+    val dividerColor = palette.border.copy(alpha = 0.45f)
     val hapticHelper = remember { HapticHelper(context) }
 
     var config by remember { mutableStateOf(FlashcardDesignManager.loadConfig(context)) }
@@ -68,73 +66,68 @@ fun FlashcardDesignTab(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .background(palette.background)
             .testTag("flashcard_design_tab"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
     ) {
-        // ----------------------------------------------------
-        // Header Row: Title & Minimal "Reset to Default" Action
-        // ----------------------------------------------------
+        // Header Row: Title & Minimal Text Reset Action
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                    .padding(bottom = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Flashcard Design",
                         fontFamily = PoppinsFontFamily,
                         fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary
                     )
                     Text(
-                        text = "Personalize colors, typography & motion",
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 11.5.sp,
+                        text = "Tap the preview card to flip",
+                        fontSize = 12.sp,
                         color = palette.textMuted
                     )
                 }
 
-                // Clean Minimal Reset Button
                 OutlinedButton(
                     onClick = {
                         hapticHelper.subtleTick()
                         val def = FlashcardDesignManager.resetToDefault(context)
                         config = def
                         isPreviewFlipped = false
-                        Toast.makeText(context, "Reset to default flashcard style", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Reset to default style", Toast.LENGTH_SHORT).show()
                     },
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, palette.border),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("reset_flashcard_design_button")
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .testTag("reset_flashcard_design_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.RestartAlt,
-                        contentDescription = "Reset to Default",
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
                         tint = IndigoPrimary,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Reset Default",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Reset",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
                         color = IndigoPrimary
                     )
                 }
             }
         }
 
-        // ----------------------------------------------------
-        // 1. Live Interactive Card Preview (Centered, Sleek)
-        // ----------------------------------------------------
+        // Live Interactive Card Preview
         item {
-            val resolvedBg = config.resolveCardBackgroundColor(palette.cardBackground)
+            val resolvedBg = config.resolveCardBackgroundColor(palette.surface)
             val previewFontFamily = when (config.fontFamilyType) {
                 "serif" -> FontFamily.Serif
                 "monospace" -> FontFamily.Monospace
@@ -143,466 +136,373 @@ fun FlashcardDesignTab(
             }
             val previewTextAlign = if (config.textAlignment == "start") TextAlign.Start else TextAlign.Center
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(156.dp)
+                    .clip(RoundedCornerShape(config.cornerRadiusDp.dp))
+                    .background(
+                        if (config.cardStyle == "gradient") {
+                            Brush.verticalGradient(listOf(resolvedBg, resolvedBg.copy(alpha = 0.85f)))
+                        } else {
+                            Brush.linearGradient(listOf(resolvedBg, resolvedBg))
+                        }
+                    )
+                    .clickable {
+                        hapticHelper.cardFlip()
+                        isPreviewFlipped = !isPreviewFlipped
+                    }
+                    .padding(18.dp)
+                    .then(
+                        when (config.flipAnimationStyle) {
+                            "flip_3d_v" -> Modifier.graphicsLayer {
+                                rotationX = previewRotation
+                                cameraDistance = 14f * density
+                            }
+                            else -> Modifier.graphicsLayer {
+                                rotationY = previewRotation
+                                cameraDistance = 14f * density
+                            }
+                        }
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                // Interactive Card
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(170.dp)
-                        .clip(RoundedCornerShape(config.cornerRadiusDp.dp))
-                        .shadow(
-                            elevation = config.cardElevationDp.dp,
-                            shape = RoundedCornerShape(config.cornerRadiusDp.dp)
+                val showFront = previewRotation <= 90f
+                if (showFront) {
+                    Column(
+                        horizontalAlignment = if (config.textAlignment == "start") Alignment.Start else Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Text(
+                            text = "WORD",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textMuted,
+                            letterSpacing = 0.8.sp
                         )
-                        .background(
-                            if (config.cardStyle == "gradient") {
-                                Brush.verticalGradient(listOf(resolvedBg, resolvedBg.copy(alpha = 0.85f)))
-                            } else {
-                                Brush.linearGradient(listOf(resolvedBg, resolvedBg))
-                            }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Ephemeral",
+                            fontFamily = previewFontFamily,
+                            fontSize = (config.place1MaxFontSize * 0.74f).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (palette.isDark && resolvedBg == Color(0xFF1E293B)) Color.White else IndigoPrimary,
+                            textAlign = previewTextAlign
                         )
-                        .border(
-                            config.borderWidthDp.dp,
-                            if (config.cardStyle == "minimal") IndigoPrimary.copy(alpha = 0.45f) else palette.cardBorder,
-                            RoundedCornerShape(config.cornerRadiusDp.dp)
-                        )
-                        .clickable {
-                            hapticHelper.cardFlip()
-                            isPreviewFlipped = !isPreviewFlipped
-                        }
-                        .padding(16.dp)
-                        .then(
-                            when (config.flipAnimationStyle) {
-                                "flip_3d_v" -> Modifier.graphicsLayer {
-                                    rotationX = previewRotation
-                                    cameraDistance = 14f * density
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = if (config.textAlignment == "start") Alignment.Start else Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                when (config.flipAnimationStyle) {
+                                    "flip_3d_v" -> Modifier.graphicsLayer { rotationX = 180f }
+                                    else -> Modifier.graphicsLayer { rotationY = 180f }
                                 }
-                                else -> Modifier.graphicsLayer {
-                                    rotationY = previewRotation
-                                    cameraDistance = 14f * density
-                                }
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val showFront = previewRotation <= 90f
-                    if (showFront) {
-                        Column(
-                            horizontalAlignment = if (config.textAlignment == "start") Alignment.Start else Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            Text(
-                                text = "PLACE 1 (WORD)",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = IndigoPrimary.copy(alpha = 0.8f),
-                                letterSpacing = 0.8.sp
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Ephemeral",
-                                fontFamily = previewFontFamily,
-                                fontSize = (config.place1MaxFontSize * 0.74f).sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (palette.isDark && resolvedBg == Color(0xFF1E293B)) Color.White else IndigoPrimary,
-                                textAlign = previewTextAlign
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Tap card to flip ↻",
-                                fontSize = 9.5.sp,
-                                color = palette.textMuted
-                            )
-                        }
-                    } else {
-                        Column(
-                            horizontalAlignment = if (config.textAlignment == "start") Alignment.Start else Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(
-                                    when (config.flipAnimationStyle) {
-                                        "flip_3d_v" -> Modifier.graphicsLayer { rotationX = 180f }
-                                        else -> Modifier.graphicsLayer { rotationY = 180f }
-                                    }
-                                )
-                        ) {
-                            Text(
-                                text = "PLACE 2 (MEANING)",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = EmeraldSuccess,
-                                letterSpacing = 0.8.sp
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Lasting for a very short time",
-                                fontFamily = previewFontFamily,
-                                fontSize = (config.place2MaxFontSize * 0.74f).sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.textPrimary,
-                                textAlign = previewTextAlign
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Place 3: Fleeting, Transient",
-                                fontFamily = previewFontFamily,
-                                fontSize = (config.place3MaxFontSize * 0.82f).sp,
-                                color = palette.textMuted,
-                                textAlign = previewTextAlign
-                            )
-                        }
+                    ) {
+                        Text(
+                            text = "MEANING",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = EmeraldSuccess,
+                            letterSpacing = 0.8.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Lasting for a very short time",
+                            fontFamily = previewFontFamily,
+                            fontSize = (config.place2MaxFontSize * 0.74f).sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                            textAlign = previewTextAlign
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Synonyms: Fleeting, Transient",
+                            fontFamily = previewFontFamily,
+                            fontSize = (config.place3MaxFontSize * 0.82f).sp,
+                            color = palette.textMuted,
+                            textAlign = previewTextAlign
+                        )
                     }
                 }
             }
+            Spacer(modifier = Modifier.height(22.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
 
-        // ----------------------------------------------------
-        // 2. Card Style & Background Color
-        // ----------------------------------------------------
+        // Style & Color
         item {
-            DesignSectionCard(
-                title = "Style & Background Color",
-                icon = Icons.Default.Palette,
-                palette = palette
+            Spacer(modifier = Modifier.height(20.dp))
+            DesignSectionHeader("STYLE & COLOR")
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Card Style Chips
                 Text(
-                    text = "Card Preset Style",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textMuted
+                    text = "Preset",
+                    fontSize = 14.sp,
+                    color = palette.textPrimary
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FlashcardDesignManager.CARD_STYLES.forEach { (key, label) ->
-                        val isSelected = config.cardStyle == key
-                        Surface(
-                            onClick = {
-                                hapticHelper.subtleTick()
-                                updateConfig(config.copy(cardStyle = key))
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) IndigoLight else palette.cardBorder.copy(alpha = 0.2f),
-                            border = BorderStroke(1.dp, if (isSelected) IndigoPrimary else palette.cardBorder),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) IndigoPrimary else palette.textPrimary
-                                )
-                            }
-                        }
-                    }
-                }
+                MinimalOptionGrid(
+                    items = FlashcardDesignManager.CARD_STYLES,
+                    columns = 3,
+                    itemLabel = { it.second },
+                    isItemSelected = { config.cardStyle == it.first },
+                    onItemClick = { (key, _) ->
+                        hapticHelper.subtleTick()
+                        updateConfig(config.copy(cardStyle = key))
+                    },
+                    minTileHeight = 40.dp
+                )
+            }
 
-                Spacer(modifier = Modifier.height(4.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
-                // Color Swatches
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = "Background Color",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textMuted
+                    fontSize = 14.sp,
+                    color = palette.textPrimary
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FlashcardDesignManager.COLOR_PRESETS.forEach { swatch ->
-                        val isSelected = config.backgroundColorHex.equals(swatch.hex, ignoreCase = true)
-                        val swatchColor = if (swatch.hex == "default") palette.cardBackground else {
-                            try { Color(android.graphics.Color.parseColor(swatch.hex)) } catch (_: Exception) { palette.cardBackground }
-                        }
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clickable {
-                                    hapticHelper.subtleTick()
-                                    updateConfig(config.copy(backgroundColorHex = swatch.hex))
-                                }
-                                .padding(vertical = 2.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor)
-                                    .border(
-                                        if (isSelected) 2.5.dp else 1.dp,
-                                        if (isSelected) IndigoPrimary else palette.cardBorder,
-                                        CircleShape
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = if (swatch.isDark) Color.White else IndigoPrimary,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = swatch.name,
-                                fontSize = 9.5.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) IndigoPrimary else palette.textMuted
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // ----------------------------------------------------
-        // 3. Maximum Font Sizes (Word, Meaning, Extra)
-        // ----------------------------------------------------
-        item {
-            DesignSectionCard(
-                title = "Place Maximum Font Sizes",
-                icon = Icons.Default.FormatSize,
-                palette = palette
-            ) {
-                // Place 1 (Front Word)
-                FontSizeSliderItem(
-                    label = "Place 1 (Front Word)",
-                    fontSizeSp = config.place1MaxFontSize,
-                    range = 18f..42f,
-                    palette = palette,
-                    onValueChange = { updateConfig(config.copy(place1MaxFontSize = it)) }
-                )
-
-                // Place 2 (Meaning / Definition)
-                FontSizeSliderItem(
-                    label = "Place 2 (Primary Meaning)",
-                    fontSizeSp = config.place2MaxFontSize,
-                    range = 14f..32f,
-                    palette = palette,
-                    onValueChange = { updateConfig(config.copy(place2MaxFontSize = it)) }
-                )
-
-                // Place 3 (Notes / Extra)
-                FontSizeSliderItem(
-                    label = "Place 3 (Extra / Synonyms)",
-                    fontSizeSp = config.place3MaxFontSize,
-                    range = 12f..24f,
-                    palette = palette,
-                    onValueChange = { updateConfig(config.copy(place3MaxFontSize = it)) }
-                )
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                // Typography & Alignment in Row
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Text Alignment",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textMuted
-                    )
+                    FlashcardDesignManager.COLOR_PRESETS.chunked(4).forEach { rowSwatches ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowSwatches.forEach { swatch ->
+                                val isSelected = config.backgroundColorHex.equals(swatch.hex, ignoreCase = true)
+                                val swatchColor = if (swatch.hex == "default") palette.surface else {
+                                    try { Color(android.graphics.Color.parseColor(swatch.hex)) } catch (_: Exception) { palette.surface }
+                                }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("center" to "Center", "start" to "Left Align").forEach { (alignKey, label) ->
-                            val isSelected = config.textAlignment == alignKey
-                            Surface(
-                                onClick = {
-                                    hapticHelper.subtleTick()
-                                    updateConfig(config.copy(textAlignment = alignKey))
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) IndigoPrimary else palette.cardBorder.copy(alpha = 0.25f),
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            hapticHelper.subtleTick()
+                                            updateConfig(config.copy(backgroundColorHex = swatch.hex))
+                                        }
+                                        .padding(vertical = 4.dp)
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(swatchColor),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = swatch.name,
+                                                tint = if (swatch.isDark) Color.White else IndigoPrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = label,
+                                        text = swatch.name,
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isSelected) Color.White else palette.textPrimary
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isSelected) IndigoPrimary else palette.textMuted
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        // ----------------------------------------------------
-        // 4. Motion & Animations (Swipe & Flip)
-        // ----------------------------------------------------
-        item {
-            DesignSectionCard(
-                title = "Motion & Animations",
-                icon = Icons.Default.Animation,
-                palette = palette
-            ) {
-                // Left-Right Swipe Style
-                Text(
-                    text = "Left-Right Swipe Animation",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textMuted
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FlashcardDesignManager.SWIPE_ANIMATIONS.forEach { (key, label) ->
-                        val isSelected = config.swipeAnimationStyle == key
-                        Surface(
-                            onClick = {
-                                hapticHelper.subtleTick()
-                                updateConfig(config.copy(swipeAnimationStyle = key))
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) IndigoLight else palette.cardBorder.copy(alpha = 0.2f),
-                            border = BorderStroke(1.dp, if (isSelected) IndigoPrimary else palette.cardBorder),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) IndigoPrimary else palette.textPrimary,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                // Card Flip Animation Style
-                Text(
-                    text = "Card Flip Animation",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textMuted
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FlashcardDesignManager.FLIP_ANIMATIONS.forEach { (key, label) ->
-                        val isSelected = config.flipAnimationStyle == key
-                        Surface(
-                            onClick = {
-                                hapticHelper.subtleTick()
-                                updateConfig(config.copy(flipAnimationStyle = key))
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) IndigoLight else palette.cardBorder.copy(alpha = 0.2f),
-                            border = BorderStroke(1.dp, if (isSelected) IndigoPrimary else palette.cardBorder),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) IndigoPrimary else palette.textPrimary,
-                                    textAlign = TextAlign.Center
-                                )
+                            repeat(4 - rowSwatches.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
 
-        // ----------------------------------------------------
-        // 5. Card Geometry & Elevation (Corner radius & Shadows)
-        // ----------------------------------------------------
+        // Typography & Alignment
         item {
-            DesignSectionCard(
-                title = "Card Geometry & Elevation",
-                icon = Icons.Default.RoundedCorner,
-                palette = palette
-            ) {
-                // Corner Radius Slider
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Corner Radius", fontSize = 12.sp, color = palette.textPrimary)
-                        Text("${config.cornerRadiusDp} dp", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
-                    }
-                    Slider(
-                        value = config.cornerRadiusDp.toFloat(),
-                        onValueChange = { updateConfig(config.copy(cornerRadiusDp = it.roundToInt())) },
-                        valueRange = 8f..36f,
-                        steps = 13,
-                        colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary)
-                    )
-                }
+            Spacer(modifier = Modifier.height(22.dp))
+            DesignSectionHeader("TYPOGRAPHY")
 
-                // Elevation Slider
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Shadow / Elevation", fontSize = 12.sp, color = palette.textPrimary)
-                        Text("${config.cardElevationDp} dp", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
+            FontSizeSliderItem(
+                label = "Word Size",
+                fontSizeSp = config.place1MaxFontSize,
+                range = 18f..42f,
+                palette = palette,
+                onValueChange = { updateConfig(config.copy(place1MaxFontSize = it)) }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            FontSizeSliderItem(
+                label = "Meaning Size",
+                fontSizeSp = config.place2MaxFontSize,
+                range = 14f..32f,
+                palette = palette,
+                onValueChange = { updateConfig(config.copy(place2MaxFontSize = it)) }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            FontSizeSliderItem(
+                label = "Extra Size",
+                fontSizeSp = config.place3MaxFontSize,
+                range = 12f..24f,
+                palette = palette,
+                onValueChange = { updateConfig(config.copy(place3MaxFontSize = it)) }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Text Alignment",
+                    fontSize = 14.sp,
+                    color = palette.textPrimary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("center" to "Center", "start" to "Left").forEach { (alignKey, label) ->
+                        val isSelected = config.textAlignment == alignKey
+                        DesignToggleButton(
+                            label = label,
+                            selected = isSelected,
+                            onClick = {
+                                hapticHelper.subtleTick()
+                                updateConfig(config.copy(textAlignment = alignKey))
+                            }
+                        )
                     }
-                    Slider(
-                        value = config.cardElevationDp.toFloat(),
-                        onValueChange = { updateConfig(config.copy(cardElevationDp = it.roundToInt())) },
-                        valueRange = 0f..10f,
-                        steps = 10,
-                        colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary)
-                    )
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
 
+        // Motion & Animations
         item {
+            Spacer(modifier = Modifier.height(22.dp))
+            DesignSectionHeader("MOTION")
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Swipe Animation",
+                    fontSize = 14.sp,
+                    color = palette.textPrimary
+                )
+                MinimalOptionGrid(
+                    items = FlashcardDesignManager.SWIPE_ANIMATIONS,
+                    columns = 2,
+                    itemLabel = { it.second },
+                    isItemSelected = { config.swipeAnimationStyle == it.first },
+                    onItemClick = { (key, _) ->
+                        hapticHelper.subtleTick()
+                        updateConfig(config.copy(swipeAnimationStyle = key))
+                    },
+                    minTileHeight = 40.dp
+                )
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Flip Animation",
+                    fontSize = 14.sp,
+                    color = palette.textPrimary
+                )
+                MinimalOptionGrid(
+                    items = FlashcardDesignManager.FLIP_ANIMATIONS,
+                    columns = 2,
+                    itemLabel = { it.second },
+                    isItemSelected = { config.flipAnimationStyle == it.first },
+                    onItemClick = { (key, _) ->
+                        hapticHelper.subtleTick()
+                        updateConfig(config.copy(flipAnimationStyle = key))
+                    },
+                    minTileHeight = 40.dp
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+        }
+
+        // Geometry
+        item {
+            Spacer(modifier = Modifier.height(22.dp))
+            DesignSectionHeader("GEOMETRY")
+
+            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Corner Radius", fontSize = 14.sp, color = palette.textPrimary)
+                    Text("${config.cornerRadiusDp} dp", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
+                }
+                Slider(
+                    value = config.cornerRadiusDp.toFloat(),
+                    onValueChange = { updateConfig(config.copy(cornerRadiusDp = it.roundToInt())) },
+                    valueRange = 8f..36f,
+                    steps = 13,
+                    colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary)
+                )
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Elevation", fontSize = 14.sp, color = palette.textPrimary)
+                    Text("${config.cardElevationDp} dp", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
+                }
+                Slider(
+                    value = config.cardElevationDp.toFloat(),
+                    onValueChange = { updateConfig(config.copy(cardElevationDp = it.roundToInt())) },
+                    valueRange = 0f..10f,
+                    steps = 10,
+                    colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary)
+                )
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
 
-/**
- * Retained for backwards compatibility if referenced elsewhere.
- */
 @Composable
 fun FlashcardDesignSection(
     modifier: Modifier = Modifier
@@ -611,54 +511,17 @@ fun FlashcardDesignSection(
 }
 
 @Composable
-private fun DesignSectionCard(
-    title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    palette: AppPalette,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = palette.surface),
-        border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(IndigoLight),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = IndigoPrimary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-                Text(
-                    text = title,
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.textPrimary
-                )
-            }
-
-            content()
-        }
-    }
+private fun DesignSectionHeader(title: String) {
+    val palette = LocalAppPalette.current
+    Text(
+        text = title,
+        fontFamily = PoppinsFontFamily,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.8.sp,
+        color = palette.textMuted,
+        modifier = Modifier.padding(bottom = 6.dp)
+    )
 }
 
 @Composable
@@ -669,21 +532,14 @@ private fun FontSizeSliderItem(
     palette: AppPalette,
     onValueChange: (Int) -> Unit
 ) {
-    Column {
+    Column(modifier = Modifier.padding(vertical = 8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(label, fontSize = 12.sp, color = palette.textPrimary)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(IndigoLight)
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Text("$fontSizeSp sp", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
-            }
+            Text(label, fontSize = 14.sp, color = palette.textPrimary)
+            Text("$fontSizeSp sp", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
         }
         Slider(
             value = fontSizeSp.toFloat(),
@@ -694,3 +550,36 @@ private fun FontSizeSliderItem(
         )
     }
 }
+
+@Composable
+private fun DesignToggleButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalAppPalette.current
+    if (selected) {
+        Button(
+            onClick = onClick,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = IndigoPrimary,
+                contentColor = Color.White
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.heightIn(min = 40.dp)
+        ) {
+            Text(text = label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.heightIn(min = 40.dp)
+        ) {
+            Text(text = label, fontSize = 12.5.sp, color = palette.textSecondary)
+        }
+    }
+}
+
