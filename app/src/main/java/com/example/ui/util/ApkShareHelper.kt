@@ -14,6 +14,12 @@ import java.text.DecimalFormat
 
 object ApkShareHelper {
 
+    @Volatile
+    private var cachedApkSizeFormatted: String? = null
+
+    @Volatile
+    private var cachedAppVersion: String? = null
+
     fun getApkFile(context: Context): File? {
         return try {
             val sourceDir = context.applicationInfo?.sourceDir
@@ -27,15 +33,19 @@ object ApkShareHelper {
     }
 
     fun getApkFileSizeFormatted(context: Context): String {
+        cachedApkSizeFormatted?.let { return it }
         val file = getApkFile(context) ?: return "N/A"
         val bytes = file.length()
         if (bytes <= 0) return "N/A"
         val mb = bytes.toDouble() / (1024.0 * 1024.0)
-        return DecimalFormat("#,##0.0").format(mb) + " MB"
+        val formatted = DecimalFormat("#,##0.0").format(mb) + " MB"
+        cachedApkSizeFormatted = formatted
+        return formatted
     }
 
     fun getAppVersion(context: Context): String {
-        return try {
+        cachedAppVersion?.let { return it }
+        val resolved = try {
             val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.packageManager.getPackageInfo(context.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0))
             } else {
@@ -46,6 +56,8 @@ object ApkShareHelper {
         } catch (_: Exception) {
             "1.0"
         }
+        cachedAppVersion = resolved
+        return resolved
     }
 
     suspend fun shareApkFile(context: Context): Result<Unit> = withContext(Dispatchers.IO) {

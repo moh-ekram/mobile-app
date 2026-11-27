@@ -814,16 +814,22 @@ private fun GeneralSettingsTab(
             val activeCourse = remember(courses, activeCourseId) {
                 courses.firstOrNull { it.id == activeCourseId } ?: courses.firstOrNull()
             }
-            val activeCourseWords = remember(words, activeCourse) {
-                if (activeCourse == null) {
-                    words
-                } else {
-                    val matched = words.filter { it.courseId == activeCourse.id }
-                    matched.ifEmpty { words }
+            val availablePlaces by produceState(
+                initialValue = remember(activeCourse?.id, activeCourse?.columnHeadersJson) {
+                    resolveAvailablePlacesForCourse(activeCourse, emptyList())
+                },
+                key1 = activeCourse?.id,
+                key2 = activeCourse?.columnHeadersJson,
+                key3 = words.size
+            ) {
+                value = withContext(Dispatchers.Default) {
+                    val activeWords = if (activeCourse == null) {
+                        words
+                    } else {
+                        words.filter { it.courseId == activeCourse.id }.ifEmpty { words }
+                    }
+                    resolveAvailablePlacesForCourse(activeCourse, activeWords)
                 }
-            }
-            val availablePlaces = remember(activeCourse, activeCourseWords) {
-                resolveAvailablePlacesForCourse(activeCourse, activeCourseWords)
             }
             val labelByPlace = remember(availablePlaces) {
                 availablePlaces.associate { it.placeNumber to it.label }
@@ -4016,8 +4022,12 @@ private fun ShareAppApkCard(
     var uploadErrorMessage by remember { mutableStateOf<String?>(null) }
     var pendingDriveTarget by remember { mutableStateOf<PendingDriveUploadTarget?>(null) }
 
-    val appVersion = remember { ApkShareHelper.getAppVersion(context) }
-    val apkSize = remember { ApkShareHelper.getApkFileSizeFormatted(context) }
+    val appVersion by produceState(initialValue = "1.0") {
+        value = withContext(Dispatchers.IO) { ApkShareHelper.getAppVersion(context) }
+    }
+    val apkSize by produceState(initialValue = "...") {
+        value = withContext(Dispatchers.IO) { ApkShareHelper.getApkFileSizeFormatted(context) }
+    }
 
     fun formatBytesMb(bytes: Long): String {
         val mb = bytes.toDouble() / (1024.0 * 1024.0)

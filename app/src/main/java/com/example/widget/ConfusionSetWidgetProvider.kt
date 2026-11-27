@@ -248,8 +248,17 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
                     val selectedTags = getSelectedTagFilters(context)
                     val hasExplicitFilters = selectedCourseIds.isNotEmpty() || selectedTags.isNotEmpty()
 
-                    // 1. Fetch confusion groups from cache when unfiltered, or compute/filter using widget's own filters
+                    val db = AppDatabase.getDatabase(context)
+                    val allowedWords = com.example.data.firebase.AdminVisibilityPrefsStore.filterAllowedWords(
+                        context = context,
+                        words = db.vocabularyDao().getAllWordsList()
+                    )
+                    val allowedWordIds = allowedWords.map { it.id }.toSet()
+
+                    // 1. Fetch confusion groups from cache and enforce Admin active-course visibility
                     val cachedGroups = ConfusionSetCacheManager.getCachedGroupsForWidget(context)
+                        .filter { grp -> grp.words.isNotEmpty() && grp.words.all { it.wordEntity.id in allowedWordIds } }
+
                     var groups = if (!hasExplicitFilters) {
                         cachedGroups
                     } else {
@@ -265,14 +274,12 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
                         }
                     }
 
-                    if (groups.isEmpty()) {
-                        val db = AppDatabase.getDatabase(context)
-                        val allWords = db.vocabularyDao().getAllWordsList()
+                    if (groups.isEmpty() && allowedWords.size >= 2) {
                         val courseWords = if (selectedCourseIds.isNotEmpty()) {
-                            val cf = allWords.filter { it.courseId in selectedCourseIds }
-                            if (cf.isNotEmpty()) cf else allWords
+                            val cf = allowedWords.filter { it.courseId in selectedCourseIds }
+                            if (cf.isNotEmpty()) cf else allowedWords
                         } else {
-                            allWords
+                            allowedWords
                         }
                         val filteredWords = if (selectedTags.isNotEmpty()) {
                             val tf = courseWords.filter { w ->
@@ -300,45 +307,38 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
                     }
 
                     if (groups.isEmpty()) {
-                        groups = listOf(
-                            ConfusionSimilarityEngine.ConfusionGroup(
-                                id = "sample_1",
-                                words = listOf(
-                                    ConfusionSimilarityEngine.ConfusionWordItem(
-                                        wordEntity = com.example.data.model.VocabularyWordEntity(
-                                            id = "s1",
-                                            word = "Principal",
-                                            meaning = "Most important; head of a school",
-                                            courseId = "default",
-                                            status = "know"
-                                        ),
-                                        place1 = "Principal",
-                                        place2 = "Most important; head of a school",
-                                        place3 = "Chief, Head",
-                                        comparedRawValue = "Principal",
-                                        comparedNormalized = "principal"
-                                    ),
-                                    ConfusionSimilarityEngine.ConfusionWordItem(
-                                        wordEntity = com.example.data.model.VocabularyWordEntity(
-                                            id = "s2",
-                                            word = "Principle",
-                                            meaning = "Fundamental truth, moral rule or law",
-                                            courseId = "default",
-                                            status = "confusion"
-                                        ),
-                                        place1 = "Principle",
-                                        place2 = "Fundamental truth, moral rule or law",
-                                        place3 = "Rule, Canon",
-                                        comparedRawValue = "Principle",
-                                        comparedNormalized = "principle"
-                                    )
-                                ),
-                                avgSimilarity = 90.0,
-                                maxSimilarity = 90.0,
-                                representativeReason = "Similar spelling",
-                                pairs = emptyList()
-                            )
+                        val palette = DailyVocabWidgetProvider.resolveSurfacePaletteForTheme(context, getWidgetTheme(context))
+                        val emptyViews = RemoteViews(context.packageName, R.layout.widget_confusion_set)
+                        emptyViews.setTextViewText(R.id.widget_c_badge, "Similar Words")
+                        emptyViews.setTextViewText(R.id.widget_c_match_score, "")
+                        emptyViews.setTextViewText(R.id.widget_c_group_info, "0/0")
+                        applySurfaceTheme(emptyViews, palette)
+                        emptyViews.setViewVisibility(R.id.widget_c_word1_container, View.VISIBLE)
+                        emptyViews.setTextViewText(R.id.widget_c_word1_title, "No Active Course")
+                        emptyViews.setViewVisibility(R.id.widget_c_word1_dot, View.GONE)
+                        emptyViews.setViewVisibility(R.id.widget_c_word1_meaning, View.VISIBLE)
+                        emptyViews.setTextViewText(
+                            R.id.widget_c_word1_meaning,
+                            "Open Memorizer to enroll in an active Admin course."
                         )
+                        emptyViews.setViewVisibility(R.id.widget_c_divider_1, View.GONE)
+                        emptyViews.setViewVisibility(R.id.widget_c_word2_container, View.GONE)
+                        emptyViews.setViewVisibility(R.id.widget_c_divider_2, View.GONE)
+                        emptyViews.setViewVisibility(R.id.widget_c_word3_container, View.GONE)
+
+                        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            putExtra("target_route", "confusion_set")
+                        }
+                        val openAppPendingIntent = PendingIntent.getActivity(
+                            context,
+                            101,
+                            openAppIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        emptyViews.setOnClickPendingIntent(R.id.widget_c_root, openAppPendingIntent)
+                        appWidgetManager.updateAppWidget(appWidgetId, emptyViews)
+                        return@launch
                     }
 
                     // 2. Select group: sequential if direction != 0, else random
@@ -479,18 +479,15 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
                         val palette = DailyVocabWidgetProvider.resolveSurfacePaletteForTheme(context, getWidgetTheme(context))
                         val fallbackViews = RemoteViews(context.packageName, R.layout.widget_confusion_set)
                         fallbackViews.setTextViewText(R.id.widget_c_badge, "Similar Words")
-                        fallbackViews.setTextViewText(R.id.widget_c_match_score, " · 90%")
-                        fallbackViews.setTextViewText(R.id.widget_c_group_info, "1/1")
+                        fallbackViews.setTextViewText(R.id.widget_c_match_score, "")
+                        fallbackViews.setTextViewText(R.id.widget_c_group_info, "0/0")
                         applySurfaceTheme(fallbackViews, palette)
                         fallbackViews.setViewVisibility(R.id.widget_c_word1_container, View.VISIBLE)
-                        fallbackViews.setTextViewText(R.id.widget_c_word1_title, "Principal")
-                        fallbackViews.setInt(R.id.widget_c_word1_dot, "setColorFilter", Color.parseColor("#34C759"))
-                        fallbackViews.setTextViewText(R.id.widget_c_word1_meaning, "Most important; head of a school")
-                        fallbackViews.setViewVisibility(R.id.widget_c_divider_1, View.VISIBLE)
-                        fallbackViews.setViewVisibility(R.id.widget_c_word2_container, View.VISIBLE)
-                        fallbackViews.setTextViewText(R.id.widget_c_word2_title, "Principle")
-                        fallbackViews.setInt(R.id.widget_c_word2_dot, "setColorFilter", Color.parseColor("#FF9F0A"))
-                        fallbackViews.setTextViewText(R.id.widget_c_word2_meaning, "Fundamental truth, moral rule or law")
+                        fallbackViews.setTextViewText(R.id.widget_c_word1_title, "No Active Course")
+                        fallbackViews.setViewVisibility(R.id.widget_c_word1_dot, View.GONE)
+                        fallbackViews.setTextViewText(R.id.widget_c_word1_meaning, "Open Memorizer to enroll in an active Admin course.")
+                        fallbackViews.setViewVisibility(R.id.widget_c_divider_1, View.GONE)
+                        fallbackViews.setViewVisibility(R.id.widget_c_word2_container, View.GONE)
                         fallbackViews.setViewVisibility(R.id.widget_c_divider_2, View.GONE)
                         fallbackViews.setViewVisibility(R.id.widget_c_word3_container, View.GONE)
 

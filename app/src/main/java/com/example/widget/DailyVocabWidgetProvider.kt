@@ -538,7 +538,10 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
 
                     val allCourses = db.courseDao().getAllCoursesList()
                     val courseMap = allCourses.associateBy { it.id }
-                    val allWords = db.vocabularyDao().getAllWordsList()
+                    val allWords = com.example.data.firebase.AdminVisibilityPrefsStore.filterAllowedWords(
+                        context = context,
+                        words = db.vocabularyDao().getAllWordsList()
+                    )
 
                     val courseWords = if (selectedCourseIds.isNotEmpty()) {
                         val filtered = allWords.filter { it.courseId in selectedCourseIds }
@@ -563,8 +566,7 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
                     val finalCandidates = when {
                         filteredByTag.isNotEmpty() -> filteredByTag
                         courseWords.isNotEmpty() -> courseWords
-                        allWords.isNotEmpty() -> allWords
-                        else -> com.example.data.repository.SampleData.sampleWords
+                        else -> allWords
                     }
 
                     // Cycle according to direction (-1 = prev, 1 = next, 0 = keep current / default)
@@ -597,10 +599,14 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
                     val displayCourse = if (word != null) {
                         com.example.ui.components.capitalizeEachWord(courseMap[word.courseId]?.title ?: "Vocabulary")
                     } else {
-                        "Vocabulary"
+                        "Memorizer"
                     }
 
-                    val (displayPlace1, displayPlace2) = extractPlace1AndPlace2(word)
+                    val (displayPlace1, displayPlace2) = if (word != null) {
+                        extractPlace1AndPlace2(word)
+                    } else {
+                        "No Active Course" to "Open Memorizer to enroll in an active Admin course"
+                    }
                     val statusDotColor = getWordStatusColorInt(word?.status)
 
                     // Top: Quiet course label + status dot; status tag badge hidden
@@ -613,7 +619,7 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
                     // Place 2 (Meaning) with gentle fade transition
                     views.setTextViewText(R.id.widget_word_meaning, displayPlace2)
                     val delaySec = prefs.getFloat(KEY_PLACE2_DELAY_SECONDS, 1.0f)
-                    val shouldRevealNow = forceRevealMeaning || delaySec <= 0f
+                    val shouldRevealNow = word == null || forceRevealMeaning || delaySec <= 0f
 
                     if (shouldRevealNow) {
                         views.setDisplayedChild(R.id.widget_meaning_flipper, 1)
@@ -681,9 +687,9 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
                     try {
                         val palette = resolveSurfacePalette(context)
                         val views = RemoteViews(context.packageName, R.layout.widget_daily_vocab)
-                        views.setTextViewText(R.id.widget_course_title, "Vocabulary")
-                        views.setTextViewText(R.id.widget_word_title, "Ephemeral")
-                        views.setTextViewText(R.id.widget_word_meaning, "Lasting for a very short time; fleeting or transient.")
+                        views.setTextViewText(R.id.widget_course_title, "Memorizer")
+                        views.setTextViewText(R.id.widget_word_title, "No Active Course")
+                        views.setTextViewText(R.id.widget_word_meaning, "Open Memorizer to enroll in an active Admin course")
                         views.setViewVisibility(R.id.widget_badge, View.GONE)
                         views.setDisplayedChild(R.id.widget_meaning_flipper, 1)
                         views.setViewVisibility(R.id.widget_word_example, View.GONE)

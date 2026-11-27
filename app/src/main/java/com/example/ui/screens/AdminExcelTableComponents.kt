@@ -705,69 +705,21 @@ fun AdminCourseDetailPopup(
     onDismiss: () -> Unit,
     onSelectCourse: (String) -> Unit,
     onManageWords: (String) -> Unit,
-    onUpdateCourse: (String, String, String?) -> Unit,
     onDeleteCourse: (String, Boolean) -> Unit
 ) {
     val palette = LocalAppPalette.current
-    var isEditing by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var editTitle by remember(course.id, course.title) { mutableStateOf(course.title) }
-    var editDesc by remember(course.id, course.description) { mutableStateOf(course.description.orEmpty()) }
     val masteryPct = if (wordCount > 0) (masteredCount * 100 / wordCount) else 0
 
     AdminCompactDetailDialog(
         title = course.title,
-        subtitle = if (isEditing) "Editing course details" else "Created ${formatCompactDate(course.createdAt)}",
+        subtitle = "Added ${formatCompactDate(course.createdAt)}",
         badgeText = if (isActive) "Active" else "Idle",
         badgeColor = if (isActive) EmeraldSuccess else palette.textMuted,
         onDismiss = onDismiss,
         testTag = "admin_course_detail_popup"
     ) {
-        if (isEditing) {
-            OutlinedTextField(
-                value = editTitle,
-                onValueChange = { editTitle = it },
-                label = { Text("Course Title", fontSize = 11.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = editDesc,
-                onValueChange = { editDesc = it },
-                label = { Text("Description (Optional)", fontSize = 11.5.sp) },
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CompactPopupButton(
-                    label = "Cancel",
-                    onClick = { isEditing = false },
-                    tint = palette.textMuted,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = {
-                        if (editTitle.isNotBlank()) {
-                            onUpdateCourse(course.id, editTitle.trim(), editDesc.trim().ifBlank { null })
-                            isEditing = false
-                            onDismiss()
-                        }
-                    },
-                    enabled = editTitle.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp)
-                ) {
-                    Text("Save Changes", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        } else {
-            PopupStatStrip(
+        PopupStatStrip(
                 items = listOf(
                     "Words" to "$wordCount",
                     "Mastered" to "$masteredCount ($masteryPct%)",
@@ -856,27 +808,14 @@ fun AdminCourseDetailPopup(
                         testTag = "popup_course_words_btn"
                     )
                 }
-                Row(
+                CompactPopupButton(
+                    label = "Remove",
+                    onClick = { confirmDelete = true },
+                    tint = Color(0xFFDC2626),
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CompactPopupButton(
-                        label = "Edit / Rename",
-                        onClick = { isEditing = true },
-                        tint = palette.textPrimary,
-                        modifier = Modifier.weight(1f),
-                        testTag = "popup_course_edit_btn"
-                    )
-                    CompactPopupButton(
-                        label = "Delete",
-                        onClick = { confirmDelete = true },
-                        tint = Color(0xFFDC2626),
-                        modifier = Modifier.weight(1f),
-                        testTag = "popup_course_delete_btn"
-                    )
-                }
+                    testTag = "popup_course_delete_btn"
+                )
             }
-        }
     }
 }
 
@@ -898,12 +837,9 @@ fun AdminBankDetailPopup(
     summary: QbBankSummaryRow,
     onDismiss: () -> Unit,
     onViewQuestions: (String) -> Unit,
-    onRenameBank: (oldName: String, newName: String) -> Unit,
     onDeleteBank: (String) -> Unit
 ) {
     val palette = LocalAppPalette.current
-    var isRenaming by remember { mutableStateOf(false) }
-    var newName by remember(summary.bankName) { mutableStateOf(summary.bankName) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     AdminCompactDetailDialog(
@@ -914,43 +850,7 @@ fun AdminBankDetailPopup(
         onDismiss = onDismiss,
         testTag = "admin_bank_detail_popup"
     ) {
-        if (isRenaming) {
-            OutlinedTextField(
-                value = newName,
-                onValueChange = { newName = it },
-                label = { Text("New Bank Name", fontSize = 11.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CompactPopupButton(
-                    label = "Cancel",
-                    onClick = { isRenaming = false },
-                    tint = palette.textMuted,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = {
-                        if (newName.isNotBlank() && newName.trim() != summary.bankName) {
-                            onRenameBank(summary.bankName, newName.trim())
-                            onDismiss()
-                        }
-                    },
-                    enabled = newName.isNotBlank() && newName.trim() != summary.bankName,
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp)
-                ) {
-                    Text("Save Name", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        } else {
-            PopupStatStrip(
+        PopupStatStrip(
                 items = listOf(
                     "Total" to "${summary.totalCount}",
                     "Known" to "${summary.knownCount}",
@@ -1004,27 +904,14 @@ fun AdminBankDetailPopup(
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "popup_bank_view_questions_btn"
                 )
-                Row(
+                CompactPopupButton(
+                    label = "Remove Bank Offline",
+                    onClick = { confirmDelete = true },
+                    tint = Color(0xFFDC2626),
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CompactPopupButton(
-                        label = "Rename Bank",
-                        onClick = { isRenaming = true },
-                        tint = palette.textPrimary,
-                        modifier = Modifier.weight(1f),
-                        testTag = "popup_bank_rename_btn"
-                    )
-                    CompactPopupButton(
-                        label = "Delete Bank",
-                        onClick = { confirmDelete = true },
-                        tint = Color(0xFFDC2626),
-                        modifier = Modifier.weight(1f),
-                        testTag = "popup_bank_delete_btn"
-                    )
-                }
+                    testTag = "popup_bank_delete_btn"
+                )
             }
-        }
     }
 }
 
@@ -1036,22 +923,11 @@ fun AdminBankDetailPopup(
 fun AdminQuestionDetailPopup(
     question: QuestionBankEntity,
     onDismiss: () -> Unit,
-    onUpdateQuestion: (QuestionBankEntity) -> Unit,
     onUpdateStatus: (id: String, status: String) -> Unit,
     onDeleteQuestion: (String) -> Unit
 ) {
     val palette = LocalAppPalette.current
-    var isEditing by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-
-    var qText by remember(question.id) { mutableStateOf(question.question) }
-    var opt1 by remember(question.id) { mutableStateOf(question.opt1) }
-    var opt2 by remember(question.id) { mutableStateOf(question.opt2) }
-    var opt3 by remember(question.id) { mutableStateOf(question.opt3) }
-    var opt4 by remember(question.id) { mutableStateOf(question.opt4) }
-    var answer by remember(question.id) { mutableStateOf(question.answer) }
-    var explanation by remember(question.id) { mutableStateOf(question.explanation.orEmpty()) }
-    var bankName by remember(question.id) { mutableStateOf(question.bankName) }
 
     val statusColor = when (question.status) {
         "know" -> EmeraldSuccess
@@ -1061,7 +937,7 @@ fun AdminQuestionDetailPopup(
     }
 
     AdminCompactDetailDialog(
-        title = if (isEditing) "Edit Question" else question.bankName.ifBlank { "Question" },
+        title = question.bankName.ifBlank { "Question" },
         subtitle = listOfNotNull(
             question.filter1?.takeIf { it.isNotBlank() },
             question.filter2?.takeIf { it.isNotBlank() },
@@ -1072,104 +948,6 @@ fun AdminQuestionDetailPopup(
         onDismiss = onDismiss,
         testTag = "admin_question_detail_popup"
     ) {
-        if (isEditing) {
-            OutlinedTextField(
-                value = qText,
-                onValueChange = { qText = it },
-                label = { Text("Question", fontSize = 11.5.sp) },
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = opt1,
-                onValueChange = { opt1 = it },
-                label = { Text("Option A", fontSize = 11.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = opt2,
-                onValueChange = { opt2 = it },
-                label = { Text("Option B", fontSize = 11.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = opt3,
-                onValueChange = { opt3 = it },
-                label = { Text("Option C", fontSize = 11.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = opt4,
-                onValueChange = { opt4 = it },
-                label = { Text("Option D", fontSize = 11.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = answer,
-                onValueChange = { answer = it },
-                label = { Text("Correct Answer", fontSize = 11.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = explanation,
-                onValueChange = { explanation = it },
-                label = { Text("Explanation (Optional)", fontSize = 11.5.sp) },
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = bankName,
-                onValueChange = { bankName = it },
-                label = { Text("Bank Name", fontSize = 11.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CompactPopupButton(
-                    label = "Cancel",
-                    onClick = { isEditing = false },
-                    tint = palette.textMuted,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = {
-                        if (qText.isNotBlank()) {
-                            onUpdateQuestion(
-                                question.copy(
-                                    question = qText.trim(),
-                                    opt1 = opt1.trim(),
-                                    opt2 = opt2.trim(),
-                                    opt3 = opt3.trim(),
-                                    opt4 = opt4.trim(),
-                                    answer = answer.trim(),
-                                    explanation = explanation.trim().ifBlank { null },
-                                    bankName = bankName.trim().ifBlank { "General QB" }
-                                )
-                            )
-                            isEditing = false
-                            onDismiss()
-                        }
-                    },
-                    enabled = qText.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp)
-                ) {
-                    Text("Save", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        } else {
             if (!question.stem.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
@@ -1334,28 +1112,14 @@ fun AdminQuestionDetailPopup(
                     }
                 }
             } else {
-                Row(
+                CompactPopupButton(
+                    label = "Remove",
+                    onClick = { confirmDelete = true },
+                    tint = Color(0xFFDC2626),
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CompactPopupButton(
-                        label = "Edit Question",
-                        onClick = { isEditing = true },
-                        filled = true,
-                        tint = IndigoPrimary,
-                        modifier = Modifier.weight(1f),
-                        testTag = "popup_question_edit_btn"
-                    )
-                    CompactPopupButton(
-                        label = "Delete",
-                        onClick = { confirmDelete = true },
-                        tint = Color(0xFFDC2626),
-                        modifier = Modifier.weight(1f),
-                        testTag = "popup_question_delete_btn"
-                    )
-                }
+                    testTag = "popup_question_delete_btn"
+                )
             }
-        }
     }
 }
 

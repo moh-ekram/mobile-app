@@ -1,11 +1,7 @@
 package com.example.ui.screens
 
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -24,12 +20,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.firebase.AdminVisibilityFilter
+import com.example.data.firebase.AdminVisibilityPrefsStore
+import com.example.data.firebase.RemoteExamCourseItem
 import com.example.data.model.ExamAttemptEntity
 import com.example.data.model.ExamCodec
 import com.example.data.model.ExamCourseEntity
@@ -37,7 +35,6 @@ import com.example.data.model.ExamCourseLeaderboardEntry
 import com.example.data.model.ExamEntity
 import com.example.data.model.ExamLeaderboardEntry
 import com.example.data.model.ExamQuestionEntity
-import com.example.data.parser.ExamExcelParser
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.LocalAppPalette
@@ -53,15 +50,15 @@ fun ExamScreen(
     examCourses: List<ExamCourseEntity>,
     exams: List<ExamEntity>,
     attempts: List<ExamAttemptEntity>,
-    isImporting: Boolean,
-    examSyncUrl: String,
+    catalogExamCourses: List<RemoteExamCourseItem> = emptyList(),
+    enrollingExamCourseIds: Set<String> = emptySet(),
+    isRefreshingCatalog: Boolean = false,
+    catalogLoadError: String? = null,
+    isUserSignedIn: Boolean = false,
+    onRefreshCatalog: () -> Unit = {},
+    onEnrollCatalogCourse: (RemoteExamCourseItem) -> Unit = {},
     onLoadQuestions: suspend (String) -> List<ExamQuestionEntity>,
-    onImportExcelBytes: (bytes: ByteArray, fileName: String, replaceExisting: Boolean) -> Unit,
-    onImportFromUrl: (url: String, replaceExisting: Boolean) -> Unit,
     onToggleCourseEnrollment: (courseId: String, enrolled: Boolean) -> Unit,
-    onDeleteCourse: (String) -> Unit,
-    onUpdateExamStatus: (examId: String, status: String) -> Unit,
-    onDeleteExam: (String) -> Unit,
     onRecordAttempt: (ExamEntity, ExamAttemptEntity) -> Unit,
     onLoadExamLeaderboard: suspend (ExamEntity) -> Pair<List<ExamLeaderboardEntry>, String?>,
     onLoadCourseLeaderboard: suspend (String) -> Pair<List<ExamCourseLeaderboardEntry>, String?>,
@@ -75,8 +72,6 @@ fun ExamScreen(
     var selectedCourseNav by remember { mutableStateOf<Pair<String, ExamCourseSection>?>(null) }
     var showEnrollCoursesScreen by remember { mutableStateOf(false) }
     var selectedExamForDetail by remember { mutableStateOf<ExamEntity?>(null) }
-    var showDriveSyncDialog by remember { mutableStateOf(false) }
-    var showExcelGuideDialog by remember { mutableStateOf(false) }
 
     // Full-screen session states
     var activeExam by remember { mutableStateOf<ExamEntity?>(null) }
@@ -88,56 +83,13 @@ fun ExamScreen(
         onActiveExamStateChange(activeExam != null || marksheetTarget != null || leaderboardExam != null)
     }
 
-    // Zero-permission SAF Excel / CSV file picker
-    val excelPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                var fileName = "exams_${System.currentTimeMillis()}.xlsx"
-                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIdx != -1 && cursor.moveToFirst()) {
-                        val found = cursor.getString(nameIdx)?.trim()
-                        if (!found.isNullOrBlank()) fileName = found
-                    }
-                }
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    onImportExcelBytes(bytes, fileName, false)
-                } else {
-                    Toast.makeText(context, "Selected file is empty.", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Unable to read file: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    // Export sample CSV template (opens directly in Excel / Google Sheets)
-    val templateExportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                val csv = ExamExcelParser.generateSampleTemplateCsv()
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(csv.toByteArray(Charsets.UTF_8))
-                }
-                Toast.makeText(context, "Sample Exam Course & Routine CSV saved!", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                Toast.makeText(context, "Failed to save template: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
     fun launchExam(exam: ExamEntity) {
         coroutineScope.launch {
             val loaded = onLoadQuestions(exam.id)
             if (loaded.isEmpty()) {
                 Toast.makeText(
                     context,
-                    "This exam has no questions yet. Add questions in Excel and re-import.",
+                    "This exam has no questions available yet.",
                     Toast.LENGTH_LONG
                 ).show()
             } else {
@@ -238,14 +190,6 @@ fun ExamScreen(
                     onOpenMarksheet = {
                         selectedExamForDetail = null
                         openMarksheet(detailExam)
-                    },
-                    onUpdateStatus = { newStatus ->
-                        onUpdateExamStatus(detailExam.id, newStatus)
-                        selectedExamForDetail = detailExam.copy(status = newStatus)
-                    },
-                    onDeleteExam = {
-                        onDeleteExam(detailExam.id)
-                        selectedExamForDetail = null
                     }
                 )
             }
@@ -257,25 +201,15 @@ fun ExamScreen(
     if (showEnrollCoursesScreen) {
         EnrollCoursesScreen(
             allCourses = examCourses,
+            catalogExamCourses = catalogExamCourses,
+            enrollingCourseIds = enrollingExamCourseIds,
             examsByCourse = examsByCourse,
-            isImporting = isImporting,
-            hasSavedDriveUrl = examSyncUrl.isNotBlank(),
+            isRefreshing = isRefreshingCatalog,
+            catalogLoadError = catalogLoadError,
+            isUserSignedIn = isUserSignedIn,
             onToggleEnrollment = onToggleCourseEnrollment,
-            onDeleteCourse = onDeleteCourse,
-            onImportExcelClick = {
-                excelPickerLauncher.launch(
-                    arrayOf(
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        "text/csv",
-                        "text/comma-separated-values",
-                        "application/vnd.ms-excel",
-                        "*/*"
-                    )
-                )
-            },
-            onOpenDriveSync = { showDriveSyncDialog = true },
-            onRefreshDriveCatalog = { onImportFromUrl(examSyncUrl, false) },
-            onOpenGuide = { showExcelGuideDialog = true },
+            onEnrollCatalogCourse = onEnrollCatalogCourse,
+            onRefreshCatalog = onRefreshCatalog,
             onBack = { showEnrollCoursesScreen = false }
         )
     } else {
@@ -312,54 +246,36 @@ fun ExamScreen(
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    onClick = onRefreshCatalog,
+                    enabled = !isRefreshingCatalog && isUserSignedIn,
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.surface,
+                    border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("exam_refresh_catalog_button")
                 ) {
-                    if (examSyncUrl.isNotBlank()) {
-                        Surface(
-                            onClick = { onImportFromUrl(examSyncUrl, false) },
-                            enabled = !isImporting,
-                            shape = RoundedCornerShape(10.dp),
-                            color = palette.surface,
-                            border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("exam_refresh_drive_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Sync,
-                                    contentDescription = "Refresh exams from Drive",
-                                    tint = IndigoPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = { showExcelGuideDialog = true },
-                        shape = RoundedCornerShape(10.dp),
-                        color = palette.surface,
-                        border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("exam_excel_guide_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isRefreshingCatalog) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = IndigoPrimary
+                            )
+                        } else {
                             Icon(
-                                imageVector = Icons.Default.Description,
-                                contentDescription = "Excel format guide",
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(17.dp)
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = "Refresh exam catalog",
+                                tint = IndigoPrimary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
             }
 
-            if (isImporting) {
+            if (isRefreshingCatalog || enrollingExamCourseIds.isNotEmpty()) {
                 LinearProgressIndicator(
                     color = IndigoPrimary,
                     trackColor = IndigoPrimary.copy(alpha = 0.14f),
@@ -406,7 +322,7 @@ fun ExamScreen(
                                     color = palette.textPrimary
                                 )
                                 Text(
-                                    text = "Tap the button below to enroll in available exam batches or import your Excel/Drive course files.",
+                                    text = "Tap the button below to browse active exam batches published by Admin.",
                                     fontSize = 12.5.sp,
                                     color = palette.textMuted,
                                     textAlign = TextAlign.Center,
@@ -430,7 +346,16 @@ fun ExamScreen(
 
                 // Required button directly below the Enrolled Exam Courses list
                 item {
-                    val unenrolledCount = examCourses.count { !it.isEnrolled }
+                    val links = remember(examCourses, catalogExamCourses) {
+                        AdminVisibilityPrefsStore.loadLinksForModule(context, "exam_course")
+                    }
+                    val availableCatalogCount = remember(catalogExamCourses, enrolledCourses, links) {
+                        catalogExamCourses.count { remote ->
+                            enrolledCourses.none { local ->
+                                AdminVisibilityFilter.matchesExamCourse(local, links[local.id], remote)
+                            }
+                        }
+                    }
                     Button(
                         onClick = { showEnrollCoursesScreen = true },
                         shape = RoundedCornerShape(12.dp),
@@ -451,8 +376,8 @@ fun ExamScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (unenrolledCount > 0) {
-                                "Enroll in Courses ($unenrolledCount available)"
+                            text = if (availableCatalogCount > 0) {
+                                "Enroll in Courses ($availableCatalogCount available)"
                             } else {
                                 "Enroll in Courses"
                             },
@@ -464,28 +389,6 @@ fun ExamScreen(
                 }
             }
         }
-    }
-
-    // Google Drive / URL Sync Dialog
-    if (showDriveSyncDialog) {
-        ExamUrlSyncDialog(
-            initialUrl = examSyncUrl,
-            onDismiss = { showDriveSyncDialog = false },
-            onSync = { url, replace ->
-                showDriveSyncDialog = false
-                onImportFromUrl(url, replace)
-            }
-        )
-    }
-
-    // Built-in Excel Format Guide & Template Export Dialog
-    if (showExcelGuideDialog) {
-        ExamExcelFormatGuideDialog(
-            onDismiss = { showExcelGuideDialog = false },
-            onExportTemplate = {
-                templateExportLauncher.launch("Memorizer_Exam_Template.csv")
-            }
-        )
     }
 }
 
@@ -636,18 +539,22 @@ private fun ExamCourseCard(
 @Composable
 private fun EnrollCoursesScreen(
     allCourses: List<ExamCourseEntity>,
+    catalogExamCourses: List<RemoteExamCourseItem>,
+    enrollingCourseIds: Set<String>,
     examsByCourse: Map<String, List<ExamEntity>>,
-    isImporting: Boolean,
-    hasSavedDriveUrl: Boolean,
+    isRefreshing: Boolean,
+    catalogLoadError: String?,
+    isUserSignedIn: Boolean,
     onToggleEnrollment: (courseId: String, enrolled: Boolean) -> Unit,
-    onDeleteCourse: (String) -> Unit,
-    onImportExcelClick: () -> Unit,
-    onOpenDriveSync: () -> Unit,
-    onRefreshDriveCatalog: () -> Unit,
-    onOpenGuide: () -> Unit,
+    onEnrollCatalogCourse: (RemoteExamCourseItem) -> Unit,
+    onRefreshCatalog: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val palette = LocalAppPalette.current
+    val links = remember(allCourses, catalogExamCourses) {
+        AdminVisibilityPrefsStore.loadLinksForModule(context, "exam_course")
+    }
     BackHandler { onBack() }
 
     Column(
@@ -680,155 +587,208 @@ private fun EnrollCoursesScreen(
                         color = palette.textPrimary
                     )
                     Text(
-                        text = "${allCourses.size} courses available",
+                        text = "${catalogExamCourses.size} active batches",
                         fontSize = 11.5.sp,
                         color = palette.textMuted
                     )
                 }
-                IconButton(onClick = onOpenGuide) {
-                    Icon(Icons.Default.Description, contentDescription = "Excel Format", tint = palette.textSecondary)
+                IconButton(
+                    onClick = onRefreshCatalog,
+                    enabled = !isRefreshing && isUserSignedIn,
+                    modifier = Modifier.testTag("enroll_refresh_catalog_button")
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = IndigoPrimary)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh Catalog", tint = IndigoPrimary)
+                    }
                 }
             }
         }
         HorizontalDivider(thickness = 0.6.dp, color = palette.border.copy(alpha = 0.45f))
 
-        if (isImporting) {
+        if (isRefreshing || enrollingCourseIds.isNotEmpty()) {
             LinearProgressIndicator(color = IndigoPrimary, modifier = Modifier.fillMaxWidth())
-        }
-
-        // Compact Import & Drive Actions Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = onImportExcelClick,
-                enabled = !isImporting,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
-                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .testTag("enroll_import_excel_button")
-            ) {
-                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Import Excel / CSV", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-            OutlinedButton(
-                onClick = if (hasSavedDriveUrl) onRefreshDriveCatalog else onOpenDriveSync,
-                enabled = !isImporting,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.8.dp, palette.border),
-                modifier = Modifier
-                    .height(44.dp)
-                    .testTag("enroll_drive_link_button")
-            ) {
-                Icon(Icons.Default.Link, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(if (hasSavedDriveUrl) "Sync Drive" else "Drive Link", fontFamily = PoppinsFontFamily, fontSize = 12.sp, color = palette.textPrimary)
-            }
-            if (hasSavedDriveUrl) {
-                IconButton(onClick = onOpenDriveSync, modifier = Modifier.size(44.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit Drive Link", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
-                }
-            }
         }
 
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (allCourses.isEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 40.dp, horizontal = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.LibraryBooks, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(38.dp))
-                        Text("No course catalogs loaded yet", fontFamily = PoppinsFontFamily, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                        Text(
-                            text = "Import an .xlsx / .csv exam workbook from your phone or paste your Google Drive folder link above.",
-                            fontSize = 12.sp,
-                            color = palette.textMuted,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            } else {
-                items(allCourses, key = { it.id }) { course ->
-                    val courseExams = examsByCourse[course.id].orEmpty()
-                    val running = courseExams.count { ExamCodec.resolveEffectiveCategory(it) == "Running" }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = palette.surface,
-                        border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
+            when {
+                !isUserSignedIn -> {
+                    item {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(vertical = 40.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    text = course.title,
-                                    fontFamily = selectFontForText(course.title),
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = "${courseExams.size} serial exams · $running running",
-                                    fontSize = 11.5.sp,
-                                    color = palette.textMuted
-                                )
-                                if (course.description.isNotBlank()) {
-                                    Text(
-                                        text = course.description,
-                                        fontSize = 11.sp,
-                                        color = palette.textSecondary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(36.dp))
+                            Text("Sign In Required", fontFamily = PoppinsFontFamily, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            Text(
+                                text = "Sign in with your account to view active Admin exam batches.",
+                                fontSize = 12.sp,
+                                color = palette.textMuted,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                catalogLoadError != null && catalogExamCourses.isEmpty() -> {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(36.dp))
+                            Text("Catalog Unavailable", fontFamily = PoppinsFontFamily, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            Text(
+                                text = catalogLoadError,
+                                fontSize = 12.sp,
+                                color = palette.textMuted,
+                                textAlign = TextAlign.Center
+                            )
+                            OutlinedButton(onClick = onRefreshCatalog, shape = RoundedCornerShape(10.dp)) {
+                                Text("Retry", fontSize = 12.sp, color = IndigoPrimary)
                             }
+                        }
+                    }
+                }
+                isRefreshing && catalogExamCourses.isEmpty() -> {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(color = IndigoPrimary)
+                            Text("Loading active exam batches...", fontSize = 12.5.sp, color = palette.textMuted)
+                        }
+                    }
+                }
+                catalogExamCourses.isEmpty() -> {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.LibraryBooks, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(38.dp))
+                            Text("No active exam batches yet", fontFamily = PoppinsFontFamily, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            Text(
+                                text = "Active exam batches published by Admin will appear here.",
+                                fontSize = 12.sp,
+                                color = palette.textMuted,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    items(catalogExamCourses.distinctBy { it.id }, key = { it.id }) { remoteCourse ->
+                        val matchedLocal = allCourses.firstOrNull { local ->
+                            AdminVisibilityFilter.matchesExamCourse(local, links[local.id], remoteCourse)
+                        }
+                        val isEnrolled = matchedLocal?.isEnrolled == true
+                        val isEnrolling = remoteCourse.id in enrollingCourseIds || remoteCourse.fileId in enrollingCourseIds
+                        val localExams = if (matchedLocal != null) examsByCourse[matchedLocal.id].orEmpty() else emptyList()
+                        val examCountText = if (localExams.isNotEmpty()) {
+                            val running = localExams.count { ExamCodec.resolveEffectiveCategory(it) == "Running" }
+                            "${localExams.size} serial exams · $running running"
+                        } else if (remoteCourse.subtitle.isNotBlank()) {
+                            remoteCourse.subtitle
+                        } else if (remoteCourse.examCount > 0) {
+                            "${remoteCourse.examCount} serial exams"
+                        } else {
+                            "Active batch"
+                        }
 
-                            IconButton(
-                                onClick = { onDeleteCourse(course.id) },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete course", tint = palette.textMuted, modifier = Modifier.size(18.dp))
-                            }
-
-                            Button(
-                                onClick = { onToggleEnrollment(course.id, !course.isEnrolled) },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (course.isEnrolled) EmeraldSuccess else IndigoPrimary,
-                                    contentColor = Color.White
-                                ),
-                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.surface,
+                            border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("catalog_exam_course_${remoteCourse.id}")
+                        ) {
+                            Row(
                                 modifier = Modifier
-                                    .height(38.dp)
-                                    .testTag("toggle_enroll_${course.id}")
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    text = if (course.isEnrolled) "Enrolled" else "Enroll",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = remoteCourse.title,
+                                        fontFamily = selectFontForText(remoteCourse.title),
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textPrimary
+                                    )
+                                    Text(
+                                        text = examCountText,
+                                        fontSize = 11.5.sp,
+                                        color = palette.textMuted
+                                    )
+                                    if (remoteCourse.description.isNotBlank()) {
+                                        Text(
+                                            text = remoteCourse.description,
+                                            fontSize = 11.sp,
+                                            color = palette.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        if (isEnrolled && matchedLocal != null) {
+                                            onToggleEnrollment(matchedLocal.id, false)
+                                        } else if (matchedLocal != null && !matchedLocal.isEnrolled) {
+                                            onToggleEnrollment(matchedLocal.id, true)
+                                        } else {
+                                            onEnrollCatalogCourse(remoteCourse)
+                                        }
+                                    },
+                                    enabled = !isEnrolling,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isEnrolled) EmeraldSuccess else IndigoPrimary,
+                                        contentColor = Color.White
+                                    ),
+                                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .testTag("toggle_enroll_${remoteCourse.id}")
+                                ) {
+                                    if (isEnrolling) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(15.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White
+                                        )
+                                    } else {
+                                        Text(
+                                            text = if (isEnrolled) "Enrolled" else "Enroll",
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -844,12 +804,9 @@ private fun ExamDetailPopup(
     attempts: List<ExamAttemptEntity>,
     onDismiss: () -> Unit,
     onStartExam: () -> Unit,
-    onOpenMarksheet: () -> Unit,
-    onUpdateStatus: (String) -> Unit,
-    onDeleteExam: () -> Unit
+    onOpenMarksheet: () -> Unit
 ) {
     val palette = LocalAppPalette.current
-    var confirmDelete by remember { mutableStateOf(false) }
     val dateFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
     val category = remember(exam) { ExamCodec.resolveEffectiveCategory(exam) }
 
@@ -892,17 +849,7 @@ private fun ExamDetailPopup(
                     Text("Syllabus: ${exam.syllabus}", fontFamily = selectFontForText(exam.syllabus), fontSize = 12.sp, color = palette.textSecondary)
                 }
 
-                // Quick Status Switcher for Exam Controller
-                Text("Exam Status", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Running", "Archive", "Upcoming").forEach { st ->
-                        SettingsCompactFilterPill(
-                            label = st,
-                            selected = category.equals(st, ignoreCase = true),
-                            onClick = { onUpdateStatus(st) }
-                        )
-                    }
-                }
+                Text("Status: $category", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textMuted)
 
                 if (attempts.isNotEmpty()) {
                     HorizontalDivider(thickness = 0.6.dp, color = palette.border.copy(alpha = 0.5f))
@@ -919,173 +866,38 @@ private fun ExamDetailPopup(
                         }
                     }
                 }
-                if (confirmDelete) {
-                    Text("Confirm delete? This removes the exam and attempt history.", fontSize = 12.sp, color = Color(0xFFDC2626), fontWeight = FontWeight.Medium)
-                }
             }
         },
         confirmButton = {
-            if (confirmDelete) {
-                Button(onClick = onDeleteExam, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)), shape = RoundedCornerShape(8.dp)) {
-                    Text("Delete", color = Color.White, fontSize = 12.5.sp)
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (attempts.isNotEmpty()) {
-                        OutlinedButton(onClick = onOpenMarksheet, shape = RoundedCornerShape(8.dp)) {
-                            Text("Marksheet", fontSize = 12.sp, color = IndigoPrimary)
-                        }
-                    }
-                    Button(
-                        onClick = onStartExam,
-                        enabled = exam.questionCount > 0,
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text(if (attempts.isNotEmpty()) "Retake" else "Start", color = Color.White, fontSize = 12.5.sp)
-                    }
-                }
-            }
-        },
-        dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!confirmDelete) {
-                    TextButton(onClick = { confirmDelete = true }) {
-                        Text("Delete", color = Color(0xFFDC2626), fontSize = 12.sp)
+                if (attempts.isNotEmpty()) {
+                    OutlinedButton(onClick = onOpenMarksheet, shape = RoundedCornerShape(8.dp)) {
+                        Text("Marksheet", fontSize = 12.sp, color = IndigoPrimary)
                     }
                 }
-                TextButton(onClick = { if (confirmDelete) confirmDelete = false else onDismiss() }) {
-                    Text(if (confirmDelete) "Cancel" else "Close", color = palette.textMuted, fontSize = 12.sp)
+                val canStart = exam.questionCount > 0 && category != "Upcoming"
+                Button(
+                    onClick = onStartExam,
+                    enabled = canStart,
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = when {
+                            category == "Upcoming" -> "Scheduled"
+                            attempts.isNotEmpty() -> "Retake"
+                            else -> "Start"
+                        },
+                        color = Color.White,
+                        fontSize = 12.5.sp
+                    )
                 }
-            }
-        }
-    )
-}
-
-@Composable
-private fun ExamUrlSyncDialog(
-    initialUrl: String,
-    onDismiss: () -> Unit,
-    onSync: (String, Boolean) -> Unit
-) {
-    val palette = LocalAppPalette.current
-    var url by remember { mutableStateOf(initialUrl) }
-    var replaceExisting by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surface,
-        title = {
-            Text("Sync Exam Courses from Link", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Paste a Google Drive folder link containing course .xlsx files, a Google Sheet link, or a direct .xlsx/.csv file URL.",
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    placeholder = { Text("https://drive.google.com/...", fontSize = 12.sp) },
-                    singleLine = false,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Checkbox(checked = replaceExisting, onCheckedChange = { replaceExisting = it })
-                    Text("Replace existing exam courses", fontSize = 12.5.sp, color = palette.textPrimary)
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSync(url, replaceExisting) },
-                enabled = url.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text("Sync Now", color = Color.White, fontSize = 12.5.sp)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = palette.textMuted)
+                Text("Close", color = palette.textMuted, fontSize = 12.sp)
             }
         }
     )
-}
-
-@Composable
-private fun ExamExcelFormatGuideDialog(
-    onDismiss: () -> Unit,
-    onExportTemplate: () -> Unit
-) {
-    val palette = LocalAppPalette.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surface,
-        title = {
-            Text("Exam Course & Routine Excel Guide", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Control Exam Courses, Serial Exams, Routines, and Running/Archive states from Excel or Google Sheets:",
-                    fontSize = 12.5.sp,
-                    color = palette.textSecondary
-                )
-
-                GuideBlock(
-                    title = "1. Master Course Workbook (Recommended)",
-                    body = "Put 1 .xlsx file per Course (or add a 'Courses' sheet), an 'Exams' / 'Routine' sheet for serials & schedule, plus matching question sheets.",
-                    columns = "Courses sheet (optional):\nCourseTitle | Subtitle | Description | Enrolled\n\nExams / Routine sheet:\nSerial | Course | ExamTitle | Subject | Status (Running/Archive/Upcoming) | Date | StartTime | EndTime | Duration | MarksPerQuestion | NegativeMark | Syllabus | SheetName\n\nQuestion sheet:\nId | ExamTitle | Question | Opt1 | Opt2 | Opt3 | Opt4 | Answer | Explanation | Stem | Marks"
-                )
-
-                GuideBlock(
-                    title = "2. Single Sheet / CSV Multi-Exam",
-                    body = "Include Course, Serial, Status, Date, Syllabus alongside Question columns. Rows with matching Course + ExamTitle group automatically.",
-                    columns = "Status accepts: Running, Archive, Upcoming"
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onExportTemplate,
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text("Save Sample Template", color = Color.White, fontSize = 12.sp)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = palette.textMuted)
-            }
-        }
-    )
-}
-
-@Composable
-private fun GuideBlock(title: String, body: String, columns: String) {
-    val palette = LocalAppPalette.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = palette.background,
-        border = BorderStroke(0.6.dp, palette.border.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(title, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
-            Text(body, fontSize = 11.5.sp, lineHeight = 16.sp, color = palette.textSecondary)
-            Text(columns, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, lineHeight = 15.sp, color = palette.textPrimary)
-        }
-    }
 }

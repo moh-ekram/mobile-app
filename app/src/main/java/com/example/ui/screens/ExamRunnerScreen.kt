@@ -8,13 +8,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,6 +37,7 @@ import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.PoppinsFontFamily
 import com.example.ui.theme.selectFontForText
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,9 +61,10 @@ fun ExamRunnerScreen(
     onExit: () -> Unit
 ) {
     val palette = LocalAppPalette.current
+    val coroutineScope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val totalSeconds = remember(exam.id, exam.durationMinutes) { max(60, exam.durationMinutes * 60) }
     var remainingSeconds by remember(exam.id) { mutableIntStateOf(totalSeconds) }
-    var currentIndex by remember(exam.id) { mutableIntStateOf(0) }
     val selectedAnswers = remember(exam.id) { mutableStateMapOf<String, String>() }
     var submittedAttempt by remember(exam.id) { mutableStateOf<ExamAttemptEntity?>(null) }
     var reviewRows by remember(exam.id) { mutableStateOf<List<ExamReviewRow>>(emptyList()) }
@@ -165,22 +167,22 @@ fun ExamRunnerScreen(
             onChangeFilter = { reviewFilter = it },
             onRetake = {
                 selectedAnswers.clear()
-                currentIndex = 0
                 remainingSeconds = totalSeconds
                 submittedAttempt = null
                 reviewRows = emptyList()
                 reviewFilter = "all"
+                coroutineScope.launch { listState.scrollToItem(0) }
             },
             onExit = onExit
         )
         return
     }
 
-    val currentQuestion = questions.getOrNull(currentIndex)
     val mins = remainingSeconds / 60
     val secs = remainingSeconds % 60
     val timerLabel = String.format(Locale.US, "%02d:%02d", mins, secs)
     val isUrgentTime = remainingSeconds <= 120
+    val answeredCount = selectedAnswers.size
 
     Column(
         modifier = Modifier
@@ -225,7 +227,7 @@ fun ExamRunnerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Question ${currentIndex + 1} of ${questions.size}  ·  ${selectedAnswers.size} answered",
+                        text = "${questions.size} Questions  ·  $answeredCount answered",
                         fontSize = 11.5.sp,
                         color = palette.textMuted
                     )
@@ -261,9 +263,9 @@ fun ExamRunnerScreen(
             }
         }
 
-        // Razor-thin Minimal Progress Indicator
+        // Razor-thin Minimal Answered Progress Indicator
         LinearProgressIndicator(
-            progress = { if (questions.isEmpty()) 0f else (currentIndex + 1).toFloat() / questions.size.toFloat() },
+            progress = { if (questions.isEmpty()) 0f else answeredCount.toFloat() / questions.size.toFloat() },
             color = IndigoPrimary,
             trackColor = palette.border.copy(alpha = 0.35f),
             modifier = Modifier
@@ -271,149 +273,213 @@ fun ExamRunnerScreen(
                 .height(2.dp)
         )
 
-        if (currentQuestion != null) {
-            val options = remember(currentQuestion.id) {
-                listOf(
-                    "A" to currentQuestion.opt1,
-                    "B" to currentQuestion.opt2,
-                    "C" to currentQuestion.opt3,
-                    "D" to currentQuestion.opt4,
-                    "E" to currentQuestion.opt5
-                ).filter { it.second.isNotBlank() }
-            }
-            val selectedOpt = selectedAnswers[currentQuestion.id]
+        // Serial Question Paper List (one question below another)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            itemsIndexed(questions, key = { _, q -> q.id }) { qIdx, q ->
+                val options = remember(q.id) {
+                    listOf(
+                        "A" to q.opt1,
+                        "B" to q.opt2,
+                        "C" to q.opt3,
+                        "D" to q.opt4,
+                        "E" to q.opt5
+                    ).filter { it.second.isNotBlank() }
+                }
+                val selectedOpt = selectedAnswers[q.id]
+                val isAnswered = !selectedOpt.isNullOrBlank()
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surface,
+                    border = BorderStroke(
+                        width = if (isAnswered) 1.dp else 0.7.dp,
+                        color = if (isAnswered) IndigoPrimary.copy(alpha = 0.4f) else palette.border.copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("exam_question_card_${qIdx + 1}")
                 ) {
-                    Text(
-                        text = currentQuestion.subject.ifBlank { exam.subject }.uppercase(Locale.US),
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.8.sp,
-                        color = palette.textMuted
-                    )
-                    Text(
-                        text = buildString {
-                            append("+${formatExamMark(currentQuestion.marks)}")
-                            if (exam.negativeMarkPerWrong > 0.0) {
-                                append("  /  -${formatExamMark(exam.negativeMarkPerWrong)}")
-                            }
-                        },
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textMuted
-                    )
-                }
-
-                if (!currentQuestion.stem.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.surface,
-                        border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(
-                                text = "PASSAGE",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp,
-                                color = palette.textMuted
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = currentQuestion.stem,
-                                fontFamily = selectFontForText(currentQuestion.stem),
-                                fontSize = 13.5.sp,
-                                lineHeight = 21.sp,
-                                color = palette.textSecondary
-                            )
-                        }
-                    }
-                }
-
-                Text(
-                    text = "${currentIndex + 1}. ${currentQuestion.question}",
-                    fontFamily = selectFontForText(currentQuestion.question),
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 26.sp,
-                    color = palette.textPrimary
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                options.forEach { (letter, optText) ->
-                    val isChosen = selectedOpt == optText
-                    Surface(
-                        onClick = {
-                            if (isChosen) {
-                                selectedAnswers.remove(currentQuestion.id)
-                            } else {
-                                selectedAnswers[currentQuestion.id] = optText
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isChosen) IndigoPrimary.copy(alpha = 0.08f) else palette.surface,
-                        border = BorderStroke(
-                            width = if (isChosen) 1.4.dp else 0.7.dp,
-                            color = if (isChosen) IndigoPrimary else palette.border.copy(alpha = 0.55f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 54.dp)
-                            .testTag("exam_option_$letter")
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(11.dp)
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isChosen) IndigoPrimary else palette.background),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isAnswered) IndigoPrimary else palette.background
+                                ) {
+                                    Text(
+                                        text = "Q${qIdx + 1}",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isAnswered) Color.White else palette.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                                 Text(
-                                    text = letter,
+                                    text = q.subject.ifBlank { exam.subject }.uppercase(Locale.US),
                                     fontFamily = PoppinsFontFamily,
-                                    fontSize = 12.sp,
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (isChosen) Color.White else palette.textSecondary
+                                    letterSpacing = 0.6.sp,
+                                    color = palette.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
-                                text = optText,
-                                fontFamily = selectFontForText(optText),
-                                fontSize = 14.5.sp,
-                                lineHeight = 21.sp,
-                                color = palette.textPrimary,
-                                modifier = Modifier.weight(1f)
+                                text = buildString {
+                                    append("+${formatExamMark(q.marks)}")
+                                    if (exam.negativeMarkPerWrong > 0.0) {
+                                        append(" / -${formatExamMark(exam.negativeMarkPerWrong)}")
+                                    }
+                                },
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textMuted
                             )
                         }
+
+                        if (!q.stem.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.background,
+                                border = BorderStroke(0.6.dp, palette.border.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        text = "PASSAGE",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.8.sp,
+                                        color = palette.textMuted
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = q.stem,
+                                        fontFamily = selectFontForText(q.stem),
+                                        fontSize = 13.sp,
+                                        lineHeight = 20.sp,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "${qIdx + 1}. ${q.question}",
+                            fontFamily = selectFontForText(q.question),
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 23.sp,
+                            color = palette.textPrimary
+                        )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            options.forEach { (letter, optText) ->
+                                val isChosen = selectedOpt == optText
+                                Surface(
+                                    onClick = {
+                                        if (isChosen) {
+                                            selectedAnswers.remove(q.id)
+                                        } else {
+                                            selectedAnswers[q.id] = optText
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isChosen) IndigoPrimary.copy(alpha = 0.09f) else palette.background,
+                                    border = BorderStroke(
+                                        width = if (isChosen) 1.4.dp else 0.7.dp,
+                                        color = if (isChosen) IndigoPrimary else palette.border.copy(alpha = 0.5f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("exam_q${qIdx + 1}_option_$letter")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isChosen) IndigoPrimary else palette.surface),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = letter,
+                                                fontFamily = PoppinsFontFamily,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isChosen) Color.White else palette.textSecondary
+                                            )
+                                        }
+                                        Text(
+                                            text = optText,
+                                            fontFamily = selectFontForText(optText),
+                                            fontSize = 14.sp,
+                                            lineHeight = 20.sp,
+                                            color = palette.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (questions.isNotEmpty()) {
+                item(key = "bottom_submit_footer") {
+                    Button(
+                        onClick = { showSubmitConfirm = true },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = Color.White),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Finish & Submit ($answeredCount/${questions.size} answered)",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
         }
 
-        // Minimal Bottom Controls Bar: Monochrome Prev & Palette, Indigo Next / Emerald Submit
+        // Minimal Bottom Controls Bar: Palette Jump, Next Skipped, & Submit
         HorizontalDivider(thickness = 0.6.dp, color = palette.border.copy(alpha = 0.5f))
         Surface(
             color = palette.surface,
@@ -425,35 +491,10 @@ fun ExamRunnerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = { if (currentIndex > 0) currentIndex-- },
-                    enabled = currentIndex > 0,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.8.dp, palette.border),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    modifier = Modifier
-                        .height(46.dp)
-                        .testTag("exam_prev_button")
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Previous",
-                        tint = if (currentIndex > 0) palette.textPrimary else palette.textMuted.copy(alpha = 0.45f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        "Prev",
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 12.5.sp,
-                        color = if (currentIndex > 0) palette.textPrimary else palette.textMuted.copy(alpha = 0.45f)
-                    )
-                }
-
                 OutlinedButton(
                     onClick = { showPaletteSheet = true },
                     shape = RoundedCornerShape(10.dp),
@@ -471,7 +512,7 @@ fun ExamRunnerScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        "${selectedAnswers.size}/${questions.size}",
+                        "$answeredCount/${questions.size}",
                         fontFamily = PoppinsFontFamily,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -479,38 +520,47 @@ fun ExamRunnerScreen(
                     )
                 }
 
+                val remainingUnanswered = questions.size - answeredCount
+                if (remainingUnanswered > 0) {
+                    OutlinedButton(
+                        onClick = {
+                            val firstVisible = listState.firstVisibleItemIndex
+                            val nextIdx = (firstVisible until questions.size)
+                                .firstOrNull { !selectedAnswers.containsKey(questions[it].id) }
+                                ?: questions.indexOfFirst { !selectedAnswers.containsKey(it.id) }
+                            if (nextIdx >= 0) {
+                                coroutineScope.launch { listState.animateScrollToItem(nextIdx) }
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.8.dp, palette.border),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier.height(46.dp)
+                    ) {
+                        Text(
+                            text = "$remainingUnanswered Left",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 12.sp,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.weight(1f))
 
-                if (currentIndex < questions.lastIndex) {
-                    Button(
-                        onClick = { currentIndex++ },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                        contentPadding = PaddingValues(horizontal = 18.dp),
-                        modifier = Modifier
-                            .height(46.dp)
-                            .testTag("exam_next_button")
-                    ) {
-                        Text("Next", fontFamily = PoppinsFontFamily, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next", modifier = Modifier.size(16.dp))
-                    }
-                } else {
-                    Button(
-                        onClick = { showSubmitConfirm = true },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = Color.White),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                        contentPadding = PaddingValues(horizontal = 18.dp),
-                        modifier = Modifier
-                            .height(46.dp)
-                            .testTag("exam_submit_button")
-                    ) {
-                        Icon(Icons.Default.Check, contentDescription = "Submit exam", modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Submit", fontFamily = PoppinsFontFamily, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                Button(
+                    onClick = { showSubmitConfirm = true },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = Color.White),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    modifier = Modifier
+                        .height(46.dp)
+                        .testTag("exam_submit_button")
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = "Submit exam", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Submit", fontFamily = PoppinsFontFamily, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -527,7 +577,7 @@ fun ExamRunnerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Question Palette", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                    Text("${selectedAnswers.size}/${questions.size} answered", fontSize = 12.sp, color = palette.textMuted)
+                    Text("$answeredCount/${questions.size} answered", fontSize = 12.sp, color = palette.textMuted)
                 }
             },
             text = {
@@ -546,25 +596,16 @@ fun ExamRunnerScreen(
                             rowItems.forEachIndexed { colIdx, q ->
                                 val qIdx = rowIdx * 5 + colIdx
                                 val answered = selectedAnswers.containsKey(q.id)
-                                val isCurrent = qIdx == currentIndex
                                 Surface(
                                     onClick = {
-                                        currentIndex = qIdx
                                         showPaletteSheet = false
+                                        coroutineScope.launch { listState.animateScrollToItem(qIdx) }
                                     },
                                     shape = RoundedCornerShape(8.dp),
-                                    color = when {
-                                        isCurrent -> IndigoPrimary
-                                        answered -> EmeraldSuccess.copy(alpha = 0.16f)
-                                        else -> palette.background
-                                    },
+                                    color = if (answered) EmeraldSuccess.copy(alpha = 0.16f) else palette.background,
                                     border = BorderStroke(
                                         1.dp,
-                                        when {
-                                            isCurrent -> IndigoPrimary
-                                            answered -> EmeraldSuccess
-                                            else -> palette.border.copy(alpha = 0.6f)
-                                        }
+                                        if (answered) EmeraldSuccess else palette.border.copy(alpha = 0.6f)
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
@@ -575,11 +616,7 @@ fun ExamRunnerScreen(
                                             text = "${qIdx + 1}",
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = when {
-                                                isCurrent -> Color.White
-                                                answered -> EmeraldSuccess
-                                                else -> palette.textPrimary
-                                            }
+                                            color = if (answered) EmeraldSuccess else palette.textPrimary
                                         )
                                     }
                                 }
@@ -866,73 +903,247 @@ private fun ExamScorecardAndReview(
         }
 
         itemsIndexed(filteredRows, key = { _, row -> row.question.id }) { _, row ->
+            val correctColor = EmeraldSuccess
+            val wrongColor = Color(0xFFDC2626)
+            val skippedColor = Color(0xFFD97706)
             val statusColor = when {
-                row.isCorrect -> EmeraldSuccess
-                row.isSkipped -> palette.textMuted
-                else -> Color(0xFFDC2626)
+                row.isCorrect -> correctColor
+                row.isSkipped -> skippedColor
+                else -> wrongColor
             }
+            val options = remember(row.question.id) {
+                listOf(
+                    "A" to row.question.opt1,
+                    "B" to row.question.opt2,
+                    "C" to row.question.opt3,
+                    "D" to row.question.opt4,
+                    "E" to row.question.opt5
+                ).filter { it.second.isNotBlank() }
+            }
+
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = palette.surface,
-                border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(0.9.dp, statusColor.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("marksheet_question_card_${row.index + 1}")
             ) {
                 Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(11.dp)
                 ) {
+                    // Header matching Question Paper card
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Q${row.index + 1}",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = IndigoPrimary
-                        )
-                        Text(
-                            text = when {
-                                row.isCorrect -> "Correct"
-                                row.isSkipped -> "Skipped"
-                                else -> "Wrong"
-                            },
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = statusColor
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = statusColor.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "Q${row.index + 1}",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = statusColor,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Text(
+                                text = row.question.subject.ifBlank { exam.subject }.uppercase(Locale.US),
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.6.sp,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = statusColor.copy(alpha = 0.12f),
+                            border = BorderStroke(0.6.dp, statusColor.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = when {
+                                    row.isCorrect -> "Correct"
+                                    row.isSkipped -> "Skipped"
+                                    else -> "Wrong"
+                                },
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = statusColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
+
+                    if (!row.question.stem.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.background,
+                            border = BorderStroke(0.6.dp, palette.border.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "PASSAGE",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp,
+                                    color = palette.textMuted
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = row.question.stem,
+                                    fontFamily = selectFontForText(row.question.stem),
+                                    fontSize = 13.sp,
+                                    lineHeight = 20.sp,
+                                    color = palette.textSecondary
+                                )
+                            }
+                        }
+                    }
+
                     Text(
-                        text = row.question.question,
+                        text = "${row.index + 1}. ${row.question.question}",
                         fontFamily = selectFontForText(row.question.question),
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 23.sp,
                         color = palette.textPrimary
                     )
-                    if (!row.isSkipped && !row.isCorrect) {
-                        Text(
-                            text = "Your answer: ${row.chosenOption.orEmpty()}",
-                            fontFamily = selectFontForText(row.chosenOption.orEmpty()),
-                            fontSize = 12.sp,
-                            color = Color(0xFFDC2626)
-                        )
+
+                    // Question Paper Option List with Green (Correct) / Red (Wrong) / Amber (Skipped) highlighting
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        options.forEach { (letter, optText) ->
+                            val isAnswerOption = optText.trim().equals(row.question.answer.trim(), ignoreCase = true)
+                            val isChosenOption = !row.chosenOption.isNullOrBlank() &&
+                                optText.trim().equals(row.chosenOption.trim(), ignoreCase = true)
+
+                            val optionAccent: Color? = when {
+                                row.isCorrect && (isChosenOption || isAnswerOption) -> correctColor
+                                !row.isSkipped && !row.isCorrect && isChosenOption -> wrongColor
+                                !row.isSkipped && !row.isCorrect && isAnswerOption -> correctColor
+                                row.isSkipped && isAnswerOption -> skippedColor
+                                else -> null
+                            }
+                            val optionTag: String? = when {
+                                row.isCorrect && (isChosenOption || isAnswerOption) -> "Correct"
+                                !row.isSkipped && !row.isCorrect && isChosenOption -> "Your Pick"
+                                !row.isSkipped && !row.isCorrect && isAnswerOption -> "Correct"
+                                row.isSkipped && isAnswerOption -> "Skipped · Answer"
+                                else -> null
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (optionAccent != null) optionAccent.copy(alpha = 0.11f) else palette.background,
+                                border = BorderStroke(
+                                    width = if (optionAccent != null) 1.3.dp else 0.7.dp,
+                                    color = optionAccent ?: palette.border.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 46.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(optionAccent ?: palette.surface),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = letter,
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (optionAccent != null) Color.White else palette.textSecondary
+                                        )
+                                    }
+                                    Text(
+                                        text = optText,
+                                        fontFamily = selectFontForText(optText),
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = if (optionAccent != null) FontWeight.Medium else FontWeight.Normal,
+                                        color = palette.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (optionTag != null && optionAccent != null) {
+                                        Text(
+                                            text = optionTag,
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = optionAccent
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Text(
-                        text = "Correct answer: ${row.question.answer}",
-                        fontFamily = selectFontForText(row.question.answer),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = EmeraldSuccess
-                    )
+
+                    // Explanation directly below the question options
                     if (!row.question.explanation.isNullOrBlank()) {
-                        Text(
-                            text = row.question.explanation,
-                            fontFamily = selectFontForText(row.question.explanation),
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            color = palette.textSecondary
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.background,
+                            border = BorderStroke(0.6.dp, IndigoPrimary.copy(alpha = 0.28f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lightbulb,
+                                        contentDescription = "Explanation",
+                                        tint = IndigoPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "EXPLANATION",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.7.sp,
+                                        color = IndigoPrimary
+                                    )
+                                }
+                                Text(
+                                    text = row.question.explanation,
+                                    fontFamily = selectFontForText(row.question.explanation),
+                                    fontSize = 13.sp,
+                                    lineHeight = 20.sp,
+                                    color = palette.textSecondary
+                                )
+                            }
+                        }
                     }
                 }
             }

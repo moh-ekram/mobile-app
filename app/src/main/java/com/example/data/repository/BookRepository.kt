@@ -157,6 +157,50 @@ class BookRepository(
         }
     }
 
+    suspend fun downloadAndImportCatalogBook(
+        item: com.example.data.firebase.RemoteCatalogItem
+    ): Result<BookEntity> = withContext(Dispatchers.IO) {
+        try {
+            val sourceRef = "catalog:${item.id}"
+            val existing = bookDao.getBookBySourceRef(sourceRef)
+                ?: item.driveFileId.takeIf { it.isNotBlank() }?.let { bookDao.getBookBySourceRef("drive:$it") }
+            val preferredTitle = item.fileName.ifBlank { item.title }
+            val downloaded = GoogleDriveSyncService.downloadSingleBookFromUrlOrId(
+                urlOrId = item.effectiveDownloadTarget(),
+                driveFileId = item.driveFileId,
+                preferredTitle = preferredTitle
+            )
+            val result = importBookFromBytes(
+                fileName = downloaded.fileName,
+                bytes = downloaded.bytes,
+                sourceType = "catalog",
+                sourceRef = sourceRef,
+                existingBookId = existing?.id
+            )
+            result.map { saved ->
+                if (item.title.isNotBlank() && saved.title != item.title) {
+                    updateBookMetadata(
+                        bookId = saved.id,
+                        title = item.title,
+                        author = item.author.ifBlank { saved.author },
+                        subject = item.groupName.ifBlank { saved.subject },
+                        description = item.subtitle.ifBlank { saved.description }
+                    )
+                    saved.copy(
+                        title = item.title,
+                        author = item.author.ifBlank { saved.author },
+                        subject = item.groupName.ifBlank { saved.subject },
+                        description = item.subtitle.ifBlank { saved.description }
+                    )
+                } else {
+                    saved
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun importBookFromBytes(
         fileName: String,
         bytes: ByteArray,

@@ -208,7 +208,7 @@ fun HomeScreen(
                 ) {
                     if (courses.isEmpty()) {
                         Text(
-                            text = "No courses available. Create a new course below.",
+                            text = "No courses enrolled yet. Browse active Admin courses below.",
                             fontFamily = PoppinsFontFamily,
                             fontSize = 13.sp,
                             color = SlateMuted
@@ -291,10 +291,10 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         border = BorderStroke(1.dp, IndigoPrimary)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = IndigoPrimary)
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp), tint = IndigoPrimary)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "New Course",
+                            text = "Browse Courses",
                             fontFamily = PoppinsFontFamily,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -363,7 +363,7 @@ fun HomeScreen(
                                 maxLines = 1
                             )
                             Text(
-                                text = if (selectedCourse != null) "${activeWords.size} words" else "Tap to add courses from Drive",
+                                text = if (selectedCourse != null) "${activeWords.size} words" else "Tap to browse active Admin courses",
                                 fontFamily = PoppinsFontFamily,
                                 fontSize = 11.sp,
                                 color = SlateMuted
@@ -384,7 +384,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = if (courses.isEmpty()) "Add Course" else "Select course",
+                            text = if (courses.isEmpty()) "Browse Courses" else "Select course",
                             fontFamily = PoppinsFontFamily,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -548,7 +548,7 @@ fun HomeScreen(
                 ) {
                     Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(13.dp), tint = IndigoPrimary)
                     Spacer(modifier = Modifier.width(3.dp))
-                    Text("Manage", fontSize = 11.sp, color = IndigoPrimary, fontWeight = FontWeight.Bold)
+                    Text("Words", fontSize = 11.sp, color = IndigoPrimary, fontWeight = FontWeight.Bold)
                 }
             }
         }

@@ -43,8 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.data.firebase.RemoteCatalogItem
 import com.example.data.model.*
-import com.example.data.sync.DiscoveredDriveFile
 import com.example.ui.util.LatexMathParser
 import com.example.ui.util.LatexMathText
 import com.example.ui.theme.*
@@ -68,16 +68,6 @@ fun GamePracticeScreen(
     words: List<VocabularyWordEntity> = emptyList(),
     bookGroups: List<ArticleBookGroupEntity> = emptyList(),
     onSelectArticle: (ArticleEntity?) -> Unit = {},
-    onSaveArticle: (title: String, content: String, author: String, id: String?) -> Unit = { _, _, _, _ -> },
-    onSaveParsedArticle: (com.example.data.parser.ParsedArticleItem) -> Unit = { item ->
-        onSaveArticle(item.title, item.content, item.author, null)
-    },
-    onSaveArticlesBatch: (List<Triple<String, String, String>>) -> Unit = { list ->
-        list.forEach { (t, c, a) -> onSaveArticle(t, c, a, null) }
-    },
-    onSaveParsedArticlesBatch: (List<com.example.data.parser.ParsedArticleItem>) -> Unit = { items ->
-        onSaveArticlesBatch(items.map { Triple(it.title, it.content, it.author) })
-    },
     onDeleteArticle: (String) -> Unit = {},
     onRateWord: (wordId: String, status: String) -> Unit = { _, _ -> },
     onSaveBookGroup: (title: String, subtitle: String, articleIds: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
@@ -87,17 +77,16 @@ fun GamePracticeScreen(
     initialSection: String? = null,
     onUpdateQuestionStatus: (questionId: String, status: String) -> Unit = { _, _ -> },
     onDeleteQuestionsByBank: (bankName: String) -> Unit = {},
-    onRenameBank: (oldBankName: String, newBankName: String) -> Unit = { _, _ -> },
-    onImportQBBytes: (bytes: ByteArray, fileName: String, clearExisting: Boolean) -> Unit = { _, _, _ -> },
-    driveCourses: List<DiscoveredDriveFile> = emptyList(),
-    isRefreshingDriveCourses: Boolean = false,
-    driveQBFiles: List<DiscoveredDriveFile> = emptyList(),
-    isRefreshingDriveQB: Boolean = false,
+    catalogQBFiles: List<RemoteCatalogItem> = emptyList(),
+    catalogArticles: List<RemoteCatalogItem> = emptyList(),
+    isRefreshingCatalog: Boolean = false,
+    catalogLoadError: String? = null,
+    isUserSignedIn: Boolean = false,
     downloadingCourseFileIds: Set<String> = emptySet(),
-    onRefreshDriveCourses: () -> Unit = {},
-    onRefreshDriveQB: () -> Unit = {},
-    onDownloadDriveQB: (DiscoveredDriveFile) -> Unit = {},
-    onAddSampleData: () -> Unit = {},
+    downloadingArticleIds: Set<String> = emptySet(),
+    onRefreshCatalog: () -> Unit = {},
+    onDownloadCatalogQB: (RemoteCatalogItem) -> Unit = {},
+    onDownloadCatalogArticle: (RemoteCatalogItem) -> Unit = {},
     onBackupQBProgress: () -> Unit = {},
     onRestoreQBProgress: (bytes: ByteArray) -> Unit = {},
     onFindBookPassages: (suspend (QuizQuestionItem) -> List<BookPassageMatch>)? = null,
@@ -613,11 +602,14 @@ fun GamePracticeScreen(
                     words = words,
                     courses = courses,
                     bookGroups = bookGroups,
+                    catalogArticles = catalogArticles,
+                    downloadingArticleIds = downloadingArticleIds,
+                    isRefreshingCatalog = isRefreshingCatalog,
+                    catalogLoadError = catalogLoadError,
+                    isUserSignedIn = isUserSignedIn,
+                    onRefreshCatalog = onRefreshCatalog,
+                    onDownloadCatalogArticle = onDownloadCatalogArticle,
                     onSelectArticle = onSelectArticle,
-                    onSaveArticle = onSaveArticle,
-                    onSaveParsedArticle = onSaveParsedArticle,
-                    onSaveArticlesBatch = onSaveArticlesBatch,
-                    onSaveParsedArticlesBatch = onSaveParsedArticlesBatch,
                     onDeleteArticle = onDeleteArticle,
                     onRateWord = onRateWord,
                     onSaveBookGroup = onSaveBookGroup,
@@ -668,11 +660,13 @@ fun GamePracticeScreen(
             } else if (selectedSection == "question_bank" && activeQuestions.isEmpty() && !isQuizCompleted) {
                 QuestionBankDashboardView(
                     questions = questions,
-                    driveQBFiles = if (driveQBFiles.isNotEmpty()) driveQBFiles else driveCourses,
-                    isRefreshingDriveQB = isRefreshingDriveQB,
+                    catalogQBFiles = catalogQBFiles,
+                    isRefreshingCatalog = isRefreshingCatalog,
+                    catalogLoadError = catalogLoadError,
+                    isUserSignedIn = isUserSignedIn,
                     downloadingCourseFileIds = downloadingCourseFileIds,
-                    onRefreshDriveQB = onRefreshDriveQB,
-                    onDownloadDriveQB = onDownloadDriveQB,
+                    onRefreshCatalog = onRefreshCatalog,
+                    onDownloadCatalogQB = onDownloadCatalogQB,
                     onStartQuiz = { bName: String, status: String, f1: Set<String>, f2: Set<String>, f3: Set<String>, count: Int, order: String, viewMode: String ->
                         activeBankName = bName
                         qbStatusFilter = if (status.isBlank() || status == "all") emptySet() else setOf(status)
@@ -696,10 +690,7 @@ fun GamePracticeScreen(
 
                         startQuizForCategory("question_bank")
                     },
-                    onImportQBBytes = onImportQBBytes,
                     onDeleteQuestionsByBank = onDeleteQuestionsByBank,
-                    onRenameBank = onRenameBank,
-                    onAddSampleData = onAddSampleData,
                     onBackupQBProgress = onBackupQBProgress,
                     onRestoreQBProgress = onRestoreQBProgress
                 )
@@ -1114,7 +1105,7 @@ fun GamePracticeScreen(
                     contentAlignment = Alignment.Center
                 ) {
                 Text(
-                    text = "No questions available for this category.\nAdd items in the Admin panel or load sample data.",
+                    text = "No questions available for this category.\nEnroll in an active Course or Question Bank to practice.",
                     textAlign = TextAlign.Center,
                     color = SlateMuted,
                     fontSize = 13.sp

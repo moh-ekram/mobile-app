@@ -93,35 +93,17 @@ class MemorizerRepository(
     init {
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                // Per user requirement: "এর বাইরে কোন ডিফল্ট কোর্স রাখবে না।"
-                // Remove sample courses so only downloaded courses from Drive are retained.
+                // Remove any legacy bundled sample courses so only active Admin courses exist
                 val defaultCourseIds = listOf("course_gre_essential", "course_ielts_academic", "course_bilingual_daily")
                 defaultCourseIds.forEach { defId ->
                     database.vocabularyDao().deleteWordsByCourse(defId)
                     database.courseDao().deleteCourseById(defId)
                 }
-
-                val existingArticles = database.articleDao().getAllArticlesList()
-                if (existingArticles.isEmpty()) {
-                    seedArticlesOnly()
-                }
             } catch (_: Exception) {}
         }
     }
 
-    private suspend fun seedArticlesOnly() = withContext(Dispatchers.IO) {
-        val existingArticles = database.articleDao().getAllArticlesList()
-        if (existingArticles.isEmpty()) {
-            SampleData.sampleArticles.forEach { art ->
-                database.deletedArticleDao().removeDeleted(art.title.trim().lowercase())
-            }
-            database.articleDao().insertArticles(SampleData.sampleArticles)
-        }
-    }
-
     suspend fun seedSampleData(force: Boolean = false) = withContext(Dispatchers.IO) {
-        // No default sample courses are seeded per user requirement
-        seedArticlesOnly()
         refreshProgressAndSync("1235")
     }
 
@@ -679,6 +661,204 @@ class MemorizerRepository(
             } else {
                 Result.failure(res.exceptionOrNull() ?: Exception("Failed to import course"))
             }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importCatalogCourseItem(
+        item: com.example.data.firebase.RemoteCatalogItem,
+        preserveProgress: Boolean = true,
+        userId: String = "1235"
+    ): Result<CourseSyncDetail> = withContext(Dispatchers.IO) {
+        try {
+            val preferredFileName = item.fileName.ifBlank { item.title }
+            val target = item.effectiveDownloadTarget()
+            val downloaded = GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(target, preferredFileName)
+            val fileInput = LocalCourseFileInput(downloaded.fileName, downloaded.bytes)
+            val res = processDownloadedOrBatchFiles(listOf(fileInput), preserveProgress, userId)
+            if (res.isSuccess) {
+                val detail = res.getOrNull()?.courseDetails?.firstOrNull()
+                    ?: return@withContext Result.failure(Exception("No vocabulary rows found in '${item.title}'."))
+                Result.success(detail)
+            } else {
+                Result.failure(res.exceptionOrNull() ?: Exception("Failed to download '${item.title}'."))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importCatalogQuestionBankItem(
+        item: com.example.data.firebase.RemoteCatalogItem
+    ): Result<Pair<String, Int>> = withContext(Dispatchers.IO) {
+        try {
+            val preferredFileName = item.fileName.ifBlank { item.title }
+            val target = item.effectiveDownloadTarget()
+            val downloaded = GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(target, preferredFileName)
+            val parsedItems = FileParsers.parseQuestionBankFromBytes(downloaded.bytes, downloaded.fileName)
+            if (parsedItems.isEmpty()) {
+                return@withContext Result.failure(Exception("No valid Question Bank questions found in '${item.title}'."))
+            }
+            val targetBank = parsedItems.firstOrNull()?.bankName?.ifBlank { null } ?: item.title
+            val existingQuestions = database.questionBankDao().getAllQuestionsList()
+            val existingProgMap = existingQuestions.associate {
+                it.id to QbProgressRecord(it.id, it.status, it.timesAnswered, it.lastAnsweredAt, it.bankName)
+            }
+            val savedProgressMap = backupManager.getSavedQbProgressMap()
+            val combinedProgMap = savedProgressMap + existingProgMap
+
+            database.questionBankDao().insertOrMergeQuestions(parsedItems, combinedProgMap)
+            backupManager.saveQbProgressBackupFile()
+            Result.success(targetBank to parsedItems.size)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importCatalogArticleItem(
+        item: com.example.data.firebase.RemoteCatalogItem
+    ): Result<ArticleEntity> = withContext(Dispatchers.IO) {
+        try {
+            val cleanId = "cat_art_" + item.id.replace("/", "_").replace("..", "_").take(80)
+            val existing = database.articleDao().getArticleById(cleanId)
+            val now = System.currentTimeMillis()
+            val resolvedArticle = if (item.inlineContent.isNotBlank()) {
+                val parsed = ArticleParser.parseArticles(
+                    rawText = item.inlineContent,
+                    fallbackTitle = item.title,
+                    fallbackAuthor = item.author.ifBlank { "Memorizer Editorial" }
+                ).firstOrNull()
+                val title = item.title.ifBlank { parsed?.title ?: "Untitled Article" }
+                val author = item.author.ifBlank { parsed?.author ?: "Memorizer Editorial" }
+                val content = parsed?.content?.ifBlank { item.inlineContent } ?: item.inlineContent
+                val count = content.split("\\s+".toRegex()).count { it.isNotBlank() }
+                ArticleEntity(
+                    id = cleanId,
+                    title = title,
+                    content = content,
+                    author = author,
+                    courseId = item.groupName.ifBlank { "course_default" },
+                    createdAt = existing?.createdAt ?: now,
+                    wordCount = count,
+                    sourceUrl = item.effectiveDownloadTarget().ifBlank { "catalog:${item.id}" },
+                    websiteName = item.subtitle.ifBlank { "Admin Library" }
+                )
+            } else {
+                val targetUrl = item.effectiveDownloadTarget()
+                if (targetUrl.isBlank()) {
+                    return@withContext Result.failure(Exception("Article '${item.title}' has no content or link."))
+                }
+                val parsedItem = if (targetUrl.contains("docs.google.com/document", ignoreCase = true) ||
+                    item.driveFileId.isNotBlank()
+                ) {
+                    val docTarget = if (item.driveFileId.isNotBlank()) {
+                        "https://docs.google.com/document/d/${item.driveFileId}/edit"
+                    } else {
+                        targetUrl
+                    }
+                    val rawDocText = ArticleParser.fetchGoogleDocText(docTarget).getOrThrow()
+                    ArticleParser.parseArticles(
+                        rawText = rawDocText,
+                        fallbackTitle = item.title,
+                        fallbackAuthor = item.author.ifBlank { "Memorizer Editorial" }
+                    ).firstOrNull() ?: com.example.data.parser.ParsedArticleItem(
+                        title = item.title,
+                        author = item.author.ifBlank { "Memorizer Editorial" },
+                        content = rawDocText,
+                        sourceUrl = docTarget
+                    )
+                } else {
+                    ArticleParser.fetchWebArticle(targetUrl).getOrThrow()
+                }
+                val title = item.title.ifBlank { parsedItem.title }
+                val author = item.author.ifBlank { parsedItem.author }
+                val content = parsedItem.content
+                val count = content.split("\\s+".toRegex()).count { it.isNotBlank() }
+                ArticleEntity(
+                    id = cleanId,
+                    title = title,
+                    content = content,
+                    author = author,
+                    courseId = item.groupName.ifBlank { "course_default" },
+                    createdAt = existing?.createdAt ?: now,
+                    wordCount = count,
+                    sourceUrl = targetUrl,
+                    websiteName = parsedItem.websiteName.ifBlank { item.subtitle },
+                    publishedDate = parsedItem.publishedDate,
+                    faviconUrl = parsedItem.faviconUrl,
+                    coverImageUrl = parsedItem.coverImageUrl
+                )
+            }
+            database.deletedArticleDao().removeDeleted(resolvedArticle.title.trim().lowercase())
+            database.articleDao().insertArticle(resolvedArticle)
+            Result.success(resolvedArticle)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importCatalogExamCourseItem(
+        item: com.example.data.firebase.RemoteExamCourseItem,
+        enroll: Boolean = true
+    ): Result<ExamExcelImportResult> = withContext(Dispatchers.IO) {
+        try {
+            val target = item.effectiveDownloadTarget()
+            if (target.isBlank()) {
+                val courseEntity = ExamCourseEntity(
+                    id = item.id,
+                    title = item.title,
+                    subtitle = item.subtitle,
+                    description = item.description,
+                    isEnrolled = enroll,
+                    sourceUrl = "catalog:${item.id}",
+                    sourceFileName = item.fileName
+                )
+                database.examDao().upsertExamCoursePreservingEnrollment(courseEntity, forceEnrolled = enroll)
+                return@withContext Result.success(
+                    ExamExcelImportResult(
+                        courses = listOf(courseEntity),
+                        exams = emptyList(),
+                        totalQuestions = 0,
+                        skippedRows = 0,
+                        warnings = emptyList()
+                    )
+                )
+            }
+            val downloaded = GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(
+                urlOrId = target,
+                preferredTitle = item.fileName.ifBlank { item.title }
+            )
+            val parsed = ExamExcelParser.parseFromBytes(downloaded.bytes, downloaded.fileName)
+            val resolvedCourses = mutableListOf<ExamCourseEntity>()
+            val existingCourses = database.examDao().getAllExamCoursesList()
+            for (course in parsed.courses) {
+                val enriched = course.copy(
+                    sourceUrl = course.sourceUrl.ifBlank { target.ifBlank { "catalog:${item.id}" } },
+                    isEnrolled = enroll
+                )
+                database.examDao().upsertExamCoursePreservingEnrollment(enriched, forceEnrolled = enroll)
+                resolvedCourses.add(enriched)
+            }
+            if (resolvedCourses.isEmpty()) {
+                val fallback = existingCourses.firstOrNull {
+                    it.id == item.id || it.title.equals(item.title, ignoreCase = true)
+                } ?: ExamCourseEntity(
+                    id = item.id,
+                    title = item.title,
+                    subtitle = item.subtitle,
+                    description = item.description,
+                    isEnrolled = enroll,
+                    sourceUrl = target,
+                    sourceFileName = downloaded.fileName
+                )
+                database.examDao().upsertExamCoursePreservingEnrollment(fallback, forceEnrolled = enroll)
+                resolvedCourses.add(fallback)
+            }
+            for (bundle in parsed.exams) {
+                database.examDao().upsertExamWithQuestions(bundle.exam, bundle.questions)
+            }
+            Result.success(parsed.copy(courses = resolvedCourses))
         } catch (e: Exception) {
             Result.failure(e)
         }

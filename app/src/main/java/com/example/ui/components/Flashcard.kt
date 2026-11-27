@@ -420,10 +420,23 @@ private fun resolvePlaceNumberFromHeaderOrKey(rawKey: String): Int? {
  * and populated entity columns (`word`, `meaning`, `example`, `synonyms`, `mnemonic`,
  * `extraWord`, `extraMeaning`) across ALL words in the course.
  */
+private val resolvedCoursePlacesCache = java.util.concurrent.ConcurrentHashMap<String, List<CoursePlaceOption>>()
+
 fun resolveAvailablePlacesForCourse(
     course: com.example.data.model.CourseEntity?,
     courseWords: List<VocabularyWordEntity>
 ): List<CoursePlaceOption> {
+    val cacheKey = buildString {
+        append(course?.id ?: "_none_")
+        append('|')
+        append(course?.columnHeadersJson?.hashCode() ?: 0)
+        append('|')
+        append(courseWords.size)
+        append('|')
+        append(courseWords.firstOrNull()?.id ?: "")
+    }
+    resolvedCoursePlacesCache[cacheKey]?.let { return it }
+
     val labelsByPlace = linkedMapOf<Int, String>()
 
     // 1. Primary source: Course Excel column headers (place#: label OR unnumbered standard headers)
@@ -442,11 +455,14 @@ fun resolveAvailablePlacesForCourse(
         } catch (_: Exception) {}
     }
 
-    // 2. Secondary source: customPlacesJson keys actually present across ALL active course words
+    // 2. Secondary source: sample customPlacesJson keys across representative course words
+    //    (capped at 40 JSON parses to avoid UI lag on multi-thousand-word courses)
+    var jsonSamplesChecked = 0
     for (w in courseWords) {
-        if (labelsByPlace.size >= 6) break
+        if (labelsByPlace.size >= 6 || jsonSamplesChecked >= 40) break
         val cpJson = w.customPlacesJson
         if (cpJson.isNullOrBlank()) continue
+        jsonSamplesChecked++
         try {
             val obj = org.json.JSONObject(cpJson)
             val keys = obj.keys()
@@ -462,45 +478,52 @@ fun resolveAvailablePlacesForCourse(
         } catch (_: Exception) {}
     }
 
-    // 3. Always detect populated entity columns for any place slot not yet listed
-    //    (covers older synced/imported courses where customPlacesJson only stored Word/Meaning or was null)
+    // 3. Detect populated entity columns for any place slot not yet listed
     if (courseWords.isNotEmpty() && labelsByPlace.size < 6) {
-        if (!labelsByPlace.containsKey(1) && courseWords.any { it.word.isNotBlank() }) {
-            labelsByPlace[1] = "Word"
+        val sampleLimit = minOf(courseWords.size, 80)
+        var hasWord = false
+        var hasMeaning = false
+        var hasExample = false
+        var hasSynonyms = false
+        var hasMnemonic = false
+        var hasExtraWord = false
+        var hasExtraMeaning = false
+        for (idx in 0 until sampleLimit) {
+            val w = courseWords[idx]
+            if (!hasWord && w.word.isNotBlank()) hasWord = true
+            if (!hasMeaning && w.meaning.isNotBlank()) hasMeaning = true
+            if (!hasExample && !w.example.isNullOrBlank()) hasExample = true
+            if (!hasSynonyms && !w.synonyms.isNullOrBlank()) hasSynonyms = true
+            if (!hasMnemonic && !w.mnemonic.isNullOrBlank()) hasMnemonic = true
+            if (!hasExtraWord && !w.extraWord.isNullOrBlank()) hasExtraWord = true
+            if (!hasExtraMeaning && !w.extraMeaning.isNullOrBlank()) hasExtraMeaning = true
         }
-        if (!labelsByPlace.containsKey(2) && courseWords.any { it.meaning.isNotBlank() }) {
-            labelsByPlace[2] = "Meaning"
-        }
-        if (!labelsByPlace.containsKey(3) && courseWords.any { !it.example.isNullOrBlank() }) {
-            labelsByPlace[3] = "Example"
-        }
-        if (!labelsByPlace.containsKey(4) && courseWords.any { !it.synonyms.isNullOrBlank() }) {
-            labelsByPlace[4] = "Synonyms"
-        }
+        if (!labelsByPlace.containsKey(1) && hasWord) labelsByPlace[1] = "Word"
+        if (!labelsByPlace.containsKey(2) && hasMeaning) labelsByPlace[2] = "Meaning"
+        if (!labelsByPlace.containsKey(3) && hasExample) labelsByPlace[3] = "Example"
+        if (!labelsByPlace.containsKey(4) && hasSynonyms) labelsByPlace[4] = "Synonyms"
         if (!labelsByPlace.containsKey(5)) {
-            val hasMnemonic = courseWords.any { !it.mnemonic.isNullOrBlank() }
-            val hasExtraWord = courseWords.any { !it.extraWord.isNullOrBlank() }
-            if (hasMnemonic) {
-                labelsByPlace[5] = "Mnemonic"
-            } else if (hasExtraWord) {
-                labelsByPlace[5] = "Extra Word"
-            }
+            if (hasMnemonic) labelsByPlace[5] = "Mnemonic"
+            else if (hasExtraWord) labelsByPlace[5] = "Extra Word"
         }
-        if (!labelsByPlace.containsKey(6) && courseWords.any { !it.extraMeaning.isNullOrBlank() }) {
-            labelsByPlace[6] = "Extra Meaning"
-        }
+        if (!labelsByPlace.containsKey(6) && hasExtraMeaning) labelsByPlace[6] = "Extra Meaning"
     }
 
-    if (labelsByPlace.isEmpty()) {
-        return listOf(
+    val result = if (labelsByPlace.isEmpty()) {
+        listOf(
             CoursePlaceOption(1, "Word"),
             CoursePlaceOption(2, "Meaning")
         )
+    } else {
+        labelsByPlace.entries
+            .sortedBy { it.key }
+            .map { (num, label) -> CoursePlaceOption(num, label) }
     }
-
-    return labelsByPlace.entries
-        .sortedBy { it.key }
-        .map { (num, label) -> CoursePlaceOption(num, label) }
+    if (resolvedCoursePlacesCache.size > 64) {
+        resolvedCoursePlacesCache.clear()
+    }
+    resolvedCoursePlacesCache[cacheKey] = result
+    return result
 }
 
 /**

@@ -1,11 +1,7 @@
 package com.example.ui.screens
 
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -49,19 +45,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.firebase.AdminVisibilityFilter
+import com.example.data.firebase.AdminVisibilityPrefsStore
+import com.example.data.firebase.RemoteCatalogItem
 import com.example.data.model.ArticleBookGroupEntity
 import com.example.data.model.ArticleEntity
 import com.example.data.model.CourseEntity
 import com.example.data.model.VocabularyWordEntity
-import com.example.data.parser.ArticleParser
-import com.example.data.parser.ParsedArticleItem
 import com.example.data.pdf.ArticleRichContentParser
 import com.example.ui.components.MinimalAllToggleTile
 import com.example.ui.components.MinimalOptionGrid
 import com.example.ui.components.MinimalStatusIconButton
 import com.example.ui.theme.*
 import java.util.Locale
-import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -84,32 +80,23 @@ fun ArticleReaderScreen(
     words: List<VocabularyWordEntity>,
     courses: List<CourseEntity> = emptyList(),
     bookGroups: List<ArticleBookGroupEntity> = emptyList(),
-    isSyncing: Boolean = false,
-    syncUrl: String = "",
-    pendingSharedTextOrUrl: String? = null,
-    onClearPendingShared: () -> Unit = {},
-    onSync: (String) -> Unit = {},
-    onSetSyncUrl: (String) -> Unit = {},
+    catalogArticles: List<RemoteCatalogItem> = emptyList(),
+    downloadingArticleIds: Set<String> = emptySet(),
+    isRefreshingCatalog: Boolean = false,
+    catalogLoadError: String? = null,
+    isUserSignedIn: Boolean = false,
+    onRefreshCatalog: () -> Unit = {},
+    onDownloadCatalogArticle: (RemoteCatalogItem) -> Unit = {},
     onSelectArticle: (ArticleEntity?) -> Unit,
-    onSaveArticle: (title: String, content: String, author: String, id: String?) -> Unit,
-    onSaveParsedArticle: (ParsedArticleItem) -> Unit = { item ->
-        onSaveArticle(item.title, item.content, item.author, null)
-    },
-    onSaveArticlesBatch: (List<Triple<String, String, String>>) -> Unit = { list ->
-        list.forEach { (t, c, a) -> onSaveArticle(t, c, a, null) }
-    },
-    onSaveParsedArticlesBatch: (List<ParsedArticleItem>) -> Unit = { items ->
-        onSaveArticlesBatch(items.map { Triple(it.title, it.content, it.author) })
-    },
     onDeleteArticle: (String) -> Unit,
     onRateWord: (wordId: String, status: String) -> Unit,
     onSaveBookGroup: (title: String, subtitle: String, articleIds: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
     onDeleteBookGroup: (String) -> Unit = {},
-    onAddSampleData: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showReaderSettingsDialog by remember { mutableStateOf(false) }
+    var showCatalogDialog by remember { mutableStateOf(false) }
 
     BackHandler {
         if (activeArticle != null) {
@@ -139,18 +126,19 @@ fun ArticleReaderScreen(
                     },
                     actions = {
                         IconButton(
+                            onClick = {
+                                showCatalogDialog = true
+                                if (isUserSignedIn) onRefreshCatalog()
+                            },
+                            modifier = Modifier.testTag("articles_catalog_button")
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = "Browse Active Articles", tint = IndigoPrimary)
+                        }
+                        IconButton(
                             onClick = { showReaderSettingsDialog = true },
                             modifier = Modifier.testTag("articles_settings_button")
                         ) {
-                            if (isSyncing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                    color = IndigoPrimary
-                                )
-                            } else {
-                                Icon(Icons.Default.Settings, contentDescription = "Articles Settings", tint = SlateText)
-                            }
+                            Icon(Icons.Default.Settings, contentDescription = "Articles Settings", tint = SlateText)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
@@ -164,22 +152,20 @@ fun ArticleReaderScreen(
             words = words,
             courses = courses,
             bookGroups = bookGroups,
-            isSyncing = isSyncing,
-            syncUrl = syncUrl,
-            pendingSharedTextOrUrl = pendingSharedTextOrUrl,
-            onClearPendingShared = onClearPendingShared,
-            onSync = onSync,
-            onSetSyncUrl = onSetSyncUrl,
+            catalogArticles = catalogArticles,
+            downloadingArticleIds = downloadingArticleIds,
+            isRefreshingCatalog = isRefreshingCatalog,
+            catalogLoadError = catalogLoadError,
+            isUserSignedIn = isUserSignedIn,
+            onRefreshCatalog = onRefreshCatalog,
+            onDownloadCatalogArticle = onDownloadCatalogArticle,
             onSelectArticle = onSelectArticle,
-            onSaveArticle = onSaveArticle,
-            onSaveParsedArticle = onSaveParsedArticle,
-            onSaveArticlesBatch = onSaveArticlesBatch,
-            onSaveParsedArticlesBatch = onSaveParsedArticlesBatch,
             onDeleteArticle = onDeleteArticle,
             onRateWord = onRateWord,
             onSaveBookGroup = onSaveBookGroup,
             onDeleteBookGroup = onDeleteBookGroup,
-            onAddSampleData = onAddSampleData,
+            showCatalogFromParent = showCatalogDialog,
+            onDismissCatalog = { showCatalogDialog = false },
             showReaderSettingsFromParent = showReaderSettingsDialog,
             onDismissReaderSettings = { showReaderSettingsDialog = false },
             showInlineSettingsButton = false,
@@ -196,33 +182,20 @@ fun ArticleReaderView(
     words: List<VocabularyWordEntity>,
     courses: List<CourseEntity> = emptyList(),
     bookGroups: List<ArticleBookGroupEntity> = emptyList(),
-    isSyncing: Boolean = false,
-    syncUrl: String = "",
-    pendingSharedTextOrUrl: String? = null,
-    onClearPendingShared: () -> Unit = {},
-    onSync: (String) -> Unit = {},
-    onSetSyncUrl: (String) -> Unit = {},
+    catalogArticles: List<RemoteCatalogItem> = emptyList(),
+    downloadingArticleIds: Set<String> = emptySet(),
+    isRefreshingCatalog: Boolean = false,
+    catalogLoadError: String? = null,
+    isUserSignedIn: Boolean = false,
+    onRefreshCatalog: () -> Unit = {},
+    onDownloadCatalogArticle: (RemoteCatalogItem) -> Unit = {},
     onSelectArticle: (ArticleEntity?) -> Unit,
-    onSaveArticle: (title: String, content: String, author: String, id: String?) -> Unit,
-    onSaveParsedArticle: (ParsedArticleItem) -> Unit = { item ->
-        onSaveArticle(item.title, item.content, item.author, null)
-    },
-    onSaveArticlesBatch: (List<Triple<String, String, String>>) -> Unit = { list ->
-        list.forEach { (t, c, a) -> onSaveArticle(t, c, a, null) }
-    },
-    onSaveParsedArticlesBatch: (List<ParsedArticleItem>) -> Unit = { items ->
-        onSaveArticlesBatch(items.map { Triple(it.title, it.content, it.author) })
-    },
     onDeleteArticle: (String) -> Unit,
     onRateWord: (wordId: String, status: String) -> Unit,
     onSaveBookGroup: (title: String, subtitle: String, articleIds: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
     onDeleteBookGroup: (String) -> Unit = {},
-    onAddSampleData: () -> Unit = {},
-    showAddDialogFromParent: Boolean = false,
-    initialAddDialogTabFromParent: Int = 0,
-    onDismissAddDialog: () -> Unit = {},
-    showSyncDialogFromParent: Boolean = false,
-    onDismissSyncDialog: () -> Unit = {},
+    showCatalogFromParent: Boolean = false,
+    onDismissCatalog: () -> Unit = {},
     showReaderSettingsFromParent: Boolean = false,
     onDismissReaderSettings: () -> Unit = {},
     showBookStudioFromParent: Boolean = false,
@@ -231,10 +204,7 @@ fun ArticleReaderView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var showAddDialog by remember { mutableStateOf(false) }
-    var localAddDialogTab by remember { mutableIntStateOf(0) }
-    var showEditDialog by remember { mutableStateOf(false) }
-    var showSyncDialog by remember { mutableStateOf(false) }
+    var showLocalCatalogDialog by remember { mutableStateOf(false) }
     var showLocalReaderSettings by remember { mutableStateOf(false) }
     var showCourseFilterDialog by remember { mutableStateOf(false) }
     var articlePendingDelete by remember { mutableStateOf<ArticleEntity?>(null) }
@@ -243,9 +213,6 @@ fun ArticleReaderView(
     var showLocalBookStudio by remember { mutableStateOf(false) }
     var studioInitialSelectedIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var pdfPreviewRequest by remember { mutableStateOf<Triple<String, String, List<ArticleEntity>>?>(null) }
-    val readerScope = rememberCoroutineScope()
-    var isExtractingSharedArticle by remember { mutableStateOf(false) }
-    var sharedArticleError by remember { mutableStateOf<String?>(null) }
 
     // Course selection persistence
     val coursePrefs = remember { context.getSharedPreferences("reader_course_prefs", Context.MODE_PRIVATE) }
@@ -265,8 +232,7 @@ fun ArticleReaderView(
     var popupWordIndex by remember { mutableIntStateOf(0) }
     val selectedWordForDetails = matchedWordsForPopup.getOrNull(popupWordIndex)
 
-    val isAdding = showAddDialog || showAddDialogFromParent
-    val isSyncingDialogVisible = showSyncDialog || showSyncDialogFromParent
+    val isCatalogDialogVisible = showLocalCatalogDialog || showCatalogFromParent
     val isReaderSettingsVisible = showLocalReaderSettings || showReaderSettingsFromParent
 
     // Reader Display Settings State (Persisted in SharedPreferences)
@@ -630,121 +596,7 @@ fun ArticleReaderView(
             .background(SlateBg)
     ) {
         if (currentArticle == null) {
-            // Android Share link card (System 4)
-            if (pendingSharedTextOrUrl != null) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = IndigoLight),
-                    border = BorderStroke(1.dp, IndigoPrimary.copy(alpha = 0.35f))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Share,
-                                contentDescription = null,
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Shared via Android",
-                                fontFamily = PoppinsFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = IndigoPrimary
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = pendingSharedTextOrUrl.take(160),
-                            fontFamily = PoppinsFontFamily,
-                            fontSize = 12.sp,
-                            color = SlateText,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (sharedArticleError != null) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = sharedArticleError ?: "",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 11.sp,
-                                color = RoseError
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    sharedArticleError = null
-                                    onClearPendingShared()
-                                },
-                                enabled = !isExtractingSharedArticle
-                            ) {
-                                Text("Dismiss", fontFamily = PoppinsFontFamily, color = SlateMuted, fontSize = 12.sp)
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Button(
-                                onClick = {
-                                    val text = pendingSharedTextOrUrl.trim()
-                                    val urlRegex = Regex("""https?://\S+""")
-                                    val foundUrl = urlRegex.find(text)?.value
-                                    isExtractingSharedArticle = true
-                                    sharedArticleError = null
-                                    readerScope.launch {
-                                        if (foundUrl != null) {
-                                            val fetchResult = ArticleParser.fetchWebArticle(foundUrl)
-                                            isExtractingSharedArticle = false
-                                            fetchResult.fold(
-                                                onSuccess = { item ->
-                                                    onSaveParsedArticle(item)
-                                                    onClearPendingShared()
-                                                },
-                                                onFailure = { err ->
-                                                    sharedArticleError = err.message ?: "Failed to import shared link"
-                                                }
-                                            )
-                                        } else {
-                                            isExtractingSharedArticle = false
-                                            val parsed = ArticleParser.parseArticles(text)
-                                            if (parsed.size > 1) {
-                                                onSaveParsedArticlesBatch(parsed)
-                                            } else if (parsed.size == 1) {
-                                                onSaveParsedArticle(parsed.first())
-                                            } else {
-                                                onSaveArticle("Shared Article", text, "Shared via Android", null)
-                                            }
-                                            onClearPendingShared()
-                                        }
-                                    }
-                                },
-                                enabled = !isExtractingSharedArticle,
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
-                            ) {
-                                if (isExtractingSharedArticle) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Importing...", fontFamily = PoppinsFontFamily, fontSize = 12.sp)
-                                } else {
-                                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Import & Read", fontFamily = PoppinsFontFamily, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // LIST VIEW: Minimal articles list (No secondary header, only Articles header at top)
+            // LIST VIEW: Active Admin Articles Catalog & Offline Library
             if (articles.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -783,7 +635,7 @@ fun ArticleReaderView(
                             }
 
                             Text(
-                                text = "No Articles Available",
+                                text = "No Articles Saved",
                                 fontFamily = PoppinsFontFamily,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
@@ -791,55 +643,25 @@ fun ArticleReaderView(
                             )
 
                             Text(
-                                text = "Add or upload an article to start reading",
+                                text = "Browse active Admin articles to download and read offline with vocabulary highlights.",
                                 fontFamily = PoppinsFontFamily,
                                 fontSize = 13.sp,
                                 color = SlateMuted,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
 
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            Button(
+                                onClick = {
+                                    showLocalCatalogDialog = true
+                                    if (isUserSignedIn) onRefreshCatalog()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                                modifier = Modifier.testTag("browse_articles_catalog_button")
                             ) {
-                                Button(
-                                    onClick = onAddSampleData,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
-                                ) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Load Sample Content", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.SemiBold)
-                                }
-
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            localAddDialogTab = 0
-                                            showAddDialog = true
-                                        },
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp), tint = IndigoPrimary)
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Add Article", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            localAddDialogTab = 1
-                                            showAddDialog = true
-                                        },
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp), tint = IndigoPrimary)
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Import URL", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
-                                    }
-                                }
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Browse Catalog", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -936,27 +758,56 @@ fun ArticleReaderView(
                                 }
                             }
 
-                            // Right: Single minimal Settings button only when TopAppBar settings isn't shown
-                            if (showInlineSettingsButton) {
+                            // Right: Browse Catalog chip + optional Settings button
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Surface(
-                                    color = Color.White,
+                                    color = IndigoLight,
                                     shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, SlateBorder),
+                                    border = BorderStroke(1.dp, IndigoPrimary.copy(alpha = 0.3f)),
                                     modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("inline_articles_settings_button")
+                                        .clickable {
+                                            showLocalCatalogDialog = true
+                                            if (isUserSignedIn) onRefreshCatalog()
+                                        }
+                                        .testTag("inline_articles_catalog_button")
                                 ) {
-                                    IconButton(
-                                        onClick = { showLocalReaderSettings = true },
-                                        modifier = Modifier.size(34.dp)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        if (isSyncing) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(15.dp),
-                                                strokeWidth = 2.dp,
-                                                color = IndigoPrimary
-                                            )
-                                        } else {
+                                        Icon(
+                                            Icons.Default.CloudDownload,
+                                            contentDescription = "Browse Catalog",
+                                            modifier = Modifier.size(13.dp),
+                                            tint = IndigoPrimary
+                                        )
+                                        Text(
+                                            text = "Catalog",
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = IndigoPrimary
+                                        )
+                                    }
+                                }
+
+                                if (showInlineSettingsButton) {
+                                    Surface(
+                                        color = Color.White,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, SlateBorder),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("inline_articles_settings_button")
+                                    ) {
+                                        IconButton(
+                                            onClick = { showLocalReaderSettings = true },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
                                             Icon(
                                                 Icons.Default.Settings,
                                                 contentDescription = "Articles Settings",
@@ -992,47 +843,30 @@ fun ArticleReaderView(
                                         articlePendingDelete = art
                                         false
                                     }
-                                    SwipeToDismissBoxValue.StartToEnd -> {
-                                        onSelectArticle(art)
-                                        showEditDialog = true
-                                        false
-                                    }
-                                    SwipeToDismissBoxValue.Settled -> false
+                                    else -> false
                                 }
                             }
                         )
 
                         SwipeToDismissBox(
                             state = dismissState,
-                            enableDismissFromStartToEnd = !isSelectionMode,
+                            enableDismissFromStartToEnd = false,
                             enableDismissFromEndToStart = !isSelectionMode,
                             backgroundContent = {
                                 val isDelete = dismissState.targetValue == SwipeToDismissBoxValue.EndToStart || dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart
-                                val isEdit = dismissState.targetValue == SwipeToDismissBoxValue.StartToEnd || dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-                                val bgColor = when {
-                                    isDelete -> RoseError
-                                    isEdit -> IndigoPrimary
-                                    else -> Color.Transparent
-                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(bgColor)
+                                        .background(if (isDelete) RoseError else Color.Transparent)
                                         .padding(horizontal = 16.dp),
-                                    contentAlignment = if (isDelete) Alignment.CenterEnd else Alignment.CenterStart
+                                    contentAlignment = Alignment.CenterEnd
                                 ) {
                                     if (isDelete) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text("Delete", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = Color.White, modifier = Modifier.size(18.dp))
-                                        }
-                                    } else if (isEdit) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Default.Edit, contentDescription = "Edit", tint = Color.White, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -2314,36 +2148,19 @@ fun ArticleReaderView(
         }
     }
 
-    // Add / Upload Article Dialog (Editable Title and Author name by default, supports Option 1 format & Google Docs)
-    if (isAdding) {
-        ArticleEditorDialog(
-            initialTitle = "Daily Reading Passage",
-            initialAuthor = "Anonymous Author",
-            initialContent = "",
-            isEditing = false,
-            initialTab = if (showAddDialogFromParent) initialAddDialogTabFromParent else localAddDialogTab,
+    if (isCatalogDialogVisible) {
+        AdminArticlesCatalogDialog(
+            catalogArticles = catalogArticles,
+            savedArticles = articles,
+            downloadingIds = downloadingArticleIds,
+            isRefreshing = isRefreshingCatalog,
+            catalogLoadError = catalogLoadError,
+            isUserSignedIn = isUserSignedIn,
+            onRefresh = onRefreshCatalog,
+            onDownload = onDownloadCatalogArticle,
             onDismiss = {
-                showAddDialog = false
-                onDismissAddDialog()
-            },
-            onSaveSingle = { title, content, author ->
-                onSaveArticle(title, content, author, null)
-                showAddDialog = false
-                onDismissAddDialog()
-            },
-            onSaveSingleParsed = { parsed ->
-                onSaveParsedArticle(parsed)
-                showAddDialog = false
-                onDismissAddDialog()
-            },
-            onSaveBatch = { parsedArticles ->
-                if (parsedArticles.size == 1) {
-                    onSaveParsedArticle(parsedArticles.first())
-                } else {
-                    onSaveParsedArticlesBatch(parsedArticles)
-                }
-                showAddDialog = false
-                onDismissAddDialog()
+                showLocalCatalogDialog = false
+                onDismissCatalog()
             }
         )
     }
@@ -2378,28 +2195,6 @@ fun ArticleReaderView(
             bookSubtitle = activePreview.second,
             articles = activePreview.third,
             onDismiss = { pdfPreviewRequest = null }
-        )
-    }
-
-    // Edit Current Article Dialog (Title & Author & Content editable)
-    if (showEditDialog && currentArticle != null) {
-        ArticleEditorDialog(
-            initialTitle = currentArticle.title,
-            initialAuthor = currentArticle.author,
-            initialContent = currentArticle.content,
-            isEditing = true,
-            onDismiss = { showEditDialog = false },
-            onSaveSingle = { title, content, author ->
-                onSaveArticle(title, content, author, currentArticle.id)
-                showEditDialog = false
-            },
-            onSaveBatch = { parsedArticles ->
-                if (parsedArticles.isNotEmpty()) {
-                    val single = parsedArticles.first()
-                    onSaveArticle(single.title, single.content, single.author, currentArticle.id)
-                }
-                showEditDialog = false
-            }
         )
     }
 
@@ -2498,158 +2293,6 @@ fun ArticleReaderView(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Block", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Article Sync Dialog
-    if (isSyncingDialogVisible) {
-        var inputUrl by remember(syncUrl) { mutableStateOf(syncUrl) }
-        val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-
-        Dialog(
-            onDismissRequest = {
-                showSyncDialog = false
-                onDismissSyncDialog()
-            },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 24.dp)
-                    .widthIn(max = 420.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = Color.White,
-                shadowElevation = 16.dp,
-                border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.5f))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(IndigoLight),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Sync, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(17.dp))
-                            }
-                            Text(
-                                text = "Synchronize Articles",
-                                fontFamily = PoppinsFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 17.sp,
-                                color = SlateText
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                showSyncDialog = false
-                                onDismissSyncDialog()
-                            },
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(SlateLight)
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", tint = SlateMuted, modifier = Modifier.size(15.dp))
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Sync articles from your Google Doc or source text. Matching titles will be updated, new articles will be added, and deleted articles will never be re-synced.",
-                        fontSize = 12.sp,
-                        color = SlateMuted
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    OutlinedTextField(
-                        value = inputUrl,
-                        onValueChange = { inputUrl = it },
-                        label = { Text("Google Doc Link or Raw Text") },
-                        placeholder = { Text("https://docs.google.com/document/d/...") },
-                        trailingIcon = {
-                            IconButton(onClick = {
-                                try {
-                                    val clip = clipboardManager?.primaryClip
-                                    if (clip != null && clip.itemCount > 0) {
-                                        val pasteText = clip.getItemAt(0).text?.toString() ?: ""
-                                        if (pasteText.isNotBlank()) {
-                                            inputUrl = pasteText
-                                        }
-                                    }
-                                } catch (_: Exception) {}
-                            }) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste Link", tint = IndigoPrimary)
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                showSyncDialog = false
-                                onDismissSyncDialog()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.8f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateMuted),
-                            modifier = Modifier.weight(0.8f)
-                        ) {
-                            Text("Cancel", fontFamily = PoppinsFontFamily, fontSize = 13.sp)
-                        }
-
-                        Button(
-                            onClick = {
-                                if (inputUrl.isNotBlank()) {
-                                    onSetSyncUrl(inputUrl.trim())
-                                    onSync(inputUrl.trim())
-                                    showSyncDialog = false
-                                    onDismissSyncDialog()
-                                }
-                            },
-                            enabled = inputUrl.isNotBlank() && !isSyncing,
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1.2f)
-                        ) {
-                            if (isSyncing) {
-                                CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Syncing...", fontSize = 13.sp)
-                            } else {
-                                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sync Now", fontSize = 13.sp)
-                            }
                         }
                     }
                 }
@@ -3013,23 +2656,11 @@ fun ArticleReaderView(
             highlightBold = readerHighlightBold,
             isJustified = readerJustify,
             isSelectionMode = isSelectionMode,
-            isSyncing = isSyncing,
-            onAddManual = {
+            onOpenCatalog = {
                 showLocalReaderSettings = false
                 onDismissReaderSettings()
-                localAddDialogTab = 0
-                showAddDialog = true
-            },
-            onImportWebUrl = {
-                showLocalReaderSettings = false
-                onDismissReaderSettings()
-                localAddDialogTab = 1
-                showAddDialog = true
-            },
-            onOpenSync = {
-                showLocalReaderSettings = false
-                onDismissReaderSettings()
-                showSyncDialog = true
+                showLocalCatalogDialog = true
+                if (isUserSignedIn) onRefreshCatalog()
             },
             onToggleSelectionMode = {
                 showLocalReaderSettings = false
@@ -3080,7 +2711,6 @@ fun ArticleReaderView(
                 selectedCourseIds = newSelection
                 coursePrefs.edit().putStringSet("selected_courses", newSelection).apply()
             },
-            onAddSampleData = onAddSampleData,
             onDismiss = { showCourseFilterDialog = false }
         )
     }
@@ -4515,7 +4145,6 @@ private fun CourseFilterDialog(
     selectedCourseIds: Set<String>,
     words: List<VocabularyWordEntity>,
     onSelectCourses: (Set<String>) -> Unit,
-    onAddSampleData: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var tempSelected by remember { mutableStateOf(selectedCourseIds) }
@@ -4636,22 +4265,10 @@ private fun CourseFilterDialog(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "No courses available",
+                            text = "No courses downloaded yet",
                             fontSize = 13.sp,
                             color = SlateMuted
                         )
-                        Button(
-                            onClick = {
-                                onAddSampleData()
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Load Sample Courses", fontSize = 12.sp)
-                        }
                     }
                 } else {
                     Column(

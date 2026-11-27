@@ -285,7 +285,7 @@ fun ExamCourseContentScreen(
                         else -> "No participated exams yet"
                     },
                     subtitle = when (activeSection) {
-                        ExamCourseSection.RUNNING -> "Check the Routine tab for upcoming schedules or sync your exam workbook."
+                        ExamCourseSection.RUNNING -> "Check the Routine tab for upcoming schedules or refresh active exams."
                         ExamCourseSection.ARCHIVE -> "Completed or past exams marked as Archive will appear here for anytime practice."
                         else -> "Once you attempt an exam in this batch, your scorecards and marksheets will appear here."
                     },
@@ -491,7 +491,7 @@ private fun CourseRoutineView(
         CourseSectionEmptyState(
             icon = Icons.Default.CalendarMonth,
             title = "No exam routine published",
-            subtitle = "Add a Routine/Exams sheet with Serial, Date, Syllabus, and Status in your Excel file.",
+            subtitle = "Upcoming and scheduled exams published by Admin will appear here.",
             modifier = modifier
         )
         return
@@ -586,7 +586,22 @@ private fun CourseRoutineView(
                         )
                     }
 
-                    if (exam.questionCount > 0 && category != "Upcoming") {
+                    if (category == "Upcoming") {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFFD97706).copy(alpha = 0.12f),
+                            border = BorderStroke(0.6.dp, Color(0xFFD97706).copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = if (exam.examDate.isNotBlank()) "Scheduled" else "Soon",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFD97706),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else if (exam.questionCount > 0) {
                         TextButton(
                             onClick = { onLaunchExam(exam) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)

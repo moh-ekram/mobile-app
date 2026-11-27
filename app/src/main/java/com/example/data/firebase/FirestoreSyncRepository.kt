@@ -30,6 +30,9 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
@@ -328,6 +331,76 @@ class FirestoreSyncRepository(
             FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path, auth)
             Result.failure(e)
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Remote Catalogs & Exam Controls (Managed from Web Admin Console)
+    // -------------------------------------------------------------------------
+
+    fun observeContentCatalog(): Flow<Result<List<RemoteCatalogItem>>> = callbackFlow {
+        if (requireUid() == null) {
+            trySend(Result.success(emptyList()))
+            close()
+            return@callbackFlow
+        }
+        val listener = firestore.collection("contentCatalog")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    FirestoreErrorHandler.handleFirestoreError(error, OperationType.LIST, "contentCatalog", auth)
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val items = snapshot?.documents?.mapNotNull { doc ->
+                    val data = doc.data ?: return@mapNotNull null
+                    AdminCatalogParser.parseCatalogItem(doc.id, data)
+                }.orEmpty()
+                trySend(Result.success(items))
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeExamCourseCatalog(): Flow<Result<List<RemoteExamCourseItem>>> = callbackFlow {
+        if (requireUid() == null) {
+            trySend(Result.success(emptyList()))
+            close()
+            return@callbackFlow
+        }
+        val listener = firestore.collection("examCourseCatalog")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    FirestoreErrorHandler.handleFirestoreError(error, OperationType.LIST, "examCourseCatalog", auth)
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val items = snapshot?.documents?.mapNotNull { doc ->
+                    val data = doc.data ?: return@mapNotNull null
+                    AdminCatalogParser.parseExamCourseItem(doc.id, data)
+                }.orEmpty()
+                trySend(Result.success(items))
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeExamControls(): Flow<Result<List<RemoteExamControlItem>>> = callbackFlow {
+        if (requireUid() == null) {
+            trySend(Result.success(emptyList()))
+            close()
+            return@callbackFlow
+        }
+        val listener = firestore.collection("examControls")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    FirestoreErrorHandler.handleFirestoreError(error, OperationType.LIST, "examControls", auth)
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val items = snapshot?.documents?.mapNotNull { doc ->
+                    val data = doc.data ?: return@mapNotNull null
+                    AdminCatalogParser.parseExamControlItem(doc.id, data)
+                }.orEmpty()
+                trySend(Result.success(items))
+            }
+        awaitClose { listener.remove() }
     }
 
     // -------------------------------------------------------------------------

@@ -486,7 +486,7 @@ object ExamExcelParser {
                     "duration", "durationminutes", "time", "timeminutes",
                     "totalmarks", "marks", "passmarks", "passmark",
                     "negativemark", "negativemarking", "penalty",
-                    "sheet", "sheetname", "examdate", "date", "subject", "status",
+                    "sheet", "sheetname", "examdate", "runningdate", "livedate", "activedate", "date", "subject", "status",
                     "serial", "serialno", "syllabus", "starttime", "endtime"
                 )
             }
@@ -538,7 +538,7 @@ object ExamExcelParser {
         val passPercentCol = col("passpercent", "passpercentage")
         val markPerQCol = col("marksperquestion", "markperq", "markperquestion", "eachmark", "point")
         val negCol = col("negativemark", "negativemarking", "negative", "penalty", "deduction")
-        val dateCol = col("examdate", "date", "scheduledate", "schedule")
+        val dateCol = col("runningdate", "examdate", "livedate", "activedate", "date", "scheduledate", "schedule")
         val startTimeCol = col("starttime", "start", "from", "opensat")
         val endTimeCol = col("endtime", "end", "until", "closesat")
         val syllabusCol = col("syllabus", "topics", "portion", "chapters")
@@ -636,7 +636,7 @@ object ExamExcelParser {
         val courseCol = col("course", "coursetitle", "coursename", "batch", "series")
         val serialCol = col("serial", "serialno", "sl", "order", "examno")
         val statusCol = col("status", "state", "phase")
-        val dateCol = col("examdate", "date", "scheduledate")
+        val dateCol = col("runningdate", "examdate", "livedate", "activedate", "date", "scheduledate")
         val syllabusCol = col("syllabus", "topics")
         val examCol = col("examtitle", "exam", "examname", "examid", "testname", "modeltest", "set")
         val questionCol = col("question", "prompt", "q", "questiontext")
@@ -805,9 +805,9 @@ object ExamExcelParser {
      */
     fun generateSampleTemplateCsv(): String {
         return buildString {
-            appendLine("Id,Course,Serial,ExamTitle,Subject,Status,Date,Syllabus,Question,Opt1,Opt2,Opt3,Opt4,Answer,Explanation,Marks")
-            appendLine("1,\"BCS & Bank Batch\",1,\"BCS Model Test 01\",\"English\",\"Running\",\"2026-11-25\",\"Vocabulary & Language Movement\",\"What is the synonym of 'Ephemeral'?\",\"Permanent\",\"Short-lived\",\"Ancient\",\"Massive\",\"B\",\"Ephemeral means lasting for a very short time.\",1")
-            appendLine("2,\"BCS & Bank Batch\",1,\"BCS Model Test 01\",\"Bangladesh Affairs\",\"Running\",\"2026-11-25\",\"Vocabulary & Language Movement\",\"In which year did the Language Movement take place?\",\"1947\",\"1952\",\"1969\",\"1971\",\"B\",\"The Bengali Language Movement reached its climax on 21 February 1952.\",1")
+            appendLine("Id,Course,Serial,ExamTitle,Subject,Status,RunningDate,Syllabus,Question,Opt1,Opt2,Opt3,Opt4,Answer,Explanation,Marks")
+            appendLine("1,\"BCS & Bank Batch\",1,\"BCS Model Test 01\",\"English\",\"Running\",\"2026-11-27\",\"Vocabulary & Language Movement\",\"What is the synonym of 'Ephemeral'?\",\"Permanent\",\"Short-lived\",\"Ancient\",\"Massive\",\"B\",\"Ephemeral means lasting for a very short time.\",1")
+            appendLine("2,\"BCS & Bank Batch\",1,\"BCS Model Test 01\",\"Bangladesh Affairs\",\"Running\",\"2026-11-27\",\"Vocabulary & Language Movement\",\"In which year did the Language Movement take place?\",\"1947\",\"1952\",\"1969\",\"1971\",\"B\",\"The Bengali Language Movement reached its climax on 21 February 1952.\",1")
             appendLine("3,\"BCS & Bank Batch\",2,\"Vocabulary Quick Test\",\"Vocabulary\",\"Archive\",\"2026-11-20\",\"Core Synonyms & Antonyms\",\"Choose the antonym of 'Mitigate':\",\"Alleviate\",\"Aggravate\",\"Soften\",\"Reduce\",\"B\",\"Mitigate means to make less severe; aggravate means to make worse.\",1")
         }
     }

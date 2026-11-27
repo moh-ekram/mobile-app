@@ -148,7 +148,7 @@ object NotificationHelper {
             } catch (_: Exception) {}
         }
 
-        val finalWord = com.example.ui.components.capitalizeEachWord((place1Val ?: word.word).ifBlank { "Ephemeral" })
+        val finalWord = com.example.ui.components.capitalizeEachWord((place1Val ?: word.word).ifBlank { "Vocabulary Card" })
         val finalMeaning = (place2Val ?: word.meaning)
             .replace("\n", " ")
             .replace(Regex("""\s+"""), " ")
@@ -177,7 +177,10 @@ object NotificationHelper {
     suspend fun buildWordNotificationPayload(context: Context, includeExample: Boolean): WordNotificationPayload {
         return try {
             val db = AppDatabase.getDatabase(context)
-            val words = db.vocabularyDao().getAllWordsList()
+            val words = com.example.data.firebase.AdminVisibilityPrefsStore.filterAllowedWords(
+                context = context,
+                words = db.vocabularyDao().getAllWordsList()
+            )
             if (words.isNotEmpty()) {
                 val courseMap = db.courseDao().getAllCoursesList().associateBy { it.id }
                 val selectedCourses = getSelectedCourseIds(context)
@@ -217,22 +220,18 @@ object NotificationHelper {
                 )
             } else {
                 WordNotificationPayload(
-                    title = "Abate",
-                    collapsedText = "To become less intense or widespread.",
-                    expandedText = formatCalmExpandedBody(
-                        "To become less intense or widespread.",
-                        "The storm began to abate toward evening.",
-                        includeExample
-                    ),
-                    subText = "Vocabulary"
+                    title = "No Active Course",
+                    collapsedText = "Open Memorizer to enroll in an active course.",
+                    expandedText = "Open Memorizer to enroll in an active Admin course.",
+                    subText = "Memorizer"
                 )
             }
         } catch (_: Exception) {
             WordNotificationPayload(
-                title = "Abate",
-                collapsedText = "To become less intense or widespread.",
-                expandedText = "To become less intense or widespread.",
-                subText = "Vocabulary"
+                title = "Memorizer",
+                collapsedText = "Open Memorizer to continue studying.",
+                expandedText = "Open Memorizer to continue studying.",
+                subText = "Memorizer"
             )
         }
     }

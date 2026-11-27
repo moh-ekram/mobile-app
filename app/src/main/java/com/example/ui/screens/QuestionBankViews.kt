@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.content.Context
-import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,8 +41,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.data.firebase.AdminVisibilityFilter
+import com.example.data.firebase.AdminVisibilityPrefsStore
+import com.example.data.firebase.RemoteCatalogItem
 import com.example.data.model.*
-import com.example.data.sync.DiscoveredDriveFile
 import com.example.ui.components.MinimalGridTile
 import com.example.ui.components.MinimalOptionGrid
 import com.example.ui.components.MinimalStatusIconRow
@@ -59,42 +60,19 @@ import org.json.JSONObject
 @Composable
 internal fun QuestionBankDashboardView(
     questions: List<QuestionBankEntity>,
-    driveQBFiles: List<DiscoveredDriveFile> = emptyList(),
-    isRefreshingDriveQB: Boolean = false,
+    catalogQBFiles: List<RemoteCatalogItem> = emptyList(),
+    isRefreshingCatalog: Boolean = false,
+    catalogLoadError: String? = null,
+    isUserSignedIn: Boolean = false,
     downloadingCourseFileIds: Set<String> = emptySet(),
-    onRefreshDriveQB: () -> Unit = {},
-    onDownloadDriveQB: (DiscoveredDriveFile) -> Unit = {},
+    onRefreshCatalog: () -> Unit = {},
+    onDownloadCatalogQB: (RemoteCatalogItem) -> Unit = {},
     onStartQuiz: (bankName: String, status: String, f1: Set<String>, f2: Set<String>, f3: Set<String>, count: Int, order: String, viewMode: String) -> Unit,
-    onImportQBBytes: (bytes: ByteArray, fileName: String, clearExisting: Boolean) -> Unit,
     onDeleteQuestionsByBank: (bankName: String) -> Unit,
-    onRenameBank: (oldBankName: String, newBankName: String) -> Unit,
-    onAddSampleData: () -> Unit,
     onBackupQBProgress: () -> Unit = {},
     onRestoreQBProgress: (bytes: ByteArray) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val qbFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: android.net.Uri? ->
-        if (uri != null) {
-            try {
-                var fileName = "Imported QB"
-                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (cursor.moveToFirst() && nameIndex >= 0) {
-                        fileName = cursor.getString(nameIndex)
-                    }
-                }
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    onImportQBBytes(bytes, fileName, false)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
-    }
-
     val qbProgressFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: android.net.Uri? ->
@@ -113,8 +91,6 @@ internal fun QuestionBankDashboardView(
     var configuringBank by remember { mutableStateOf<String?>(null) }
     var selectedBankDetail by remember { mutableStateOf<String?>(null) }
     var expandedBanks by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var renamingBank by remember { mutableStateOf<String?>(null) }
-    var renameInputText by remember { mutableStateOf("") }
     var deletingBank by remember { mutableStateOf<String?>(null) }
     var showImportCatalogModal by remember { mutableStateOf(false) }
 
@@ -141,10 +117,6 @@ internal fun QuestionBankDashboardView(
             bankName = activeDetailName,
             bankQuestions = activeDetailQuestions,
             onBack = { selectedBankDetail = null },
-            onRenameClick = {
-                renameInputText = activeDetailName
-                renamingBank = activeDetailName
-            },
             onDeleteClick = {
                 deletingBank = activeDetailName
             },
@@ -231,34 +203,21 @@ internal fun QuestionBankDashboardView(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "Browse the question bank catalog to install question sets, or load sample banks.",
+                            text = "Browse active Question Banks published by Admin to download for offline practice.",
                             fontFamily = PoppinsFontFamily,
                             fontSize = 12.5.sp,
                             color = SlateMuted,
                             textAlign = TextAlign.Center
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Button(
+                            onClick = { showImportCatalogModal = true },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                            modifier = Modifier.height(38.dp)
                         ) {
-                            Button(
-                                onClick = { showImportCatalogModal = true },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                modifier = Modifier.height(38.dp)
-                            ) {
-                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Browse Catalog", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                            }
-                            OutlinedButton(
-                                onClick = onAddSampleData,
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateText),
-                                border = BorderStroke(1.dp, SlateBorder),
-                                modifier = Modifier.height(38.dp)
-                            ) {
-                                Text("Load Samples", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                            }
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Browse Catalog", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -495,82 +454,15 @@ internal fun QuestionBankDashboardView(
 
     if (showImportCatalogModal) {
         QuestionBankCatalogModal(
-            driveQBFiles = driveQBFiles,
+            catalogQBFiles = catalogQBFiles,
             banksMap = banksMap,
             downloadingCourseFileIds = downloadingCourseFileIds,
-            isRefreshingDriveQB = isRefreshingDriveQB,
-            onRefreshDriveQB = onRefreshDriveQB,
-            onDownloadDriveQB = onDownloadDriveQB,
-            onPickDeviceFile = {
-                qbFilePicker.launch(arrayOf(
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    "application/vnd.ms-excel",
-                    "text/csv",
-                    "text/comma-separated-values",
-                    "text/tab-separated-values",
-                    "application/csv",
-                    "text/plain",
-                    "application/json",
-                    "*/*"
-                ))
-            },
+            isRefreshingCatalog = isRefreshingCatalog,
+            catalogLoadError = catalogLoadError,
+            isUserSignedIn = isUserSignedIn,
+            onRefreshCatalog = onRefreshCatalog,
+            onDownloadCatalogQB = onDownloadCatalogQB,
             onDismiss = { showImportCatalogModal = false }
-        )
-    }
-
-    // Rename Dialog
-    if (renamingBank != null) {
-        val target = renamingBank!!
-        AlertDialog(
-            onDismissRequest = { renamingBank = null },
-            title = {
-                Text(
-                    text = "Rename Bank",
-                    fontFamily = PoppinsFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = SlateText
-                )
-            },
-            text = {
-                OutlinedTextField(
-                    value = renameInputText,
-                    onValueChange = { renameInputText = it },
-                    placeholder = { Text("Enter bank name...", fontSize = 12.sp) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = IndigoPrimary,
-                        unfocusedBorderColor = SlateBorder
-                    )
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val cleaned = renameInputText.trim()
-                        if (cleaned.isNotBlank() && cleaned != target) {
-                            onRenameBank(target, cleaned)
-                            if (selectedBankDetail == target) {
-                                selectedBankDetail = cleaned
-                            }
-                        }
-                        renamingBank = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingBank = null }) {
-                    Text("Cancel", color = SlateMuted)
-                }
-            },
-            shape = RoundedCornerShape(18.dp),
-            containerColor = Color.White
         )
     }
 
@@ -794,7 +686,6 @@ internal fun QuestionBankDetailView(
     bankName: String,
     bankQuestions: List<QuestionBankEntity>,
     onBack: () -> Unit,
-    onRenameClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onStartQuiz: (bankName: String, status: String, f1: Set<String>, f2: Set<String>, f3: Set<String>, count: Int, order: String, viewMode: String) -> Unit
 ) {
@@ -867,17 +758,6 @@ internal fun QuestionBankDetailView(
                     fontFamily = PoppinsFontFamily,
                     fontSize = 12.sp,
                     color = SlateMuted
-                )
-            }
-            IconButton(
-                onClick = onRenameClick,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Edit,
-                    contentDescription = "Rename Bank",
-                    tint = SlateMuted,
-                    modifier = Modifier.size(19.dp)
                 )
             }
             IconButton(
@@ -1242,9 +1122,8 @@ internal fun SheetFilterCategoryButton(
 }
 
 @Composable
-private fun DriveQBCatalogCard(
-    item: DiscoveredDriveFile,
-    cleanTitle: String,
+private fun AdminQBCatalogCard(
+    item: RemoteCatalogItem,
     isAlreadyAdded: Boolean,
     isDownloading: Boolean,
     questionCount: Int? = null,
@@ -1285,7 +1164,7 @@ private fun DriveQBCatalogCard(
                 }
                 Column {
                     Text(
-                        text = cleanTitle,
+                        text = item.title,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.5.sp,
                         color = SlateText,
@@ -1298,6 +1177,14 @@ private fun DriveQBCatalogCard(
                             fontSize = 11.sp,
                             color = Color(0xFF15803D),
                             fontWeight = FontWeight.Medium
+                        )
+                    } else if (item.subtitle.isNotBlank()) {
+                        Text(
+                            text = item.subtitle,
+                            fontSize = 11.sp,
+                            color = SlateMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1319,7 +1206,7 @@ private fun DriveQBCatalogCard(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     modifier = Modifier
                         .height(32.dp)
-                        .testTag("add_qb_${item.fileId}")
+                        .testTag("add_qb_${item.id}")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -1347,15 +1234,21 @@ private fun DriveQBCatalogCard(
 
 @Composable
 private fun QuestionBankCatalogModal(
-    driveQBFiles: List<DiscoveredDriveFile>,
+    catalogQBFiles: List<RemoteCatalogItem>,
     banksMap: Map<String, List<QuestionBankEntity>>,
     downloadingCourseFileIds: Set<String>,
-    isRefreshingDriveQB: Boolean,
-    onRefreshDriveQB: () -> Unit,
-    onDownloadDriveQB: (DiscoveredDriveFile) -> Unit,
-    onPickDeviceFile: () -> Unit,
+    isRefreshingCatalog: Boolean,
+    catalogLoadError: String?,
+    isUserSignedIn: Boolean,
+    onRefreshCatalog: () -> Unit,
+    onDownloadCatalogQB: (RemoteCatalogItem) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val qbLinks = remember(banksMap, catalogQBFiles) {
+        AdminVisibilityPrefsStore.loadLinksForModule(context, "qb")
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -1385,20 +1278,21 @@ private fun QuestionBankCatalogModal(
                             color = SlateText
                         )
                         Text(
-                            text = "Processed in backend. Click Add to install.",
+                            text = "Active Admin question banks • Tap Add to download.",
                             fontFamily = PoppinsFontFamily,
                             fontSize = 11.5.sp,
                             color = SlateMuted
                         )
                     }
                     IconButton(
-                        onClick = onRefreshDriveQB,
+                        onClick = onRefreshCatalog,
+                        enabled = !isRefreshingCatalog && isUserSignedIn,
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
                             .background(Color(0xFFF1F5F9))
                     ) {
-                        if (isRefreshingDriveQB) {
+                        if (isRefreshingCatalog) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
@@ -1417,70 +1311,95 @@ private fun QuestionBankCatalogModal(
 
                 HorizontalDivider(color = SlateBorder)
 
-                // List of Catalog Files
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 380.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(driveQBFiles.distinctBy { it.fileId }, key = { "modal_qb_${it.fileId}" }) { item ->
-                        val cleanTitle = item.title
-                            .substringBeforeLast(".")
-                            .replace("_", " ")
-                            .replace("-", " ")
-                            .trim()
-                        val isDownloading = item.fileId in downloadingCourseFileIds
-                        val isAlreadyAdded = banksMap.keys.any { installedBank ->
-                            installedBank.equals(cleanTitle, ignoreCase = true) ||
-                            installedBank.equals(item.title.substringBeforeLast("."), ignoreCase = true) ||
-                            installedBank.contains(cleanTitle, ignoreCase = true)
-                        }
-                        val bankQuestionCount = if (isAlreadyAdded) {
-                            banksMap.entries.firstOrNull {
-                                it.key.equals(cleanTitle, ignoreCase = true) ||
-                                it.key.contains(cleanTitle, ignoreCase = true)
-                            }?.value?.size
-                        } else null
-
-                        DriveQBCatalogCard(
-                            item = item,
-                            cleanTitle = cleanTitle,
-                            isAlreadyAdded = isAlreadyAdded,
-                            isDownloading = isDownloading,
-                            questionCount = bankQuestionCount,
-                            onAddToList = { onDownloadDriveQB(item) }
+                when {
+                    !isUserSignedIn -> {
+                        Text(
+                            text = "Sign in with your account to view active Admin Question Banks.",
+                            fontSize = 12.5.sp,
+                            color = SlateMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp)
                         )
+                    }
+                    catalogLoadError != null && catalogQBFiles.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = catalogLoadError,
+                                fontSize = 12.sp,
+                                color = RoseError,
+                                textAlign = TextAlign.Center
+                            )
+                            OutlinedButton(onClick = onRefreshCatalog, shape = RoundedCornerShape(8.dp)) {
+                                Text("Retry", fontSize = 12.sp, color = IndigoPrimary)
+                            }
+                        }
+                    }
+                    isRefreshingCatalog && catalogQBFiles.isEmpty() -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = IndigoPrimary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Loading active question banks...", fontSize = 12.5.sp, color = SlateMuted)
+                        }
+                    }
+                    catalogQBFiles.isEmpty() -> {
+                        Text(
+                            text = "No active Question Banks published by Admin yet.",
+                            fontSize = 12.5.sp,
+                            color = SlateMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp)
+                        )
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(catalogQBFiles.distinctBy { it.id }, key = { "modal_qb_${it.id}" }) { item ->
+                                val isDownloading = item.id in downloadingCourseFileIds || item.fileId in downloadingCourseFileIds
+                                val matchedEntry = banksMap.entries.firstOrNull { (bankName, _) ->
+                                    AdminVisibilityFilter.matchesCatalogItem(
+                                        localId = bankName,
+                                        localTitle = bankName,
+                                        localSourceRef = "",
+                                        localLink = qbLinks[bankName],
+                                        remoteItem = item
+                                    )
+                                }
+                                val isAlreadyAdded = matchedEntry != null
+                                val bankQuestionCount = matchedEntry?.value?.size
+
+                                AdminQBCatalogCard(
+                                    item = item,
+                                    isAlreadyAdded = isAlreadyAdded,
+                                    isDownloading = isDownloading,
+                                    questionCount = bankQuestionCount,
+                                    onAddToList = { onDownloadCatalogQB(item) }
+                                )
+                            }
+                        }
                     }
                 }
 
                 HorizontalDivider(color = SlateBorder)
-
-                // Custom Device Import option
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onPickDeviceFile()
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateText),
-                    border = BorderStroke(1.dp, SlateBorder),
-                    modifier = Modifier.fillMaxWidth().height(38.dp)
-                ) {
-                    Icon(
-                        Icons.Default.UploadFile,
-                        contentDescription = null,
-                        tint = IndigoPrimary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Import custom file from device",
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
 
                 // Close Button
                 Button(

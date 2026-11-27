@@ -168,32 +168,113 @@ object ExamCodec {
     /**
      * Resolves an exam into one of three normalized lifecycle categories:
      * "Running", "Archive", or "Upcoming".
+     *
+     * Rules when a Running Date (`exam.examDate`) is specified:
+     * - Explicit "Archive" overrides immediately to "Archive".
+     * - Before `examDate` (nowMs < dayStart) -> "Upcoming" (shown in Routine only).
+     * - On `examDate` (dayStart..dayEnd) -> "Running" (when questions > 0, else "Upcoming").
+     * - After `examDate` (next day onwards, nowMs > dayEnd) -> "Archive".
      */
     fun resolveEffectiveCategory(exam: ExamEntity, nowMs: Long = System.currentTimeMillis()): String {
         val raw = exam.status.trim().lowercase(Locale.US)
-        when (raw) {
-            "archive", "archived", "past", "ended", "closed", "finished" -> return "Archive"
-            "running", "live", "ongoing" -> return "Running"
-            "upcoming", "scheduled", "draft" -> {
-                val startMs = parseFlexibleDateTime(exam.startTime.ifBlank { exam.examDate })
-                val endMs = parseFlexibleDateTime(exam.endTime)
-                if (endMs != null && nowMs > endMs) return "Archive"
-                if (startMs != null && nowMs >= startMs && exam.questionCount > 0) return "Running"
-                return "Upcoming"
+        if (raw in setOf("archive", "archived", "past", "ended", "closed", "finished")) {
+            return "Archive"
+        }
+
+        val dayBounds = parseExamDayBounds(exam.examDate)
+        if (dayBounds != null) {
+            val (dayStart, dayEnd) = dayBounds
+            return when {
+                nowMs < dayStart -> "Upcoming"
+                nowMs > dayEnd -> "Archive"
+                else -> if (exam.questionCount > 0) "Running" else "Upcoming"
             }
         }
 
-        // Legacy/unspecified ("Active", blank, etc.): use schedule window if present, else Running when questions exist
+        // Fallback when no examDate is set: use full date-time bounds if provided, else stored status
         val endMs = parseFlexibleDateTime(exam.endTime)
         if (endMs != null && nowMs > endMs) return "Archive"
 
         val startMs = parseFlexibleDateTime(exam.startTime)
         if (startMs != null && nowMs < startMs) return "Upcoming"
 
-        val dateOnlyMs = if (exam.startTime.isBlank() && exam.endTime.isBlank()) parseEndOfDay(exam.examDate) else null
-        if (dateOnlyMs != null && nowMs > dateOnlyMs) return "Archive"
+        return when (raw) {
+            "upcoming", "scheduled", "draft" -> "Upcoming"
+            "running", "live", "ongoing", "active", "" -> if (exam.questionCount > 0) "Running" else "Upcoming"
+            else -> if (exam.questionCount > 0) "Running" else "Upcoming"
+        }
+    }
 
-        return if (exam.questionCount > 0) "Running" else "Upcoming"
+    /**
+     * Returns local calendar day bounds [00:00:00.000, 23:59:59.999] for a date string.
+     */
+    fun parseExamDayBounds(rawDate: String): Pair<Long, Long>? {
+        val clean = rawDate.trim()
+        if (clean.isBlank()) return null
+
+        // Handle date-time strings by extracting the date part first if needed
+        val dateFormats = listOf(
+            "yyyy-MM-dd",
+            "dd-MM-yyyy",
+            "dd/MM/yyyy",
+            "yyyy/MM/dd",
+            "d/M/yyyy",
+            "d-M-yyyy",
+            "dd MMM yyyy",
+            "d MMM yyyy",
+            "MMM dd, yyyy",
+            "yyyy-MM-dd HH:mm",
+            "yyyy-MM-dd'T'HH:mm",
+            "dd-MM-yyyy HH:mm",
+            "dd/MM/yyyy HH:mm"
+        )
+        for (pattern in dateFormats) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+                val parsed: Date? = sdf.parse(clean)
+                if (parsed != null) {
+                    return dayBoundsForDate(parsed)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // Excel serial date fallback (e.g. 46353)
+        val serial = clean.toDoubleOrNull()
+        if (serial != null && serial in 30000.0..80000.0) {
+            val epochOffsetDays = serial.toLong() - 25569L
+            val utcCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                timeInMillis = epochOffsetDays * 24L * 60L * 60L * 1000L
+            }
+            val localCal = java.util.Calendar.getInstance().apply {
+                set(
+                    utcCal.get(java.util.Calendar.YEAR),
+                    utcCal.get(java.util.Calendar.MONTH),
+                    utcCal.get(java.util.Calendar.DAY_OF_MONTH),
+                    0, 0, 0
+                )
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            return dayBoundsForDate(localCal.time)
+        }
+        return null
+    }
+
+    private fun dayBoundsForDate(date: Date): Pair<Long, Long> {
+        val cal = java.util.Calendar.getInstance().apply {
+            time = date
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val start = cal.timeInMillis
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 23)
+        cal.set(java.util.Calendar.MINUTE, 59)
+        cal.set(java.util.Calendar.SECOND, 59)
+        cal.set(java.util.Calendar.MILLISECOND, 999)
+        val end = cal.timeInMillis
+        return start to end
     }
 
     private fun parseFlexibleDateTime(raw: String): Long? {
@@ -213,24 +294,6 @@ object ExamCodec {
                 val sdf = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
                 val parsed: Date? = sdf.parse(clean)
                 if (parsed != null) return parsed.time
-            } catch (_: Exception) {
-            }
-        }
-        return null
-    }
-
-    private fun parseEndOfDay(rawDate: String): Long? {
-        val clean = rawDate.trim()
-        if (clean.isBlank()) return null
-        val formats = listOf("yyyy-MM-dd", "dd-MM-yyyy", "dd/MM/yyyy", "dd MMM yyyy")
-        for (pattern in formats) {
-            try {
-                val sdf = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
-                val parsed: Date? = sdf.parse(clean)
-                if (parsed != null) {
-                    // Consider a date-only exam active until the end of that calendar day (23:59:59)
-                    return parsed.time + 24L * 60L * 60L * 1000L - 1000L
-                }
             } catch (_: Exception) {
             }
         }

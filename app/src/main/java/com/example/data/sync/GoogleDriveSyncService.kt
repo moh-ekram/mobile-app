@@ -57,40 +57,18 @@ data class DownloadedBookFile(
 
 object GoogleDriveSyncService {
 
-    const val DEFAULT_DRIVE_FOLDER_ID = "1FTKJCe98AEK3VzIyNK8t1siQEXdTUcJ9"
-    const val DEFAULT_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/1FTKJCe98AEK3VzIyNK8t1siQEXdTUcJ9"
+    const val DEFAULT_DRIVE_FOLDER_ID = ""
+    const val DEFAULT_DRIVE_FOLDER_URL = ""
 
-    const val DEFAULT_QB_DRIVE_FOLDER_ID = "1DMmfgwslw7oEdZDm-moxDJRXQ3QGdd75"
-    const val DEFAULT_QB_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/1DMmfgwslw7oEdZDm-moxDJRXQ3QGdd75"
+    const val DEFAULT_QB_DRIVE_FOLDER_ID = ""
+    const val DEFAULT_QB_DRIVE_FOLDER_URL = ""
 
-    const val DEFAULT_BOOKS_DRIVE_FOLDER_ID = "1mUInz6xBqp6B4w7--k7nrbleiZaG8fW3"
-    const val DEFAULT_BOOKS_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/1mUInz6xBqp6B4w7--k7nrbleiZaG8fW3"
+    const val DEFAULT_BOOKS_DRIVE_FOLDER_ID = ""
+    const val DEFAULT_BOOKS_DRIVE_FOLDER_URL = ""
 
-    val DEFAULT_FALLBACK_DRIVE_QB_FILES = listOf(
-        DiscoveredDriveFile("1QQy7FAcpG9UvDSS3Y4_bHsHuNBooVNAf", "BCS Q.Bank.xlsx"),
-        DiscoveredDriveFile("15uZbA6b0RGIYLnk-0r4KKE6ubPyy60Nm", "GRE analytical practice.xlsx"),
-        DiscoveredDriveFile("1FSe4g6TEMCjUeBadJhPd_95wDRlxkrTh", "GRE analytical T1 S1-S4.xlsx"),
-        DiscoveredDriveFile("1iD9Tnxl1x3yUOefejn3tHmoBBQkrs8Ka", "IBA English QB.xlsx"),
-        DiscoveredDriveFile("1XeQunZhB4-LTfLLLPS5xRx7IfW5zO92a", "TOEFL All Exercise.xlsx")
-    )
+    val DEFAULT_FALLBACK_DRIVE_QB_FILES: List<DiscoveredDriveFile> = emptyList()
 
-    val DEFAULT_FALLBACK_DRIVE_COURSES = listOf(
-        DiscoveredDriveFile("1NdowDhMVRs--uhIgw767NwSFjVqe8pV5", "Bank-BCS-GRE.xlsx"),
-        DiscoveredDriveFile("1vUeX5zqmwhT4SOkCN2pxlKRRfQgDEvga", "Barron.xlsx"),
-        DiscoveredDriveFile("1pekebNsjjkYKz1ywAcrmMdxhqLXJ-4Xz", "Idiom and phrases.xlsx"),
-        DiscoveredDriveFile("1VXU6uFxxc4rcn7oZLGSC7y88aYf-3vyW", "IELTS.xlsx"),
-        DiscoveredDriveFile("1GMDDKix7rheFYoGu1Yix0CPjFU6jv56Q", "One word sub.xlsx"),
-        DiscoveredDriveFile("16S9zEGlHJniSP2LkXOru6poeHuQbnVKn", "Previous year exam vocabulary.xlsx"),
-        DiscoveredDriveFile("1UtUR09puaNW7vrbG311FYtVYU9TwKCyy", "SSC.xlsx"),
-        DiscoveredDriveFile("1c6f3xGVDcZEfmNXXEQFCfzCbi4iGlbYD", "Word smart I .xlsx"),
-        DiscoveredDriveFile("1-ZrNoSTZzLbu-atxsbRL72t0SqeUqYvo", "এক কথায় প্রকাশ.xlsx"),
-        DiscoveredDriveFile("1GZLTKt1ufBE_qpsato1633B_l2MV5enZ", "ণ-ত্ব ও ষ-ত্ব বানান পরীক্ষা.xlsx"),
-        DiscoveredDriveFile("199-Y8x4IWdTlCcl6CACDFbFZIqs8vSnM", "ধ্বনি পরিবর্তন.xlsx"),
-        DiscoveredDriveFile("1nNesTeaNvfO37BiaBLWinPIrikr1fCqm", "পরিভাষা.xlsx"),
-        DiscoveredDriveFile("1vR38fquHI7ZUFXpyrd-C27w1MDWC-cwk", "বাংলা বাগধারা.xlsx"),
-        DiscoveredDriveFile("1EW95o1k4CkEhc6ZE-CK8vXQxGkhEKiNR", "বানান চেক.xlsx"),
-        DiscoveredDriveFile("1syFXX00-b-b7DgedwAyyNF2Ni1u80dMP", "সকল সমাস পরীক্ষা.xlsx")
-    )
+    val DEFAULT_FALLBACK_DRIVE_COURSES: List<DiscoveredDriveFile> = emptyList()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -214,46 +192,41 @@ object GoogleDriveSyncService {
     /**
      * Crawls a public Google Drive folder HTML to return the list of files discovered.
      */
-    suspend fun fetchFolderFileList(folderId: String = DEFAULT_DRIVE_FOLDER_ID): List<DiscoveredDriveFile> = withContext(Dispatchers.IO) {
-        try {
-            val folderListUrl = "https://drive.google.com/embeddedfolderview?id=$folderId#list"
-            val request = Request.Builder()
-                .url(folderListUrl)
-                .header("User-Agent", USER_AGENT)
-                .build()
+    suspend fun fetchFolderFileList(folderId: String = DEFAULT_DRIVE_FOLDER_ID): List<DiscoveredDriveFile> = emptyList()
 
-            val html = client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) response.body?.string() ?: "" else ""
-            }
-
-            val discoveredFiles = parseFolderHtml(html, folderId)
-            if (discoveredFiles.isNotEmpty()) {
-                return@withContext discoveredFiles
-            }
-
-            // Fallback: Try the main drive folder URL
-            val fallbackUrl = "https://drive.google.com/drive/folders/$folderId"
-            val fbRequest = Request.Builder()
-                .url(fallbackUrl)
-                .header("User-Agent", USER_AGENT)
-                .build()
-
-            val fbHtml = client.newCall(fbRequest).execute().use { response ->
-                if (response.isSuccessful) response.body?.string() ?: "" else ""
-            }
-            val fbDiscovered = parseFolderHtml(fbHtml, folderId)
-            if (fbDiscovered.isNotEmpty()) {
-                return@withContext fbDiscovered
-            }
-        } catch (_: Exception) {}
-
-        if (folderId == DEFAULT_DRIVE_FOLDER_ID) {
-            return@withContext DEFAULT_FALLBACK_DRIVE_COURSES
+    /**
+     * Downloads a single spreadsheet/CSV/JSON file from a Firestore catalog item's URL or Drive ID.
+     */
+    suspend fun downloadSingleCourseFromUrlOrId(
+        urlOrId: String,
+        preferredTitle: String? = null
+    ): DownloadedCourseFile = withContext(Dispatchers.IO) {
+        val trimmed = urlOrId.trim()
+        if (trimmed.isBlank()) {
+            throw IllegalArgumentException("No download source configured by Admin for '$preferredTitle'.")
         }
-        if (folderId == DEFAULT_QB_DRIVE_FOLDER_ID) {
-            return@withContext DEFAULT_FALLBACK_DRIVE_QB_FILES
+
+        val sheetId = extractGoogleSheetId(trimmed)
+        if (sheetId != null) {
+            return@withContext downloadGoogleSheetAsXlsx(sheetId, preferredTitle)
         }
-        return@withContext emptyList()
+
+        val driveId = extractDriveFileId(trimmed)
+            ?: trimmed.takeIf { !it.contains("/") && !it.contains(" ") && it.length >= 12 }
+        if (driveId != null) {
+            return@withContext downloadSingleDriveFile(
+                DiscoveredDriveFile(
+                    fileId = driveId,
+                    title = preferredTitle?.ifBlank { "Item_$driveId" } ?: "Item_$driveId"
+                )
+            )
+        }
+
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return@withContext downloadDirectUrl(trimmed)
+        }
+
+        throw IllegalArgumentException("Unsupported remote source configured for '$preferredTitle'.")
     }
 
     /**
@@ -273,45 +246,53 @@ object GoogleDriveSyncService {
     }
 
     /**
-     * Crawls a public Google Drive folder HTML to discover PDF and DOCX book files.
+     * Downloads a single Word eBook file from a Firestore catalog item's URL or Drive ID.
      */
+    suspend fun downloadSingleBookFromUrlOrId(
+        urlOrId: String,
+        driveFileId: String = "",
+        preferredTitle: String = "Book"
+    ): DownloadedBookFile = withContext(Dispatchers.IO) {
+        val resolvedId = driveFileId.ifBlank {
+            extractDriveFileId(urlOrId)
+                ?: Regex("""/document/d/([a-zA-Z0-9_-]{12,})""").find(urlOrId)?.groupValues?.get(1)
+                ?: urlOrId.trim().takeIf { !it.contains("/") && !it.contains(" ") && it.length >= 12 }
+                ?: ""
+        }
+        if (resolvedId.isNotBlank()) {
+            return@withContext downloadSingleBookDriveFile(
+                DiscoveredDriveFile(fileId = resolvedId, title = preferredTitle)
+            )
+        }
+        val trimmed = urlOrId.trim()
+        if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) {
+            throw IOException("No valid download URL or Drive file ID configured for '$preferredTitle'.")
+        }
+        val request = Request.Builder()
+            .url(trimmed)
+            .header("User-Agent", USER_AGENT)
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("Failed to download '$preferredTitle' (HTTP ${response.code}).")
+            }
+            val bytes = response.body?.bytes() ?: throw IOException("Empty eBook file received.")
+            val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
+            val isOle2 = com.example.data.parser.LegacyDocParser.isOle2Binary(bytes)
+            val isRtf = com.example.data.parser.LegacyDocParser.isRtf(bytes)
+            val format = when {
+                isZip || preferredTitle.endsWith(".docx", true) -> "DOCX"
+                isOle2 || isRtf || preferredTitle.endsWith(".doc", true) || preferredTitle.endsWith(".rtf", true) -> "DOC"
+                else -> throw IOException("Unsupported eBook format for '$preferredTitle'.")
+            }
+            val finalName = if (preferredTitle.contains(".")) preferredTitle else "$preferredTitle.${format.lowercase()}"
+            return@withContext DownloadedBookFile(fileName = finalName, format = format, bytes = bytes)
+        }
+    }
+
     suspend fun fetchBookFolderFileList(
         folderIdOrUrl: String = DEFAULT_BOOKS_DRIVE_FOLDER_ID
-    ): List<DiscoveredDriveFile> = withContext(Dispatchers.IO) {
-        val folderId = extractDriveFolderId(folderIdOrUrl) ?: folderIdOrUrl.trim().ifBlank { DEFAULT_BOOKS_DRIVE_FOLDER_ID }
-        try {
-            val folderListUrl = "https://drive.google.com/embeddedfolderview?id=$folderId#list"
-            val request = Request.Builder()
-                .url(folderListUrl)
-                .header("User-Agent", USER_AGENT)
-                .build()
-
-            val html = client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) response.body?.string() ?: "" else ""
-            }
-
-            val discoveredFiles = parseBookFolderHtml(html, folderId)
-            if (discoveredFiles.isNotEmpty()) {
-                return@withContext discoveredFiles
-            }
-
-            // Fallback: Try the main drive folder URL
-            val fallbackUrl = "https://drive.google.com/drive/folders/$folderId"
-            val fbRequest = Request.Builder()
-                .url(fallbackUrl)
-                .header("User-Agent", USER_AGENT)
-                .build()
-
-            val fbHtml = client.newCall(fbRequest).execute().use { response ->
-                if (response.isSuccessful) response.body?.string() ?: "" else ""
-            }
-            val fbDiscovered = parseBookFolderHtml(fbHtml, folderId)
-            if (fbDiscovered.isNotEmpty()) {
-                return@withContext fbDiscovered
-            }
-        } catch (_: Exception) {}
-        return@withContext emptyList()
-    }
+    ): List<DiscoveredDriveFile> = emptyList()
 
     private fun parseBookFolderHtml(html: String, folderId: String): List<DiscoveredDriveFile> {
         val list = mutableListOf<DiscoveredDriveFile>()

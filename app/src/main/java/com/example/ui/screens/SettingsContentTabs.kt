@@ -46,29 +46,14 @@ fun SettingsContentLibraryTab(
     questions: List<QuestionBankEntity>,
     articles: List<ArticleEntity>,
     books: List<BookEntity>,
-    isSyncingDrive: Boolean,
-    isSyncingQB: Boolean,
-    isSyncingArticles: Boolean,
     onSelectCourse: (String) -> Unit,
-    onCreateCourse: (String, String?) -> Unit,
-    onUpdateCourse: (String, String, String?) -> Unit,
     onDeleteCourse: (String, Boolean) -> Unit,
-    onSyncCourses: () -> Unit,
-    onBatchImportClick: () -> Unit,
-    onAddWordClick: () -> Unit,
-    onEditWordClick: (VocabularyWordEntity) -> Unit,
     onUpdateStatusForWords: (List<String>, String) -> Unit,
     onReportWord: (String, Boolean, String?) -> Unit,
-    onDeleteWord: (String) -> Unit,
-    onSyncQuestionBank: () -> Unit,
-    onImportQBFileClick: () -> Unit,
-    onUpdateQuestion: (QuestionBankEntity) -> Unit,
     onUpdateQuestionStatus: (String, String) -> Unit,
     onDeleteQuestion: (String) -> Unit,
-    onRenameQuestionBank: (String, String) -> Unit,
     onDeleteQuestionBank: (String) -> Unit,
     onClearAllQB: () -> Unit,
-    onSyncArticles: () -> Unit,
     onOpenArticle: (ArticleEntity) -> Unit,
     onDeleteArticle: (String) -> Unit,
     onOpenBook: (BookEntity) -> Unit,
@@ -136,18 +121,13 @@ fun SettingsContentLibraryTab(
                     courses = courses,
                     activeCourseId = activeCourseId,
                     words = words,
-                    isSyncingDrive = isSyncingDrive,
                     onSelectCourse = onSelectCourse,
-                    onCreateCourse = onCreateCourse,
-                    onUpdateCourse = onUpdateCourse,
                     onDeleteCourse = onDeleteCourse,
                     onManageCourseWords = { cId ->
                         onSelectCourse(cId)
                         vocabularyCourseFilterId = cId
                         activeSection = "vocabulary"
-                    },
-                    onSyncCourses = onSyncCourses,
-                    onBatchImportClick = onBatchImportClick
+                    }
                 )
 
                 "vocabulary" -> SettingsVocabularyTab(
@@ -155,30 +135,20 @@ fun SettingsContentLibraryTab(
                     courses = courses,
                     initialCourseFilterId = vocabularyCourseFilterId,
                     onCourseFilterChanged = { vocabularyCourseFilterId = it },
-                    onAddWordClick = onAddWordClick,
-                    onEditWordClick = onEditWordClick,
                     onUpdateWordStatus = { id, status -> onUpdateStatusForWords(listOf(id), status) },
-                    onClearWordFlag = { id -> onReportWord(id, false, null) },
-                    onDeleteWord = onDeleteWord
+                    onClearWordFlag = { id -> onReportWord(id, false, null) }
                 )
 
                 "qbank" -> SettingsQuestionBankTab(
                     questions = questions,
-                    isSyncingQB = isSyncingQB,
-                    onSyncQuestionBank = onSyncQuestionBank,
-                    onImportQBFileClick = onImportQBFileClick,
-                    onUpdateQuestion = onUpdateQuestion,
                     onUpdateQuestionStatus = onUpdateQuestionStatus,
                     onDeleteQuestion = onDeleteQuestion,
-                    onRenameQuestionBank = onRenameQuestionBank,
                     onDeleteQuestionBank = onDeleteQuestionBank,
                     onClearAllQB = onClearAllQB
                 )
 
                 "articles" -> SettingsArticlesTab(
                     articles = articles,
-                    isSyncingArticles = isSyncingArticles,
-                    onSyncArticles = onSyncArticles,
                     onOpenArticle = onOpenArticle,
                     onDeleteArticle = onDeleteArticle
                 )
@@ -195,7 +165,7 @@ fun SettingsContentLibraryTab(
 }
 
 // -------------------------------------------------------------------
-// Settings Sub-Tab: Vocabulary (Excel Table + Word Detail/Edit Popup)
+// Settings Sub-Tab: Vocabulary (Excel Table + Word Detail Popup)
 // -------------------------------------------------------------------
 @Composable
 fun SettingsVocabularyTab(
@@ -203,11 +173,8 @@ fun SettingsVocabularyTab(
     courses: List<CourseEntity>,
     initialCourseFilterId: String? = null,
     onCourseFilterChanged: (String?) -> Unit = {},
-    onAddWordClick: () -> Unit,
-    onEditWordClick: (VocabularyWordEntity) -> Unit,
     onUpdateWordStatus: (String, String) -> Unit,
-    onClearWordFlag: (String) -> Unit,
-    onDeleteWord: (String) -> Unit
+    onClearWordFlag: (String) -> Unit
 ) {
     val palette = LocalAppPalette.current
     var searchQuery by remember { mutableStateOf("") }
@@ -260,24 +227,12 @@ fun SettingsVocabularyTab(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SettingsCompactSearchBar(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = "Search words, meanings, groups...",
-                modifier = Modifier.weight(1f)
-            )
-            SettingsCompactToolbarButton(
-                label = "+ Add",
-                filled = true,
-                onClick = onAddWordClick,
-                testTag = "settings_vocab_add_btn"
-            )
-        }
+        SettingsCompactSearchBar(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = "Search words, meanings, groups...",
+            modifier = Modifier.fillMaxWidth()
+        )
 
         // Compact Course Dropdown + Status Filter Pills
         Row(
@@ -421,16 +376,8 @@ fun SettingsVocabularyTab(
             word = liveWord,
             courseTitle = courseNameById[liveWord.courseId] ?: "Default Course",
             onDismiss = { selectedWordId = null },
-            onEdit = {
-                selectedWordId = null
-                onEditWordClick(liveWord)
-            },
             onUpdateStatus = { newStatus -> onUpdateWordStatus(liveWord.id, newStatus) },
-            onClearFlag = { onClearWordFlag(liveWord.id) },
-            onDelete = {
-                onDeleteWord(liveWord.id)
-                selectedWordId = null
-            }
+            onClearFlag = { onClearWordFlag(liveWord.id) }
         )
     }
 }
@@ -440,13 +387,10 @@ private fun SettingsWordDetailPopup(
     word: VocabularyWordEntity,
     courseTitle: String,
     onDismiss: () -> Unit,
-    onEdit: () -> Unit,
     onUpdateStatus: (String) -> Unit,
-    onClearFlag: () -> Unit,
-    onDelete: () -> Unit
+    onClearFlag: () -> Unit
 ) {
     val palette = LocalAppPalette.current
-    var confirmDelete by remember { mutableStateOf(false) }
 
     val badgeText = when {
         word.isReported -> "Flagged"
@@ -588,57 +532,28 @@ private fun SettingsWordDetailPopup(
                     }
                 }
 
-                if (confirmDelete) {
-                    Text(
-                        text = "Delete \"${word.word}\" permanently?",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFFDC2626)
-                    )
-                }
-            }
         },
         confirmButton = {
-            if (confirmDelete) {
-                Button(
-                    onClick = onDelete,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+            if (word.isReported) {
+                OutlinedButton(
+                    onClick = {
+                        onClearFlag()
+                        onDismiss()
+                    },
                     shape = RoundedCornerShape(8.dp)
                 ) {
-                    Text("Delete", color = Color.White, fontSize = 12.sp)
+                    Text("Clear Flag", fontSize = 12.sp, color = IndigoPrimary)
                 }
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (word.isReported) {
-                        OutlinedButton(
-                            onClick = {
-                                onClearFlag()
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("Clear Flag", fontSize = 12.sp, color = IndigoPrimary)
-                        }
-                    }
-                    Button(
-                        onClick = onEdit,
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("Edit", color = Color.White, fontSize = 12.sp)
-                    }
+                TextButton(onClick = onDismiss) {
+                    Text("Close", color = IndigoPrimary, fontSize = 12.sp)
                 }
             }
         },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (!confirmDelete) {
-                    TextButton(onClick = { confirmDelete = true }) {
-                        Text("Delete", color = Color(0xFFDC2626), fontSize = 12.sp)
-                    }
-                }
-                TextButton(onClick = { if (confirmDelete) confirmDelete = false else onDismiss() }) {
-                    Text(if (confirmDelete) "Cancel" else "Close", color = palette.textMuted, fontSize = 12.sp)
+            if (word.isReported) {
+                TextButton(onClick = onDismiss) {
+                    Text("Close", color = palette.textMuted, fontSize = 12.sp)
                 }
             }
         }
@@ -653,18 +568,12 @@ fun SettingsCoursesTab(
     courses: List<CourseEntity>,
     activeCourseId: String,
     words: List<VocabularyWordEntity>,
-    isSyncingDrive: Boolean,
     onSelectCourse: (String) -> Unit,
-    onCreateCourse: (String, String?) -> Unit,
-    onUpdateCourse: (String, String, String?) -> Unit,
     onDeleteCourse: (String, Boolean) -> Unit,
-    onManageCourseWords: (String) -> Unit,
-    onSyncCourses: () -> Unit,
-    onBatchImportClick: () -> Unit
+    onManageCourseWords: (String) -> Unit
 ) {
     val palette = LocalAppPalette.current
     var searchQuery by remember { mutableStateOf("") }
-    var showCreateDialog by remember { mutableStateOf(false) }
     var selectedCourseId by remember { mutableStateOf<String?>(null) }
 
     val wordStatsByCourse = remember(words) {
@@ -702,35 +611,12 @@ fun SettingsCoursesTab(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SettingsCompactSearchBar(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = "Search courses...",
-                modifier = Modifier.weight(1f)
-            )
-            SettingsCompactToolbarButton(
-                label = "Import",
-                onClick = onBatchImportClick,
-                testTag = "settings_import_courses_table_btn"
-            )
-            SettingsCompactToolbarButton(
-                label = if (isSyncingDrive) "..." else "Sync",
-                enabled = !isSyncingDrive,
-                onClick = onSyncCourses,
-                testTag = "settings_sync_courses_table_btn"
-            )
-            SettingsCompactToolbarButton(
-                label = "+ New",
-                filled = true,
-                onClick = { showCreateDialog = true },
-                testTag = "settings_add_course_table_btn"
-            )
-        }
+        SettingsCompactSearchBar(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = "Search downloaded courses...",
+            modifier = Modifier.fillMaxWidth()
+        )
 
         AdminExcelTable(
             columns = columns,
@@ -762,7 +648,7 @@ fun SettingsCoursesTab(
                 )
             },
             onRowClick = { selectedCourseId = it.id },
-            emptyMessage = "No courses found. Tap Sync or Import to load courses.",
+            emptyMessage = "No downloaded courses yet. Browse Courses from Home or Course Library to enroll.",
             footerLabel = "${filteredCourses.size} courses • ${words.size} total words",
             modifier = Modifier.weight(1f),
             tableTestTag = "settings_courses_table"
@@ -783,81 +669,9 @@ fun SettingsCoursesTab(
             onDismiss = { selectedCourseId = null },
             onSelectCourse = onSelectCourse,
             onManageWords = onManageCourseWords,
-            onUpdateCourse = onUpdateCourse,
             onDeleteCourse = onDeleteCourse
         )
     }
-
-    if (showCreateDialog) {
-        SettingsCourseFormDialog(
-            onDismiss = { showCreateDialog = false },
-            onSave = { title, desc ->
-                onCreateCourse(title, desc)
-                showCreateDialog = false
-            }
-        )
-    }
-}
-
-@Composable
-private fun SettingsCourseFormDialog(
-    onDismiss: () -> Unit,
-    onSave: (title: String, description: String?) -> Unit
-) {
-    val palette = LocalAppPalette.current
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surface,
-        title = {
-            Text(
-                text = "New Course",
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
-                color = palette.textPrimary
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Course Title", fontSize = 12.sp) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Description (optional)", fontSize = 12.sp) },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val cleanTitle = title.trim()
-                    if (cleanTitle.isNotEmpty()) {
-                        onSave(cleanTitle, description.trim().ifBlank { null })
-                    }
-                },
-                enabled = title.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text("Create", color = Color.White, fontSize = 12.sp)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = palette.textMuted, fontSize = 12.sp)
-            }
-        }
-    )
 }
 
 // -------------------------------------------------------------------
@@ -866,13 +680,8 @@ private fun SettingsCourseFormDialog(
 @Composable
 fun SettingsQuestionBankTab(
     questions: List<QuestionBankEntity>,
-    isSyncingQB: Boolean,
-    onSyncQuestionBank: () -> Unit,
-    onImportQBFileClick: () -> Unit,
-    onUpdateQuestion: (QuestionBankEntity) -> Unit,
     onUpdateQuestionStatus: (String, String) -> Unit,
     onDeleteQuestion: (String) -> Unit,
-    onRenameQuestionBank: (String, String) -> Unit,
     onDeleteQuestionBank: (String) -> Unit,
     onClearAllQB: () -> Unit
 ) {
@@ -966,18 +775,6 @@ fun SettingsQuestionBankTab(
                 placeholder = if (sheetMode == "banks") "Search banks..." else "Search questions...",
                 modifier = Modifier.weight(1f)
             )
-            SettingsCompactToolbarButton(
-                label = "File",
-                onClick = onImportQBFileClick,
-                testTag = "settings_qb_import_file_btn"
-            )
-            SettingsCompactToolbarButton(
-                label = if (isSyncingQB) "..." else "Sync",
-                filled = true,
-                enabled = !isSyncingQB,
-                onClick = onSyncQuestionBank,
-                testTag = "settings_qb_sync_btn"
-            )
             if (questions.isNotEmpty()) {
                 SettingsCompactToolbarButton(
                     label = "Clear",
@@ -1051,7 +848,7 @@ fun SettingsQuestionBankTab(
                     )
                 },
                 onRowClick = { selectedBankSummary = it },
-                emptyMessage = "No question banks yet. Tap Sync or File to import.",
+                emptyMessage = "No offline question banks yet. Download active banks from Question Bank.",
                 footerLabel = "${filteredBanks.size} banks • ${questions.size} questions",
                 modifier = Modifier.weight(1f),
                 tableTestTag = "settings_qb_banks_table"
@@ -1100,7 +897,6 @@ fun SettingsQuestionBankTab(
                 activeBankFilter = bankName
                 sheetMode = "questions"
             },
-            onRenameBank = onRenameQuestionBank,
             onDeleteBank = onDeleteQuestionBank
         )
     }
@@ -1112,7 +908,6 @@ fun SettingsQuestionBankTab(
         AdminQuestionDetailPopup(
             question = liveSelectedQuestion,
             onDismiss = { selectedQuestionId = null },
-            onUpdateQuestion = onUpdateQuestion,
             onUpdateStatus = onUpdateQuestionStatus,
             onDeleteQuestion = onDeleteQuestion
         )
@@ -1149,8 +944,6 @@ fun SettingsQuestionBankTab(
 @Composable
 fun SettingsArticlesTab(
     articles: List<ArticleEntity>,
-    isSyncingArticles: Boolean,
-    onSyncArticles: () -> Unit,
     onOpenArticle: (ArticleEntity) -> Unit,
     onDeleteArticle: (String) -> Unit
 ) {
@@ -1181,25 +974,12 @@ fun SettingsArticlesTab(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SettingsCompactSearchBar(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = "Search articles...",
-                modifier = Modifier.weight(1f)
-            )
-            SettingsCompactToolbarButton(
-                label = if (isSyncingArticles) "..." else "Sync",
-                filled = true,
-                enabled = !isSyncingArticles,
-                onClick = onSyncArticles,
-                testTag = "settings_articles_sync_btn"
-            )
-        }
+        SettingsCompactSearchBar(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = "Search articles...",
+            modifier = Modifier.fillMaxWidth()
+        )
 
         AdminExcelTable(
             columns = cols,

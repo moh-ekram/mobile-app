@@ -10,12 +10,18 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.backup.DriveBackupDomain
 import com.example.data.backup.GoogleDriveBackupCoordinator
 import com.example.data.backup.GoogleDriveBackupUiState
+import com.example.data.firebase.AdminVisibilityFilter
+import com.example.data.firebase.AdminVisibilityPrefsStore
+import com.example.data.firebase.AdminVisibilityState
 import com.example.data.firebase.FirebaseAuthManager
 import com.example.data.firebase.FirestoreErrorHandler
 import com.example.data.firebase.FirestoreSyncRepository
 import com.example.data.firebase.GlobalAppConfig
 import com.example.data.firebase.GoogleSignInResult
 import com.example.data.firebase.PhoneVerificationEvent
+import com.example.data.firebase.RemoteCatalogItem
+import com.example.data.firebase.RemoteExamControlItem
+import com.example.data.firebase.RemoteExamCourseItem
 import com.example.data.local.AppDatabase
 import com.example.data.model.*
 import com.example.data.repository.*
@@ -25,6 +31,7 @@ import com.example.ui.screens.QuizQuestionItem
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -51,7 +58,42 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         const val ADMIN_EMAIL = "mohammad.001ekram@gmail.com"
     }
 
-    // Admin User Directory State (synced with Firestore when verified admin)
+    // Web-Admin-Only Catalog & Strict Visibility State
+    private val _adminVisibilityState = MutableStateFlow(
+        AdminVisibilityState(isAuthenticated = firebaseAuthManager.currentUser != null)
+    )
+    val adminVisibilityState: StateFlow<AdminVisibilityState> = _adminVisibilityState.asStateFlow()
+
+    private val _catalogLinksVersion = MutableStateFlow(0)
+    private val _isRefreshingCatalog = MutableStateFlow(false)
+    val isRefreshingCatalog: StateFlow<Boolean> = _isRefreshingCatalog.asStateFlow()
+
+    private val _catalogLoadError = MutableStateFlow<String?>(null)
+    val catalogLoadError: StateFlow<String?> = _catalogLoadError.asStateFlow()
+
+    val catalogCourses: StateFlow<List<RemoteCatalogItem>> = _adminVisibilityState
+        .map { it.activeCourses.sortedBy { item -> item.title.lowercase() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val catalogQBFiles: StateFlow<List<RemoteCatalogItem>> = _adminVisibilityState
+        .map { it.activeQbFiles.sortedBy { item -> item.title.lowercase() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val catalogBooks: StateFlow<List<RemoteCatalogItem>> = _adminVisibilityState
+        .map { it.activeBooks.sortedBy { item -> item.title.lowercase() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val catalogArticles: StateFlow<List<RemoteCatalogItem>> = _adminVisibilityState
+        .map { it.activeArticles.sortedBy { item -> item.title.lowercase() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val catalogExamCourses: StateFlow<List<RemoteExamCourseItem>> = _adminVisibilityState
+        .map { it.activeExamCourses.sortedBy { item -> item.title.lowercase() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private var catalogObserverJob: Job? = null
+
+    // Admin User Directory State (retained only for internal session tracking)
     private val _managedUsers = MutableStateFlow<List<ManagedUserRecord>>(emptyList())
     val managedUsers: StateFlow<List<ManagedUserRecord>> = _managedUsers.asStateFlow()
 
@@ -81,6 +123,10 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     // Auth State
     private val _currentUser = MutableStateFlow<UserSession?>(resolveInitialUserSession())
     val currentUser: StateFlow<UserSession?> = _currentUser.asStateFlow()
+
+    val isUserSignedIn: StateFlow<Boolean> = _currentUser
+        .map { it != null && !it.isGuest && firebaseAuthManager.currentUser != null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), firebaseAuthManager.currentUser != null)
 
     private val _loginError = MutableStateFlow<String?>(null)
     val loginError: StateFlow<String?> = _loginError.asStateFlow()
@@ -620,9 +666,25 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         return false
     }
 
-    // Courses State & Persistent Active Course
-    val allCourses: StateFlow<List<CourseEntity>> = repository.allCourses
+    // Courses State & Persistent Active Course (Strictly filtered by active Admin catalog)
+    private val rawCourses: StateFlow<List<CourseEntity>> = repository.allCourses
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allCourses: StateFlow<List<CourseEntity>> = combine(
+        rawCourses,
+        _adminVisibilityState,
+        _catalogLinksVersion
+    ) { localCourses, visState, _ ->
+        val app = getApplication<Application>()
+        val links = AdminVisibilityPrefsStore.loadLinksForModule(app, "course")
+        AdminVisibilityFilter.filterVisibleCourses(
+            localCourses = localCourses,
+            state = visState,
+            courseLinks = links,
+            fallbackAllowedCourseIds = AdminVisibilityPrefsStore.getAllowedCourses(app),
+            fallbackBlockedCourseIds = AdminVisibilityPrefsStore.getBlockedCourses(app)
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val coursePrefs = application.getSharedPreferences("memorizer_course_prefs", android.content.Context.MODE_PRIVATE)
     val activeCourseId = MutableStateFlow(coursePrefs.getString("saved_active_course_id", "") ?: "")
@@ -650,54 +712,140 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val selectedCourseIds: StateFlow<Set<String>> = _selectedCourseIds.asStateFlow()
 
-    // Google Drive Courses Catalog (Folder: 1FTKJCe98AEK3VzIyNK8t1siQEXdTUcJ9)
-    val driveCourses = MutableStateFlow<List<DiscoveredDriveFile>>(GoogleDriveSyncService.DEFAULT_FALLBACK_DRIVE_COURSES)
+    val driveCourses = MutableStateFlow<List<DiscoveredDriveFile>>(emptyList())
     val isRefreshingDriveCourses = MutableStateFlow(false)
     val downloadingCourseFileIds = MutableStateFlow<Set<String>>(emptySet())
+    val downloadingArticleIds = MutableStateFlow<Set<String>>(emptySet())
+    val enrollingExamCourseIds = MutableStateFlow<Set<String>>(emptySet())
 
-    // Google Drive Question Banks Catalog (Folder: 1DMmfgwslw7oEdZDm-moxDJRXQ3QGdd75)
-    val driveQBFiles = MutableStateFlow<List<DiscoveredDriveFile>>(GoogleDriveSyncService.DEFAULT_FALLBACK_DRIVE_QB_FILES)
+    val driveQBFiles = MutableStateFlow<List<DiscoveredDriveFile>>(emptyList())
     val isRefreshingDriveQB = MutableStateFlow(false)
 
-    fun refreshDriveCoursesList() {
-        viewModelScope.launch {
-            isRefreshingDriveCourses.value = true
-            try {
-                val list = GoogleDriveSyncService.fetchFolderFileList()
-                if (list.isNotEmpty()) {
-                    driveCourses.value = list
+    private fun startAdminCatalogObservers() {
+        catalogObserverJob?.cancel()
+        val fbUser = firebaseAuthManager.currentUser
+        val app = getApplication<Application>()
+        if (fbUser == null) {
+            AdminVisibilityPrefsStore.clearSessionVisibility(app)
+            _adminVisibilityState.value = AdminVisibilityState(isAuthenticated = false)
+            _catalogLoadError.value = null
+            _isRefreshingCatalog.value = false
+            return
+        }
+
+        AdminVisibilityPrefsStore.setSignedIn(app, true)
+        _catalogLoadError.value = null
+        _isRefreshingCatalog.value = true
+        _adminVisibilityState.value = AdminVisibilityState(isAuthenticated = true)
+
+        catalogObserverJob = viewModelScope.launch {
+            launch {
+                firestoreSyncRepository.observeContentCatalog().collect { result ->
+                    _isRefreshingCatalog.value = false
+                    result.onSuccess { items ->
+                        _catalogLoadError.value = null
+                        _adminVisibilityState.update { cur ->
+                            cur.copy(
+                                isAuthenticated = true,
+                                hasContentCatalogLoaded = true,
+                                contentCatalog = items
+                            )
+                        }
+                    }.onFailure { err ->
+                        _catalogLoadError.value = FirestoreErrorHandler.toUserFriendlyMessage(
+                            err,
+                            "Unable to load active Admin catalog"
+                        )
+                    }
                 }
-            } catch (_: Exception) {}
-            isRefreshingDriveCourses.value = false
+            }
+            launch {
+                firestoreSyncRepository.observeExamCourseCatalog().collect { result ->
+                    result.onSuccess { items ->
+                        _adminVisibilityState.update { cur ->
+                            cur.copy(
+                                isAuthenticated = true,
+                                hasExamCatalogLoaded = true,
+                                examCourseCatalog = items
+                            )
+                        }
+                    }.onFailure { err ->
+                        if (_catalogLoadError.value == null) {
+                            _catalogLoadError.value = FirestoreErrorHandler.toUserFriendlyMessage(
+                                err,
+                                "Unable to load active Exam catalog"
+                            )
+                        }
+                    }
+                }
+            }
+            launch {
+                firestoreSyncRepository.observeExamControls().collect { result ->
+                    result.onSuccess { controls ->
+                        _adminVisibilityState.update { cur ->
+                            cur.copy(
+                                isAuthenticated = true,
+                                hasExamControlsLoaded = true,
+                                examControls = controls
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
-    fun refreshDriveQBList() {
-        viewModelScope.launch {
-            isRefreshingDriveQB.value = true
-            try {
-                val list = GoogleDriveSyncService.fetchFolderFileList(GoogleDriveSyncService.DEFAULT_QB_DRIVE_FOLDER_ID)
-                if (list.isNotEmpty()) {
-                    driveQBFiles.value = list
-                }
-            } catch (_: Exception) {}
-            isRefreshingDriveQB.value = false
+    fun refreshAdminCatalogs(showToast: Boolean = false) {
+        if (firebaseAuthManager.currentUser == null) {
+            if (showToast) {
+                _statusMessage.value = "Sign in to view active Admin courses & materials."
+            }
+            return
+        }
+        startAdminCatalogObservers()
+        if (showToast) {
+            _statusMessage.value = "Refreshing active Admin catalog..."
         }
     }
+
+    fun refreshDriveCoursesList() = refreshAdminCatalogs()
+
+    fun refreshDriveQBList() = refreshAdminCatalogs()
 
     init {
         viewModelScope.launch {
             allCourses.collect { courses ->
+                val app = getApplication<Application>()
+                val visibleIds = courses.map { it.id }.toSet()
+                val visState = _adminVisibilityState.value
+                if (visState.isAuthenticated && visState.hasContentCatalogLoaded) {
+                    val links = AdminVisibilityPrefsStore.loadLinksForModule(app, "course")
+                    val blockedIds = rawCourses.value.filter { lc ->
+                        val meta = links[lc.id]
+                        visState.inactiveCourses.any {
+                            com.example.data.firebase.AdminVisibilityFilter.matchesCatalogItem(
+                                lc.id, lc.title, lc.description.orEmpty(), meta, it
+                            )
+                        }
+                    }.map { it.id }.toSet()
+                    AdminVisibilityPrefsStore.saveAllowedCourses(
+                        context = app,
+                        hasGate = true,
+                        allowedCourseIds = visibleIds,
+                        blockedCourseIds = blockedIds
+                    )
+                } else if (!visState.isAuthenticated) {
+                    AdminVisibilityPrefsStore.clearSessionVisibility(app)
+                }
+
                 if (courses.isNotEmpty()) {
                     val hasConfigured = coursePrefs.getBoolean("has_configured_course_selection", false)
                     if (!hasConfigured) {
-                        // First run initialization: select all available courses by default
                         val allIds = courses.map { it.id }.toSet()
                         _selectedCourseIds.value = allIds
                         saveSelectedCoursesToPrefs(allIds)
-                        com.example.widget.DailyVocabWidgetProvider.saveSelectedCourseIds(getApplication(), allIds)
+                        com.example.widget.DailyVocabWidgetProvider.saveSelectedCourseIds(app, allIds)
                     } else {
-                        // Restore previously saved user selection, ensuring at least one course is always selected
                         val saved = loadSavedSelectedCourseIds()
                         val validSaved = saved?.filter { sId -> courses.any { it.id == sId } }?.toSet()
                         if (!validSaved.isNullOrEmpty()) {
@@ -707,7 +855,6 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
 
-                    // Active course validation: keep user's saved course if present
                     val savedActive = coursePrefs.getString("saved_active_course_id", "") ?: ""
                     if (savedActive.isNotBlank() && courses.any { it.id == savedActive }) {
                         if (activeCourseId.value != savedActive) {
@@ -725,11 +872,12 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                     activeCourseId.value = ""
                     _selectedCourseIds.value = emptySet()
                 }
+                com.example.widget.DailyVocabWidgetProvider.updateAllWidgets(app)
+                com.example.widget.ConfusionSetWidgetProvider.updateAllWidgets(app)
             }
         }
         _managedUsers.value = loadManagedUsersFromPrefs()
-        refreshDriveCoursesList()
-        refreshDriveQBList()
+        startAdminCatalogObservers()
         firebaseAuthManager.currentUser?.let { existingUser ->
             viewModelScope.launch {
                 completeFirebaseSignIn(existingUser, existingUser.providerData.lastOrNull()?.providerId ?: "email", initialBoot = true)
@@ -844,54 +992,71 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         _driveSyncSummary.value = null
     }
 
-    fun downloadAndAddDriveCourse(item: DiscoveredDriveFile) {
-        val fid = item.fileId
+    fun downloadCatalogCourse(item: RemoteCatalogItem) {
+        val fid = item.id
         if (fid in downloadingCourseFileIds.value) return
         downloadingCourseFileIds.value = downloadingCourseFileIds.value + fid
 
         viewModelScope.launch {
-            _statusMessage.value = "Downloading ${item.title} from Drive..."
+            _statusMessage.value = "Downloading '${item.title}'..."
             val uid = _currentUser.value?.userId ?: "1235"
-            val result = repository.downloadAndAddSingleDriveCourse(item, preserveProgress = true, userId = uid)
+            val result = repository.importCatalogCourseItem(item, preserveProgress = true, userId = uid)
             downloadingCourseFileIds.value = downloadingCourseFileIds.value - fid
 
             result.onSuccess { detail ->
-                _statusMessage.value = "${detail.courseTitle} added to your courses (${detail.totalWords} words)!"
-                val allC = repository.allCourses.firstOrNull() ?: emptyList()
-                if (allC.isNotEmpty()) {
-                    val matching = allC.find { it.title.equals(detail.courseTitle, ignoreCase = true) } ?: allC.last()
-                    selectCourse(matching.id)
-                    toggleCourseSelection(matching.id)
-                    syncCourseByIdInCloud(matching.id)
+                if (detail.courseId.isNotBlank()) {
+                    AdminVisibilityPrefsStore.saveCatalogLink(
+                        context = getApplication(),
+                        module = "course",
+                        localKey = detail.courseId,
+                        catalogId = item.id,
+                        driveFileId = item.driveFileId,
+                        title = item.title
+                    )
+                    _catalogLinksVersion.value += 1
+                    selectCourse(detail.courseId)
+                    syncCourseByIdInCloud(detail.courseId)
                 }
+                _statusMessage.value = "'${detail.courseTitle}' added (${detail.totalWords} words)!"
                 syncCloudNow(showToast = false)
             }.onFailure { err ->
-                _statusMessage.value = "Failed to download ${item.title}: ${err.message}"
+                _statusMessage.value = "Failed to download '${item.title}': ${err.message}"
             }
         }
     }
 
-    fun downloadAndAddDriveQB(item: DiscoveredDriveFile) {
-        val fid = item.fileId
+    fun downloadCatalogQB(item: RemoteCatalogItem) {
+        val fid = item.id
         if (fid in downloadingCourseFileIds.value) return
         downloadingCourseFileIds.value = downloadingCourseFileIds.value + fid
 
         viewModelScope.launch {
-            _statusMessage.value = "Downloading ${item.title} for Question Bank..."
-            try {
-                val downloaded = GoogleDriveSyncService.downloadSingleDriveFile(item)
-                val result = repository.importQuestionBankFromBytes(downloaded.bytes, downloaded.fileName, clearExisting = false)
-                downloadingCourseFileIds.value = downloadingCourseFileIds.value - fid
-                result.onSuccess { count ->
-                    _statusMessage.value = "${item.title.substringBeforeLast(".")} added to Question Bank ($count questions)!"
-                }.onFailure { err ->
-                    _statusMessage.value = "Failed to add ${item.title}: ${err.message}"
-                }
-            } catch (e: Exception) {
-                downloadingCourseFileIds.value = downloadingCourseFileIds.value - fid
-                _statusMessage.value = "Failed to download ${item.title}: ${e.message}"
+            _statusMessage.value = "Downloading '${item.title}' for Question Bank..."
+            val result = repository.importCatalogQuestionBankItem(item)
+            downloadingCourseFileIds.value = downloadingCourseFileIds.value - fid
+            result.onSuccess { (bankName, count) ->
+                AdminVisibilityPrefsStore.saveCatalogLink(
+                    context = getApplication(),
+                    module = "qb",
+                    localKey = bankName,
+                    catalogId = item.id,
+                    driveFileId = item.driveFileId,
+                    title = item.title
+                )
+                _catalogLinksVersion.value += 1
+                _statusMessage.value = "'$bankName' added to Question Bank ($count questions)!"
+            }.onFailure { err ->
+                _statusMessage.value = "Failed to add '${item.title}': ${err.message}"
             }
         }
+    }
+
+    fun downloadAndAddDriveCourse(item: DiscoveredDriveFile) {
+        _statusMessage.value = "Select an active course from Admin catalog."
+    }
+
+    fun downloadAndAddDriveQB(item: DiscoveredDriveFile) {
+        _statusMessage.value = "Select an active Question Bank from Admin catalog."
     }
 
     fun syncCoursesFromDrive(url: String = driveSyncUrl.value, preserveProgress: Boolean = true) {
@@ -1021,9 +1186,27 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // Articles State (Read Article Feature)
-    val allArticles: StateFlow<List<ArticleEntity>> = repository.allArticles
+    // Articles State (Read Article Feature - Strictly filtered by active Admin catalog)
+    private val rawArticles: StateFlow<List<ArticleEntity>> = repository.allArticles
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allArticles: StateFlow<List<ArticleEntity>> = combine(
+        rawArticles,
+        _adminVisibilityState,
+        _catalogLinksVersion
+    ) { localArticles, visState, _ ->
+        val app = getApplication<Application>()
+        val filtered = AdminVisibilityFilter.filterVisibleArticles(
+            allArticles = localArticles,
+            state = visState,
+            articleLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "article"),
+            fallbackAllowedArticleIds = AdminVisibilityPrefsStore.getAllowedArticles(app)
+        )
+        if (visState.isAuthenticated && visState.hasContentCatalogLoaded) {
+            AdminVisibilityPrefsStore.saveAllowedArticles(app, filtered.map { it.id }.toSet())
+        }
+        filtered
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allArticleBookGroups: StateFlow<List<ArticleBookGroupEntity>> = repository.allArticleBookGroups
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1034,24 +1217,37 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         activeArticle.value = article
     }
 
-    fun addSampleData(force: Boolean = true) {
+    fun downloadCatalogArticle(item: RemoteCatalogItem) {
+        val aid = item.id
+        if (aid in downloadingArticleIds.value) return
+        downloadingArticleIds.value = downloadingArticleIds.value + aid
         viewModelScope.launch {
-            _statusMessage.value = "Adding sample courses & articles..."
-            repository.seedSampleData(force)
-            val courses = repository.allCourses.firstOrNull() ?: emptyList()
-            if (courses.isNotEmpty()) {
-                val curSel = _selectedCourseIds.value.toMutableSet()
-                if (curSel.isEmpty()) {
-                    val allIds = courses.map { it.id }.toSet()
-                    _selectedCourseIds.value = allIds
-                    coursePrefs.edit().putStringSet("selected_course_ids", allIds).apply()
+            _statusMessage.value = "Downloading '${item.title}'..."
+            val res = repository.importCatalogArticleItem(item)
+            downloadingArticleIds.value = downloadingArticleIds.value - aid
+            res.onSuccess { article ->
+                AdminVisibilityPrefsStore.saveCatalogLink(
+                    context = getApplication(),
+                    module = "article",
+                    localKey = article.id,
+                    catalogId = item.id,
+                    driveFileId = item.driveFileId,
+                    title = item.title
+                )
+                _catalogLinksVersion.value += 1
+                activeArticle.value = article
+                if (firebaseAuthManager.currentUser != null) {
+                    firestoreSyncRepository.syncSingleArticle(article)
                 }
-                if (activeCourseId.value.isBlank() || courses.none { it.id == activeCourseId.value }) {
-                    selectCourse(courses.first().id)
-                }
+                _statusMessage.value = "'${article.title}' saved to your Articles!"
+            }.onFailure { err ->
+                _statusMessage.value = "Failed to download '${item.title}': ${err.message}"
             }
-            _statusMessage.value = "Sample courses & articles added successfully!"
         }
+    }
+
+    fun addSampleData(force: Boolean = true) {
+        _statusMessage.value = "Content is managed from the Admin Console."
     }
 
     // Dark / Night Theme State
@@ -1260,8 +1456,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     val pendingSharedTextOrUrl = MutableStateFlow<String?>(null)
 
     fun setPendingSharedTextOrUrl(textOrUrl: String) {
-        pendingSharedTextOrUrl.value = textOrUrl
-        setRoute("article_reader")
+        // Direct external URL/text imports are disabled; all content comes from the Admin Console.
     }
 
     fun clearPendingSharedTextOrUrl() {
@@ -1274,30 +1469,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun syncArticles(customUrlOrText: String? = null, onComplete: ((String) -> Unit)? = null) {
-        val source = (customUrlOrText ?: articleSyncUrl.value).trim()
-        if (source.isBlank()) {
-            _statusMessage.value = "Please provide a Google Doc link or text source."
-            onComplete?.invoke("No source provided")
-            return
-        }
-        viewModelScope.launch {
-            isSyncingArticles.value = true
-            val result = repository.syncArticlesFromSource(source)
-            isSyncingArticles.value = false
-            result.onSuccess { summary ->
-                if (source.startsWith("http")) {
-                    setArticleSyncUrl(source)
-                }
-                val msg = "Sync complete: ${summary.updatedCount} updated, ${summary.addedCount} new added" +
-                        if (summary.skippedDeletedCount > 0) " (${summary.skippedDeletedCount} previously deleted skipped)" else ""
-                _statusMessage.value = msg
-                onComplete?.invoke(msg)
-            }.onFailure { err ->
-                val errorMsg = "Sync failed: ${err.message}"
-                _statusMessage.value = errorMsg
-                onComplete?.invoke(errorMsg)
-            }
-        }
+        refreshAdminCatalogs(showToast = true)
+        onComplete?.invoke("Synced with Admin catalog.")
     }
 
     // Custom Backup Tree URI state
@@ -1313,9 +1486,16 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     fun setActiveCourse(id: String) = selectCourse(id)
     fun setActiveArticle(article: ArticleEntity?) = selectArticle(article)
 
-    // Vocabulary State
-    val allWords: StateFlow<List<VocabularyWordEntity>> = repository.allWords
+    // Vocabulary State (Strictly filtered by visible active Admin courses)
+    private val rawWords: StateFlow<List<VocabularyWordEntity>> = repository.allWords
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allWords: StateFlow<List<VocabularyWordEntity>> = combine(
+        rawWords,
+        allCourses
+    ) { words, visibleCourses ->
+        AdminVisibilityFilter.filterVisibleWords(words, visibleCourses)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val distinctGroups: StateFlow<List<String>> = combine(allWords, activeCourseId) { words, actId ->
         val relevantWords = if (actId.isNotBlank()) words.filter { it.courseId == actId } else words
@@ -1577,18 +1757,78 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+        viewModelScope.launch {
+            allArticles.collect { visibleArticles ->
+                val cur = activeArticle.value
+                if (cur != null && visibleArticles.none { it.id == cur.id }) {
+                    activeArticle.value = null
+                }
+            }
+        }
+        viewModelScope.launch {
+            allBooks.collect { visibleBooks ->
+                val curTarget = activeBookTarget.value
+                if (curTarget != null && visibleBooks.none { it.id == curTarget.bookId }) {
+                    activeBookTarget.value = null
+                }
+            }
+        }
     }
 
-    // Question Bank State
-    val allQuestions: StateFlow<List<QuestionBankEntity>> = repository.allQuestions
+    // Question Bank State (Strictly filtered by active Admin catalog)
+    private val rawQuestions: StateFlow<List<QuestionBankEntity>> = repository.allQuestions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Exams State
-    val allExamCourses: StateFlow<List<ExamCourseEntity>> = repository.allExamCourses
+    val allQuestions: StateFlow<List<QuestionBankEntity>> = combine(
+        rawQuestions,
+        _adminVisibilityState,
+        _catalogLinksVersion
+    ) { qs, visState, _ ->
+        val app = getApplication<Application>()
+        val filtered = AdminVisibilityFilter.filterVisibleQuestions(
+            allQuestions = qs,
+            state = visState,
+            qbLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "qb"),
+            fallbackAllowedBankNames = AdminVisibilityPrefsStore.getAllowedQbBanks(app)
+        )
+        if (visState.isAuthenticated && visState.hasContentCatalogLoaded) {
+            AdminVisibilityPrefsStore.saveAllowedQbBanks(app, filtered.map { it.bankName }.toSet())
+        }
+        filtered
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Exams State (Strictly filtered by active Admin catalog & examControls)
+    private val rawExamCourses: StateFlow<List<ExamCourseEntity>> = repository.allExamCourses
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allExams: StateFlow<List<ExamEntity>> = repository.allExams
+    val allExamCourses: StateFlow<List<ExamCourseEntity>> = combine(
+        rawExamCourses,
+        _adminVisibilityState,
+        _catalogLinksVersion
+    ) { courses, visState, _ ->
+        val app = getApplication<Application>()
+        val filtered = AdminVisibilityFilter.filterVisibleExamCourses(
+            localCourses = courses,
+            state = visState,
+            examCourseLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course"),
+            fallbackAllowedCourseIds = AdminVisibilityPrefsStore.getAllowedExamCourses(app)
+        )
+        if (visState.isAuthenticated && visState.hasExamCatalogLoaded) {
+            AdminVisibilityPrefsStore.saveAllowedExamCourses(app, filtered.map { it.id }.toSet())
+        }
+        filtered
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val rawExams: StateFlow<List<ExamEntity>> = repository.allExams
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allExams: StateFlow<List<ExamEntity>> = combine(
+        rawExams,
+        allExamCourses,
+        _adminVisibilityState
+    ) { exams, visibleCourses, visState ->
+        AdminVisibilityFilter.filterAndPatchVisibleExams(exams, visibleCourses, visState)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allExamAttempts: StateFlow<List<ExamAttemptEntity>> = repository.allExamAttempts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1810,6 +2050,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             targetExam = session.targetExam
         )
 
+        startAdminCatalogObservers()
+
         // Sync ONLY this signed-in account's Firestore data first, then check this Gmail's Google Drive
         viewModelScope.launch {
             _isSyncingCloud.value = true
@@ -1825,11 +2067,6 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 isFreshSignIn = !initialBoot,
                 scope = viewModelScope
             )
-        }
-        if (session.isAdmin && fbUser.isEmailVerified) {
-            refreshAdminUsersFromCloud(showFeedback = false)
-        } else if (session.isAdmin && !fbUser.isEmailVerified && !initialBoot) {
-            _statusMessage.value = "Verification link sent to ${session.email}. Verify email for cloud admin directory."
         }
     }
 
@@ -2005,6 +2242,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         _currentRoute.value = "home"
         val session = loadSavedUserSession()
         _currentUser.value = session
+        startAdminCatalogObservers()
     }
 
     fun loginWithCredentials(id: String, pass: String) {
@@ -2023,6 +2261,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             }
             firebaseAuthManager.signOut()
             clearLocalAccountSessionState()
+            AdminVisibilityPrefsStore.clearSessionVisibility(getApplication())
             prefs.edit().remove("last_active_user_uid").apply()
             routeBackStack.clear()
             _currentRoute.value = "home"
@@ -2032,6 +2271,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             phoneResendToken = null
             _isAdminEmailVerified.value = false
             _currentUser.value = null
+            startAdminCatalogObservers()
             _statusMessage.value = "Signed out"
         }
     }
@@ -2527,7 +2767,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val uid = _currentUser.value?.userId ?: "1235"
             repository.resetAllData(uid)
-            _statusMessage.value = "Loaded default sample course and question bank!"
+            _statusMessage.value = "Cleared all locally downloaded data."
         }
     }
 
@@ -2652,8 +2892,26 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     // OFFLINE BOOK LIBRARY, HYBRID READER & SMART MCQ EXPLANATION SYSTEM
     // =========================================================================
 
-    val allBooks: StateFlow<List<BookEntity>> = bookRepository.allBooks
+    private val rawBooks: StateFlow<List<BookEntity>> = bookRepository.allBooks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allBooks: StateFlow<List<BookEntity>> = combine(
+        rawBooks,
+        _adminVisibilityState,
+        _catalogLinksVersion
+    ) { localBooks, visState, _ ->
+        val app = getApplication<Application>()
+        val filtered = AdminVisibilityFilter.filterVisibleBooks(
+            allBooks = localBooks,
+            state = visState,
+            bookLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "book"),
+            fallbackAllowedBookIds = AdminVisibilityPrefsStore.getAllowedBooks(app)
+        )
+        if (visState.isAuthenticated && visState.hasContentCatalogLoaded) {
+            AdminVisibilityPrefsStore.saveAllowedBooks(app, filtered.map { it.id }.toSet())
+        }
+        filtered
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allBookBookmarks: StateFlow<List<BookBookmarkEntity>> = bookRepository.allBookmarks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -2698,26 +2956,28 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         activeBookTarget.value = null
     }
 
-    fun refreshDriveBooksList(folderUrlOrId: String = GoogleDriveSyncService.DEFAULT_BOOKS_DRIVE_FOLDER_ID) {
-        viewModelScope.launch {
-            isRefreshingDriveBooks.value = true
-            try {
-                val list = GoogleDriveSyncService.fetchBookFolderFileList(folderUrlOrId)
-                driveBooks.value = list
-            } catch (_: Exception) {}
-            isRefreshingDriveBooks.value = false
-        }
+    fun refreshDriveBooksList(folderUrlOrId: String = "") {
+        refreshAdminCatalogs()
     }
 
-    fun downloadAndAddDriveBook(item: DiscoveredDriveFile) {
-        val fid = item.fileId
-        if (fid in downloadingBookFileIds.value) return
-        downloadingBookFileIds.value = downloadingBookFileIds.value + fid
+    fun downloadAndAddCatalogBook(item: RemoteCatalogItem) {
+        val cid = item.id
+        if (cid in downloadingBookFileIds.value) return
+        downloadingBookFileIds.value = downloadingBookFileIds.value + cid
         viewModelScope.launch {
             _statusMessage.value = "Downloading '${item.title}' for offline reading..."
-            val res = bookRepository.downloadAndImportDriveBook(item)
-            downloadingBookFileIds.value = downloadingBookFileIds.value - fid
+            val res = bookRepository.downloadAndImportCatalogBook(item)
+            downloadingBookFileIds.value = downloadingBookFileIds.value - cid
             res.onSuccess { book ->
+                AdminVisibilityPrefsStore.saveCatalogLink(
+                    context = getApplication(),
+                    module = "book",
+                    localKey = book.id,
+                    catalogId = item.id,
+                    driveFileId = item.driveFileId,
+                    title = item.title
+                )
+                _catalogLinksVersion.value += 1
                 _statusMessage.value = "'${book.title}' (${book.totalPages} pages) saved offline!"
             }.onFailure { err ->
                 _statusMessage.value = "Book download failed: ${err.message}"
@@ -2725,29 +2985,46 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun downloadAllDriveBooks() {
-        val list = driveBooks.value
+    fun downloadAllCatalogBooks() {
+        val list = catalogBooks.value
         if (list.isEmpty()) {
-            _statusMessage.value = "No Drive books available to download."
+            _statusMessage.value = "No active Admin books available to download."
             return
         }
         viewModelScope.launch {
             isImportingBooks.value = true
             var successCount = 0
             list.forEachIndexed { idx, item ->
-                if (item.fileId !in downloadingBookFileIds.value) {
-                    downloadingBookFileIds.value = downloadingBookFileIds.value + item.fileId
+                if (item.id !in downloadingBookFileIds.value) {
+                    downloadingBookFileIds.value = downloadingBookFileIds.value + item.id
                     bookImportStatusText.value = "Downloading ${idx + 1}/${list.size}: ${item.title}"
-                    val res = bookRepository.downloadAndImportDriveBook(item)
-                    if (res.isSuccess) successCount++
-                    downloadingBookFileIds.value = downloadingBookFileIds.value - item.fileId
+                    val res = bookRepository.downloadAndImportCatalogBook(item)
+                    res.onSuccess { book ->
+                        successCount++
+                        AdminVisibilityPrefsStore.saveCatalogLink(
+                            context = getApplication(),
+                            module = "book",
+                            localKey = book.id,
+                            catalogId = item.id,
+                            driveFileId = item.driveFileId,
+                            title = item.title
+                        )
+                    }
+                    downloadingBookFileIds.value = downloadingBookFileIds.value - item.id
                 }
             }
+            _catalogLinksVersion.value += 1
             isImportingBooks.value = false
             bookImportStatusText.value = null
-            _statusMessage.value = "Downloaded & indexed $successCount of ${list.size} Drive book(s) offline!"
+            _statusMessage.value = "Downloaded & indexed $successCount of ${list.size} book(s) offline!"
         }
     }
+
+    fun downloadAndAddDriveBook(item: DiscoveredDriveFile) {
+        _statusMessage.value = "Select an active eBook from the Admin catalog."
+    }
+
+    fun downloadAllDriveBooks() = downloadAllCatalogBooks()
 
     fun importBooksFromUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -2942,6 +3219,68 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.deleteExamCourse(courseId)
             _statusMessage.value = "Exam course deleted."
+        }
+    }
+
+    fun enrollCatalogExamCourse(item: RemoteExamCourseItem) {
+        val eid = item.id
+        if (eid in enrollingExamCourseIds.value) return
+        enrollingExamCourseIds.value = enrollingExamCourseIds.value + eid
+        viewModelScope.launch {
+            val existingLinks = AdminVisibilityPrefsStore.loadLinksForModule(getApplication(), "exam_course")
+            val existingCourse = rawExamCourses.value.firstOrNull { local ->
+                AdminVisibilityFilter.matchesExamCourse(local, existingLinks[local.id], item)
+            }
+            if (existingCourse != null && rawExams.value.any { it.courseId == existingCourse.id }) {
+                val updated = repository.setExamCourseEnrolled(existingCourse.id, !existingCourse.isEnrolled)
+                enrollingExamCourseIds.value = enrollingExamCourseIds.value - eid
+                if (updated != null) {
+                    AdminVisibilityPrefsStore.saveCatalogLink(
+                        context = getApplication(),
+                        module = "exam_course",
+                        localKey = updated.id,
+                        catalogId = item.id,
+                        driveFileId = item.driveFileId,
+                        title = item.title
+                    )
+                    _catalogLinksVersion.value += 1
+                    firestoreSyncRepository.syncExamEnrollment(updated)
+                    _statusMessage.value = if (updated.isEnrolled) {
+                        "Enrolled in ${updated.title}."
+                    } else {
+                        "Unenrolled from ${updated.title}."
+                    }
+                }
+                return@launch
+            }
+
+            _isImportingExams.value = true
+            _statusMessage.value = "Downloading '${item.title}' exam batch..."
+            val result = repository.importCatalogExamCourseItem(item, enroll = true)
+            _isImportingExams.value = false
+            enrollingExamCourseIds.value = enrollingExamCourseIds.value - eid
+            result.onSuccess { summary ->
+                summary.courses.forEach { course ->
+                    AdminVisibilityPrefsStore.saveCatalogLink(
+                        context = getApplication(),
+                        module = "exam_course",
+                        localKey = course.id,
+                        catalogId = item.id,
+                        driveFileId = item.driveFileId,
+                        title = item.title
+                    )
+                    firestoreSyncRepository.syncExamEnrollment(course)
+                }
+                _catalogLinksVersion.value += 1
+                val examCount = summary.exams.size
+                _statusMessage.value = if (examCount > 0) {
+                    "Enrolled in '${item.title}' ($examCount exams ready)!"
+                } else {
+                    "Enrolled in '${item.title}'!"
+                }
+            }.onFailure { err ->
+                _statusMessage.value = "Failed to enroll in '${item.title}': ${err.message}"
+            }
         }
     }
 

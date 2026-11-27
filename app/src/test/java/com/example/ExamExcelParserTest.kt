@@ -134,6 +134,69 @@ class ExamExcelParserTest {
         assertEquals(answers, decoded)
     }
 
+    @Test
+    fun parseRunningDateHeaderAndResolveAutomaticLifecycle() {
+        val xlsxBytes = buildMinimalXlsx(
+            sheets = listOf(
+                "Routine" to listOf(
+                    listOf("Serial", "ExamTitle", "Subject", "RunningDate", "Status", "Duration", "SheetName"),
+                    listOf("1", "Scheduled Exam", "Bangla", "2026-11-27", "", "30", "QSheet1"),
+                    listOf("2", "Forced Archive Exam", "English", "2026-11-27", "Archive", "30", "QSheet2")
+                ),
+                "QSheet1" to listOf(
+                    listOf("Id", "Question", "Opt1", "Opt2", "Answer"),
+                    listOf("1", "Test question 1?", "Yes", "No", "A")
+                ),
+                "QSheet2" to listOf(
+                    listOf("Id", "Question", "Opt1", "Opt2", "Answer"),
+                    listOf("1", "Test question 2?", "True", "False", "B")
+                )
+            )
+        )
+
+        val result = ExamExcelParser.parseFromBytes(xlsxBytes, "RunningDate_Test.xlsx")
+        assertEquals(2, result.exams.size)
+
+        val scheduled = result.exams[0].exam
+        assertEquals("2026-11-27", scheduled.examDate)
+        assertEquals(1, scheduled.questionCount)
+
+        val dayBounds = com.example.data.model.ExamCodec.parseExamDayBounds(scheduled.examDate)
+        assertTrue(dayBounds != null)
+        val (dayStart, dayEnd) = dayBounds!!
+
+        // Before RunningDate -> Upcoming (Routine only)
+        assertEquals(
+            "Upcoming",
+            com.example.data.model.ExamCodec.resolveEffectiveCategory(scheduled, dayStart - 1L)
+        )
+        // On RunningDate (start, mid-day, end) -> Running
+        assertEquals(
+            "Running",
+            com.example.data.model.ExamCodec.resolveEffectiveCategory(scheduled, dayStart)
+        )
+        assertEquals(
+            "Running",
+            com.example.data.model.ExamCodec.resolveEffectiveCategory(scheduled, (dayStart + dayEnd) / 2L)
+        )
+        assertEquals(
+            "Running",
+            com.example.data.model.ExamCodec.resolveEffectiveCategory(scheduled, dayEnd)
+        )
+        // Next day onwards -> Archive
+        assertEquals(
+            "Archive",
+            com.example.data.model.ExamCodec.resolveEffectiveCategory(scheduled, dayEnd + 1L)
+        )
+
+        // Explicit Archive status always stays Archive even on RunningDate
+        val forcedArchive = result.exams[1].exam
+        assertEquals(
+            "Archive",
+            com.example.data.model.ExamCodec.resolveEffectiveCategory(forcedArchive, dayStart + 1000L)
+        )
+    }
+
     private fun buildMinimalXlsx(sheets: List<Pair<String, List<List<String>>>>): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zip ->

@@ -16,36 +16,55 @@ object AutoPronunciationPrefs {
 
     val ALL_PLACES: List<Int> = listOf(1, 2, 3, 4, 5, 6)
 
+    @Volatile
+    private var cachedEnabled: Boolean? = null
+
+    @Volatile
+    private var cachedPlaces: Set<Int>? = null
+
     private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun isEnabled(context: Context): Boolean {
+        cachedEnabled?.let { return it }
         val p = prefs(context)
-        if (p.contains(KEY_ENABLED)) {
-            return p.getBoolean(KEY_ENABLED, false)
+        val value = if (p.contains(KEY_ENABLED)) {
+            p.getBoolean(KEY_ENABLED, false)
+        } else {
+            p.getBoolean("auto_play_audio", false)
         }
-        return p.getBoolean("auto_play_audio", false)
+        cachedEnabled = value
+        return value
     }
 
     fun getSelectedPlaces(context: Context): Set<Int> {
+        cachedPlaces?.let { return it }
         val p = prefs(context)
         val raw = p.getString(KEY_PLACES, null)
-        if (raw != null) {
-            if (raw.isBlank()) return emptySet()
-            return raw.split(",")
-                .mapNotNull { it.trim().toIntOrNull() }
-                .filter { it in 1..6 }
-                .toSet()
+        val value = if (raw != null) {
+            if (raw.isBlank()) {
+                emptySet()
+            } else {
+                raw.split(",")
+                    .mapNotNull { it.trim().toIntOrNull() }
+                    .filter { it in 1..6 }
+                    .toSet()
+            }
+        } else {
+            // Migrate legacy boolean if user had auto_play_audio turned on previously
+            if (p.getBoolean("auto_play_audio", false)) setOf(1) else emptySet()
         }
-        // Migrate legacy boolean if user had auto_play_audio turned on previously
-        return if (p.getBoolean("auto_play_audio", false)) setOf(1) else emptySet()
+        cachedPlaces = value
+        return value
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
+        cachedEnabled = enabled
         val editor = prefs(context).edit()
             .putBoolean(KEY_ENABLED, enabled)
             .putBoolean("auto_play_audio", enabled)
         if (enabled && getSelectedPlaces(context).isEmpty()) {
+            cachedPlaces = setOf(1)
             editor.putString(KEY_PLACES, "1")
         }
         editor.apply()
@@ -53,6 +72,8 @@ object AutoPronunciationPrefs {
 
     fun setSelectedPlaces(context: Context, places: Set<Int>) {
         val normalized = places.filter { it in 1..6 }.sorted()
+        val asSet = normalized.toSet()
+        cachedPlaces = asSet
         prefs(context).edit()
             .putString(KEY_PLACES, normalized.joinToString(","))
             .apply()
@@ -74,12 +95,15 @@ object AutoPronunciationPrefs {
             currentPlaces.add(place)
             nextEnabled = true
         }
+        val finalSet = currentPlaces.toSet()
+        cachedEnabled = nextEnabled
+        cachedPlaces = finalSet
         prefs(context).edit()
             .putBoolean(KEY_ENABLED, nextEnabled)
             .putBoolean("auto_play_audio", nextEnabled)
             .putString(KEY_PLACES, currentPlaces.sorted().joinToString(","))
             .apply()
-        return nextEnabled to currentPlaces.toSet()
+        return nextEnabled to finalSet
     }
 }
 
