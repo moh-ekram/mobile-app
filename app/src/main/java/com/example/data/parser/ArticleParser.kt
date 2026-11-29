@@ -7,6 +7,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
@@ -236,10 +237,13 @@ object ArticleParser {
      */
     suspend fun fetchGoogleDocText(urlOrId: String): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val exportUrl = getGoogleDocsExportUrl(urlOrId)
+            val exportUrl = "${getGoogleDocsExportUrl(urlOrId)}&_cb=${System.currentTimeMillis()}"
             val request = Request.Builder()
                 .url(exportUrl)
+                .cacheControl(CacheControl.Builder().noCache().noStore().build())
                 .header("User-Agent", "Mozilla/5.0 (Android; Mobile)")
+                .header("Cache-Control", "no-cache, no-store, max-age=0")
+                .header("Pragma", "no-cache")
                 .build()
 
             val response = httpClient.newCall(request).execute()
@@ -284,9 +288,11 @@ object ArticleParser {
 
             val request = Request.Builder()
                 .url(url)
+                .cacheControl(CacheControl.Builder().noCache().noStore().build())
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Cache-Control", "no-cache, no-store, max-age=0")
                 .build()
 
             val response = httpClient.newCall(request).execute()

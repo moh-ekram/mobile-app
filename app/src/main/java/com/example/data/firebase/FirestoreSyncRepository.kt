@@ -90,7 +90,7 @@ class FirestoreSyncRepository(
 
     private fun isVerifiedPrimaryAdmin(user: FirebaseUser?): Boolean {
         val email = user?.email ?: return false
-        return email.equals(PRIMARY_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified
+        return isAdminEmail(email) && user.isEmailVerified
     }
 
     suspend fun syncUserProfileOnLogin(
@@ -134,7 +134,7 @@ class FirestoreSyncRepository(
                 Result.success(
                     CloudProfileSyncOutcome(
                         isSuspended = false,
-                        isAdmin = verifiedAdmin || firebaseUser.email.equals(PRIMARY_ADMIN_EMAIL, true),
+                        isAdmin = verifiedAdmin || isAdminEmail(firebaseUser.email),
                         displayName = resolvedName,
                         targetExam = payload["targetExam"] as String,
                         dailyWordGoal = payload["dailyWordGoal"] as Int,
@@ -161,7 +161,7 @@ class FirestoreSyncRepository(
                 Result.success(
                     CloudProfileSyncOutcome(
                         isSuspended = isSuspended,
-                        isAdmin = storedAdmin || verifiedAdmin || firebaseUser.email.equals(PRIMARY_ADMIN_EMAIL, true),
+                        isAdmin = storedAdmin || verifiedAdmin || isAdminEmail(firebaseUser.email),
                         displayName = snap.getString("displayName")?.takeIf { it.isNotBlank() } ?: resolvedName,
                         targetExam = snap.getString("targetExam"),
                         dailyWordGoal = snap.getLong("dailyWordGoal")?.toInt(),
@@ -217,7 +217,7 @@ class FirestoreSyncRepository(
             val list = snapshot.documents.mapNotNull { doc ->
                 val email = doc.getString("email")?.takeIf { it.isNotBlank() }
                 val phone = doc.getString("phoneNumber") ?: ""
-                val isPrimary = email.equals(PRIMARY_ADMIN_EMAIL, ignoreCase = true)
+                val isPrimary = isAdminEmail(email)
                 ManagedUserRecord(
                     id = doc.id,
                     displayName = doc.getString("displayName")?.ifBlank { "Learner" } ?: "Learner",
@@ -247,7 +247,7 @@ class FirestoreSyncRepository(
         }
         val path = "users/${record.id}"
         try {
-            val isPrimary = record.email.equals(PRIMARY_ADMIN_EMAIL, ignoreCase = true)
+            val isPrimary = isAdminEmail(record.email)
             val payload = linkedMapOf<String, Any>(
                 "uid" to record.id,
                 "displayName" to record.displayName,
@@ -1236,6 +1236,15 @@ class FirestoreSyncRepository(
     companion object {
         private const val TAG = "FirestoreSyncRepo"
         private const val PRIMARY_ADMIN_EMAIL = "mohammad.001ekram@gmail.com"
+        private val ADMIN_EMAILS = setOf(
+            "mohammad.001ekram@gmail.com",
+            "ekram.bhuiyan110@gmail.com"
+        )
         private const val BATCH_LIMIT = 400
+
+        fun isAdminEmail(email: String?): Boolean {
+            val normalized = email?.trim()?.lowercase() ?: return false
+            return normalized in ADMIN_EMAILS
+        }
     }
 }

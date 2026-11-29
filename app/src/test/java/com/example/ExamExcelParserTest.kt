@@ -197,6 +197,67 @@ class ExamExcelParserTest {
         )
     }
 
+    @Test
+    fun parseStrictThreeTierWorkbookWithOptionalOpt5AndDateLifecycle() {
+        val xlsxBytes = buildMinimalXlsx(
+            sheets = listOf(
+                "Sheet1" to listOf(
+                    listOf("CourseId", "CourseTitle", "Description"),
+                    listOf("BCS47", "47th BCS Batch", "Complete BCS model test series"),
+                    listOf("BANK26", "Combined Bank 2026", "Senior officer & officer math/english")
+                ),
+                "Sheet2" to listOf(
+                    listOf("CourseID", "ExamTitle", "Subject", "RunningDate", "Duration", "MarksPerQuestion", "NegativeMark", "Syllabus", "SheetName"),
+                    listOf("BCS47", "Model Test 01", "English", "2026-12-10", "40", "1", "0.25", "Grammar & Vocab", "BCS_Q1"),
+                    listOf("BANK26", "Model Test 01", "Math", "2026-12-12", "30", "2", "0.5", "Arithmetic", "BANK_Q1")
+                ),
+                "BCS_Q1" to listOf(
+                    listOf("Id", "Question", "Opt1", "Opt2", "Opt3", "Opt4", "Opt5", "Ans", "Explanation", "Stem"),
+                    listOf("BCS_Q1_1", "Synonym of Lucid?", "Clear", "Vague", "Dark", "Heavy", "", "A", "Lucid means clear.", "Read carefully."),
+                    listOf("BCS_Q1_2", "Five-option question?", "Opt A", "Opt B", "Opt C", "Opt D", "Opt E", "E", "Fifth option is correct.", "")
+                ),
+                "BANK_Q1" to listOf(
+                    listOf("Id", "Question", "Opt1", "Opt2", "Opt3", "Opt4", "Opt5", "Ans", "Explanation", "Stem"),
+                    listOf("BANK_Q1_1", "10 + 15 = ?", "20", "25", "30", "35", "", "B", "Simple addition.", "")
+                )
+            )
+        )
+
+        val result = ExamExcelParser.parseFromBytes(xlsxBytes, "Strict_Three_Tier.xlsx")
+        assertEquals(2, result.courses.size)
+        assertEquals(2, result.exams.size)
+        assertEquals(3, result.totalQuestions)
+
+        val bcsCourse = result.courses.first { it.title == "47th BCS Batch" }
+        val bankCourse = result.courses.first { it.title == "Combined Bank 2026" }
+        assertEquals("Complete BCS model test series", bcsCourse.description)
+
+        val bcsBundle = result.exams.first { it.exam.courseId == bcsCourse.id }
+        val bankBundle = result.exams.first { it.exam.courseId == bankCourse.id }
+
+        // Even with identical ExamTitle ("Model Test 01"), distinct CourseIDs produce non-colliding exam IDs
+        assertTrue(bcsBundle.exam.id != bankBundle.exam.id)
+        assertEquals(40, bcsBundle.exam.durationMinutes)
+        assertEquals(0.25, bcsBundle.exam.negativeMarkPerWrong, 0.001)
+        assertEquals("Grammar & Vocab", bcsBundle.exam.syllabus)
+
+        // Optional Opt5 behavior + unique question Id preservation
+        val q1 = bcsBundle.questions[0]
+        val q2 = bcsBundle.questions[1]
+        assertTrue(q1.id.endsWith("_q_bcs_q1_1"))
+        assertEquals("", q1.opt5)
+        assertEquals("Clear", q1.answer)
+        assertEquals("Read carefully.", q1.stem)
+        assertEquals("Opt E", q2.opt5)
+        assertEquals("Opt E", q2.answer)
+
+        // Strict RunningDate lifecycle check
+        val bounds = com.example.data.model.ExamCodec.parseExamDayBounds(bcsBundle.exam.examDate)!!
+        assertEquals("Upcoming", com.example.data.model.ExamCodec.resolveEffectiveCategory(bcsBundle.exam, bounds.first - 1L))
+        assertEquals("Running", com.example.data.model.ExamCodec.resolveEffectiveCategory(bcsBundle.exam, bounds.first + 1000L))
+        assertEquals("Archive", com.example.data.model.ExamCodec.resolveEffectiveCategory(bcsBundle.exam, bounds.second + 1L))
+    }
+
     private fun buildMinimalXlsx(sheets: List<Pair<String, List<List<String>>>>): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zip ->

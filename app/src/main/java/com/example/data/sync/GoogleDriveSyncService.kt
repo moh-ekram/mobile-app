@@ -2,9 +2,11 @@ package com.example.data.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
@@ -78,6 +80,38 @@ object GoogleDriveSyncService {
         .build()
 
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+
+    private val NO_CACHE_CONTROL: CacheControl = CacheControl.Builder()
+        .noCache()
+        .noStore()
+        .build()
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append(String.format("%02x", b))
+        }
+        return sb.toString()
+    }
+
+    fun sha256Hex(text: String): String = sha256Hex(text.toByteArray(Charsets.UTF_8))
+
+    private fun buildFreshRequest(url: String, withCacheBuster: Boolean = true): Request {
+        val finalUrl = if (withCacheBuster) {
+            val sep = if (url.contains("?")) "&" else "?"
+            "$url${sep}_cb=${System.currentTimeMillis()}"
+        } else {
+            url
+        }
+        return Request.Builder()
+            .url(finalUrl)
+            .cacheControl(NO_CACHE_CONTROL)
+            .header("User-Agent", USER_AGENT)
+            .header("Cache-Control", "no-cache, no-store, max-age=0")
+            .header("Pragma", "no-cache")
+            .build()
+    }
 
     /**
      * Resolves and downloads all course files from a Google Drive Folder URL,
@@ -268,10 +302,7 @@ object GoogleDriveSyncService {
         if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) {
             throw IOException("No valid download URL or Drive file ID configured for '$preferredTitle'.")
         }
-        val request = Request.Builder()
-            .url(trimmed)
-            .header("User-Agent", USER_AGENT)
-            .build()
+        val request = buildFreshRequest(trimmed, withCacheBuster = trimmed.contains("google.com", ignoreCase = true))
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("Failed to download '$preferredTitle' (HTTP ${response.code}).")
@@ -352,10 +383,7 @@ object GoogleDriveSyncService {
 
         for (url in candidateUrls) {
             try {
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", USER_AGENT)
-                    .build()
+                val request = buildFreshRequest(url, withCacheBuster = true)
 
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@use
@@ -507,12 +535,8 @@ object GoogleDriveSyncService {
      * Downloads a file from Google Drive by its file ID.
      */
     private fun downloadDriveFile(fileId: String, preferredTitle: String? = null): DownloadedCourseFile {
-        // Direct download URL
         val downloadUrl = "https://drive.google.com/uc?export=download&id=$fileId&confirm=t"
-        val request = Request.Builder()
-            .url(downloadUrl)
-            .header("User-Agent", USER_AGENT)
-            .build()
+        val request = buildFreshRequest(downloadUrl, withCacheBuster = true)
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
@@ -557,10 +581,7 @@ object GoogleDriveSyncService {
      */
     private fun downloadGoogleSheetAsXlsx(sheetId: String, preferredTitle: String? = null): DownloadedCourseFile {
         val exportUrl = "https://docs.google.com/spreadsheets/d/$sheetId/export?format=xlsx"
-        val request = Request.Builder()
-            .url(exportUrl)
-            .header("User-Agent", USER_AGENT)
-            .build()
+        val request = buildFreshRequest(exportUrl, withCacheBuster = true)
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
@@ -589,10 +610,7 @@ object GoogleDriveSyncService {
      */
     private fun downloadGoogleSheetAsCsv(sheetId: String, preferredTitle: String? = null): DownloadedCourseFile {
         val exportUrl = "https://docs.google.com/spreadsheets/d/$sheetId/export?format=csv"
-        val request = Request.Builder()
-            .url(exportUrl)
-            .header("User-Agent", USER_AGENT)
-            .build()
+        val request = buildFreshRequest(exportUrl, withCacheBuster = true)
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
@@ -619,10 +637,7 @@ object GoogleDriveSyncService {
      * Downloads a direct web link (e.g. Published Google Sheet CSV or raw file).
      */
     private fun downloadDirectUrl(url: String): DownloadedCourseFile {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .build()
+        val request = buildFreshRequest(url, withCacheBuster = url.contains("google.com", ignoreCase = true))
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {

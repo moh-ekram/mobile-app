@@ -568,7 +568,7 @@ fun AdminUserDetailPopup(
     onDeleteUser: (String) -> Unit
 ) {
     val palette = LocalAppPalette.current
-    val isPrimaryAdmin = user.email.equals(MemorizerViewModel.ADMIN_EMAIL, ignoreCase = true)
+    val isPrimaryAdmin = MemorizerViewModel.isAdminEmail(user.email)
     var confirmDelete by remember { mutableStateOf(false) }
 
     val badgeLabel = when {

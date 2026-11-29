@@ -292,14 +292,14 @@ fun CoursesScreen(
             }
             else -> {
                 items(catalogCourses.distinctBy { it.id }, key = { "catalog_course_${it.id}" }) { item ->
-                    val isDownloading = item.id in downloadingCourseFileIds || item.fileId in downloadingCourseFileIds
+                    val isDownloading = item.id in downloadingCourseFileIds
                     val downloadedCourse = courses.find { c ->
                         AdminVisibilityFilter.matchesCatalogItem(
                             localId = c.id,
                             localTitle = c.title,
-                            localSourceRef = c.description.orEmpty(),
-                            localLink = courseLinks[c.id],
-                            remoteItem = item
+                            localRef = c.description.orEmpty(),
+                            linkMeta = courseLinks[c.id],
+                            item = item
                         )
                     }
                     val isAlreadyAdded = downloadedCourse != null
@@ -541,7 +541,6 @@ private fun AdminCatalogCourseCard(
                 val meta = when {
                     wordCount != null -> "$wordCount words • Enrolled"
                     item.subtitle.isNotBlank() -> item.subtitle
-                    item.itemCount > 0 -> "${item.itemCount} words"
                     else -> "Active course"
                 }
                 Text(

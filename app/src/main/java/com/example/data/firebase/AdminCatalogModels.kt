@@ -7,7 +7,12 @@ import com.example.data.model.ExamCourseEntity
 import com.example.data.model.ExamEntity
 import com.example.data.model.QuestionBankEntity
 import com.example.data.model.VocabularyWordEntity
+import com.example.data.sync.GoogleDriveSyncService
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 data class RemoteCatalogItem(
     val id: String,
@@ -21,7 +26,11 @@ data class RemoteCatalogItem(
     val inlineContent: String = "",
     val fileName: String = "",
     val isActive: Boolean = true,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val contentHash: String = "",
+    val revision: Long = 0L,
+    val driveModifiedTime: String = "",
+    val parsedJson: String = ""
 ) {
     fun effectiveDownloadTarget(): String {
         if (sourceUrl.isNotBlank()) return sourceUrl
@@ -33,18 +42,46 @@ data class RemoteCatalogItem(
         }
         return ""
     }
+
+    fun hasInlinePayload(): Boolean = parsedJson.isNotBlank() || inlineContent.isNotBlank()
+
+    fun syncFingerprint(): String {
+        val raw = listOf(
+            id,
+            type,
+            title.trim(),
+            subtitle.trim(),
+            author.trim(),
+            groupName.trim(),
+            driveFileId.trim(),
+            sourceUrl.trim(),
+            fileName.trim(),
+            contentHash.trim(),
+            revision.toString(),
+            driveModifiedTime.trim(),
+            updatedAt.toString(),
+            if (inlineContent.isNotBlank()) GoogleDriveSyncService.sha256Hex(inlineContent) else "",
+            if (parsedJson.isNotBlank()) GoogleDriveSyncService.sha256Hex(parsedJson) else ""
+        ).joinToString("|")
+        return GoogleDriveSyncService.sha256Hex(raw)
+    }
 }
 
 data class RemoteExamCourseItem(
     val id: String,
     val title: String,
+    val excelCourseId: String = "",
     val subtitle: String = "",
     val description: String = "",
     val driveFileId: String = "",
     val sourceUrl: String = "",
     val fileName: String = "",
     val isActive: Boolean = true,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val contentHash: String = "",
+    val revision: Long = 0L,
+    val driveModifiedTime: String = "",
+    val parsedJson: String = ""
 ) {
     fun effectiveDownloadTarget(): String {
         if (sourceUrl.isNotBlank()) return sourceUrl
@@ -52,6 +89,27 @@ data class RemoteExamCourseItem(
             return "https://drive.google.com/file/d/$driveFileId/view"
         }
         return ""
+    }
+
+    fun hasInlinePayload(): Boolean = parsedJson.isNotBlank()
+
+    fun syncFingerprint(): String {
+        val raw = listOf(
+            id,
+            title.trim(),
+            excelCourseId.trim(),
+            subtitle.trim(),
+            description.trim(),
+            driveFileId.trim(),
+            sourceUrl.trim(),
+            fileName.trim(),
+            contentHash.trim(),
+            revision.toString(),
+            driveModifiedTime.trim(),
+            updatedAt.toString(),
+            if (parsedJson.isNotBlank()) GoogleDriveSyncService.sha256Hex(parsedJson) else ""
+        ).joinToString("|")
+        return GoogleDriveSyncService.sha256Hex(raw)
     }
 }
 
@@ -113,7 +171,10 @@ data class AdminVisibilityState(
 data class CatalogLinkMetadata(
     val catalogId: String = "",
     val driveFileId: String = "",
-    val title: String = ""
+    val title: String = "",
+    val syncedFingerprint: String = "",
+    val syncedContentHash: String = "",
+    val syncedAt: Long = 0L
 )
 
 object AdminCatalogParser {
@@ -246,7 +307,22 @@ object AdminCatalogParser {
             listOf("group", "groupName", "subject", "section", "batch")
         ) ?: ""
 
-        val updatedAt = extractTimestampMs(data["updatedAt"] ?: data["updatedAtMs"] ?: data["createdAt"])
+        val updatedAt = extractTimestampMs(
+            data["updatedAt"] ?: data["updatedAtMs"] ?: data["lastSyncedAt"] ?: data["modifiedAt"] ?: data["createdAt"]
+        )
+        val contentHash = firstNonBlankString(
+            data,
+            listOf("contentHash", "fileHash", "sha256", "checksum", "md5", "etag")
+        ) ?: ""
+        val revision = extractLong(data, listOf("revision", "version", "syncVersion", "syncNonce", "editVersion"))
+        val driveModifiedTime = firstNonBlankString(
+            data,
+            listOf("driveModifiedTime", "modifiedTime", "lastModified")
+        ) ?: ""
+        val parsedJson = extractStructuredJson(
+            data,
+            listOf("parsedJson", "parsedData", "parsedContent", "itemsJson", "rowsJson", "wordsJson", "questionsJson", "items", "words", "questions")
+        )
 
         return RemoteCatalogItem(
             id = docId,
@@ -260,7 +336,11 @@ object AdminCatalogParser {
             inlineContent = inlineContent,
             fileName = rawFileName,
             isActive = isDocActive(data),
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            contentHash = contentHash,
+            revision = revision,
+            driveModifiedTime = driveModifiedTime,
+            parsedJson = parsedJson
         )
     }
 
@@ -297,18 +377,43 @@ object AdminCatalogParser {
             listOf("description", "summary", "syllabus")
         ) ?: ""
 
-        val updatedAt = extractTimestampMs(data["updatedAt"] ?: data["updatedAtMs"] ?: data["createdAt"])
+        val excelCourseId = firstNonBlankString(
+            data,
+            listOf("courseId", "excelCourseId", "courseCode")
+        ) ?: ""
+
+        val updatedAt = extractTimestampMs(
+            data["updatedAt"] ?: data["updatedAtMs"] ?: data["lastSyncedAt"] ?: data["modifiedAt"] ?: data["createdAt"]
+        )
+        val contentHash = firstNonBlankString(
+            data,
+            listOf("contentHash", "fileHash", "sha256", "checksum", "md5", "etag")
+        ) ?: ""
+        val revision = extractLong(data, listOf("revision", "version", "syncVersion", "syncNonce", "editVersion"))
+        val driveModifiedTime = firstNonBlankString(
+            data,
+            listOf("driveModifiedTime", "modifiedTime", "lastModified")
+        ) ?: ""
+        val parsedJson = extractStructuredJson(
+            data,
+            listOf("parsedJson", "parsedData", "parsedContent", "examsJson", "workbookJson", "exams")
+        )
 
         return RemoteExamCourseItem(
             id = docId,
             title = title,
+            excelCourseId = excelCourseId,
             subtitle = subtitle,
             description = description,
             driveFileId = driveFileId,
             sourceUrl = sourceUrl,
             fileName = rawFileName,
             isActive = isDocActive(data),
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            contentHash = contentHash,
+            revision = revision,
+            driveModifiedTime = driveModifiedTime,
+            parsedJson = parsedJson
         )
     }
 
@@ -324,7 +429,7 @@ object AdminCatalogParser {
         val duration = (data["durationMinutes"] as? Number)?.toInt()
             ?: (data["duration"] as? Number)?.toInt()
         val syllabus = firstNonBlankString(data, listOf("syllabus", "description"))
-        val updatedAt = extractTimestampMs(data["updatedAt"] ?: data["updatedAtMs"])
+        val updatedAt = extractTimestampMs(data["updatedAt"] ?: data["updatedAtMs"] ?: data["modifiedAt"])
 
         return RemoteExamControlItem(
             id = docId,
@@ -350,12 +455,76 @@ object AdminCatalogParser {
         return null
     }
 
+    private fun extractLong(data: Map<String, Any?>, keys: List<String>): Long {
+        for (key in keys) {
+            val raw = data[key]
+            when (raw) {
+                is Number -> return raw.toLong()
+                is String -> raw.trim().toLongOrNull()?.let { return it }
+            }
+        }
+        return 0L
+    }
+
+    private fun extractStructuredJson(data: Map<String, Any?>, keys: List<String>): String {
+        for (key in keys) {
+            when (val raw = data[key]) {
+                is String -> if (raw.isNotBlank()) return raw.trim()
+                is Map<*, *> -> if (raw.isNotEmpty()) return anyToJsonValue(raw).toString()
+                is List<*> -> if (raw.isNotEmpty()) return anyToJsonValue(raw).toString()
+            }
+        }
+        return ""
+    }
+
+    private fun anyToJsonValue(value: Any?): Any {
+        return when (value) {
+            null -> JSONObject.NULL
+            is Map<*, *> -> JSONObject().apply {
+                value.forEach { (k, v) ->
+                    if (k != null) put(k.toString(), anyToJsonValue(v))
+                }
+            }
+            is List<*> -> JSONArray().apply {
+                value.forEach { item -> put(anyToJsonValue(item)) }
+            }
+            is Boolean, is Number, is String -> value
+            else -> value.toString()
+        }
+    }
+
     private fun extractTimestampMs(raw: Any?): Long {
         return when (raw) {
             is Number -> raw.toLong()
             is com.google.firebase.Timestamp -> raw.toDate().time
+            is String -> {
+                val trimmed = raw.trim()
+                trimmed.toLongOrNull() ?: parseIsoTimestampMs(trimmed)
+            }
             else -> 0L
         }
+    }
+
+    private fun parseIsoTimestampMs(raw: String): Long {
+        if (raw.isBlank()) return 0L
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd"
+        )
+        for (pattern in patterns) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = true
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                sdf.parse(raw)?.time?.let { return it }
+            } catch (_: Exception) {
+            }
+        }
+        return 0L
     }
 }
 
@@ -406,13 +575,50 @@ object AdminVisibilityFilter {
         linkMeta: CatalogLinkMetadata? = null,
         item: RemoteExamCourseItem
     ): Boolean {
-        if (linkMeta != null) {
-            if (linkMeta.catalogId.isNotBlank() && linkMeta.catalogId == item.id) return true
-            if (linkMeta.driveFileId.isNotBlank() && item.driveFileId.isNotBlank() &&
-                linkMeta.driveFileId == item.driveFileId
-            ) return true
-        }
+        val cleanCourseId = course.id.trim().removePrefix("exam_course_").lowercase(Locale.US)
+        val itemIdNorm = item.id.trim().lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9\\u0980-\\u09FF]+"), "_").trim('_')
+            .removePrefix("exam_course_")
+        val excelIdNorm = item.excelCourseId.trim().lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9\\u0980-\\u09FF]+"), "_").trim('_')
+            .removePrefix("exam_course_")
+
+        // 1. Exact ID match always wins (survives course renames on Website)
         if (course.id == item.id) return true
+        if (itemIdNorm.isNotBlank() && cleanCourseId == itemIdNorm) return true
+        if (excelIdNorm.isNotBlank() && (course.id == item.excelCourseId || cleanCourseId == excelIdNorm)) {
+            return true
+        }
+
+        val normCourse = AdminCatalogParser.normalizeComparableTitle(course.title)
+        val normItem = AdminCatalogParser.normalizeComparableTitle(item.title)
+
+        // 2. If both course and remote item carry distinct explicit exam_course_* IDs and distinct titles,
+        // never cross-match them via stale links or a shared spreadsheet URL.
+        val hasExplicitCoursePrefix = course.id.startsWith("exam_course_")
+        val hasExplicitRemoteId = item.id.startsWith("exam_course_") || excelIdNorm.isNotBlank()
+        if (hasExplicitCoursePrefix && hasExplicitRemoteId &&
+            normCourse.isNotBlank() && normItem.isNotBlank() && normCourse != normItem
+        ) {
+            return false
+        }
+
+        // 3. Explicit catalogId link (survives renames)
+        if (linkMeta != null && linkMeta.catalogId.isNotBlank()) {
+            return linkMeta.catalogId == item.id
+        }
+
+        // 4. Exact title match
+        if (normCourse.isNotBlank() && normItem.isNotBlank()) {
+            if (normCourse == normItem) return true
+            // Different non-blank titles must NOT cross-match on shared Drive fileId/URL
+            return false
+        }
+
+        val normFile = AdminCatalogParser.normalizeComparableTitle(item.fileName)
+        val normCourseFile = AdminCatalogParser.normalizeComparableTitle(course.sourceFileName)
+        if (normCourse.isNotBlank() && normFile.isNotBlank() && normCourse == normFile) return true
+        if (normCourseFile.isNotBlank() && normFile.isNotBlank() && normCourseFile == normFile) return true
 
         val refDriveId = AdminCatalogParser.extractDriveIdFromAny(course.sourceUrl)
         if (!refDriveId.isNullOrBlank() && item.driveFileId.isNotBlank() && refDriveId == item.driveFileId) {
@@ -421,18 +627,6 @@ object AdminVisibilityFilter {
         if (course.sourceUrl.isNotBlank() && item.sourceUrl.isNotBlank() &&
             course.sourceUrl.trim() == item.sourceUrl.trim()
         ) {
-            return true
-        }
-
-        val normCourse = AdminCatalogParser.normalizeComparableTitle(course.title)
-        val normItem = AdminCatalogParser.normalizeComparableTitle(item.title)
-        val normFile = AdminCatalogParser.normalizeComparableTitle(item.fileName)
-        val normCourseFile = AdminCatalogParser.normalizeComparableTitle(course.sourceFileName)
-
-        if (normCourse.isNotBlank() && (normCourse == normItem || (normFile.isNotBlank() && normCourse == normFile))) {
-            return true
-        }
-        if (normCourseFile.isNotBlank() && normFile.isNotBlank() && normCourseFile == normFile) {
             return true
         }
         return false
@@ -586,11 +780,12 @@ object AdminVisibilityFilter {
             val matchedControl = controls.firstOrNull { ctrl ->
                 ctrl.id == exam.id ||
                     ctrl.examId == exam.id ||
-                    ctrl.id == sanitizeForId(exam.id) ||
-                    (ctrl.title.isNotBlank() &&
-                        AdminCatalogParser.normalizeComparableTitle(ctrl.title) ==
-                        AdminCatalogParser.normalizeComparableTitle(exam.title) &&
-                        (ctrl.courseId.isBlank() || ctrl.courseId == exam.courseId))
+                    ctrl.id == sanitizeForId(exam.id)
+            } ?: controls.firstOrNull { ctrl ->
+                ctrl.title.isNotBlank() &&
+                    AdminCatalogParser.normalizeComparableTitle(ctrl.title) ==
+                    AdminCatalogParser.normalizeComparableTitle(exam.title) &&
+                    (ctrl.courseId.isBlank() || ctrl.courseId == exam.courseId)
             }
 
             if (matchedControl != null && !matchedControl.isActive) {
@@ -599,6 +794,7 @@ object AdminVisibilityFilter {
 
             if (matchedControl != null) {
                 exam.copy(
+                    title = matchedControl.title.ifBlank { null } ?: exam.title,
                     examDate = matchedControl.examDate?.ifBlank { null } ?: exam.examDate,
                     status = matchedControl.status?.ifBlank { null } ?: exam.status,
                     startTime = matchedControl.startTime?.ifBlank { null } ?: exam.startTime,

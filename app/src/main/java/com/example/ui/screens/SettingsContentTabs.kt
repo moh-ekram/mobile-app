@@ -531,7 +531,7 @@ private fun SettingsWordDetailPopup(
                         }
                     }
                 }
-
+            }
         },
         confirmButton = {
             if (word.isReported) {

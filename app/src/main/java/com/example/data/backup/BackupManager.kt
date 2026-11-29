@@ -11,6 +11,7 @@ import com.example.data.model.CourseEntity
 import com.example.data.model.ArticleEntity
 import com.example.data.model.QuestionBankEntity
 import com.example.data.model.ArchivedWordProgressEntity
+import com.example.data.model.ExamAttemptEntity
 import com.example.data.parser.FileParsers
 import com.example.widget.DailyVocabWidgetProvider
 import com.example.notification.NotificationHelper
@@ -64,6 +65,123 @@ class BackupManager(private val context: Context, private val database: AppDatab
     fun getJsonBackupFile(): File = File(getBackupDirectory(), "memorizer_progress.json")
     fun getCsvBackupFile(): File = File(getBackupDirectory(), "memorizer_vocabulary.csv")
     fun getQbProgressBackupFile(): File = File(getBackupDirectory(), "qb_progress.json")
+    fun getExamProgressBackupFile(): File = File(getBackupDirectory(), "exam_progress.json")
+
+    internal suspend fun serializeExamAttemptsJsonArray(): JSONArray {
+        val arr = JSONArray()
+        val attempts = try {
+            database.examDao().getAllAttemptsList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        attempts.forEach { att ->
+            arr.put(JSONObject().apply {
+                put("id", att.id)
+                put("examId", att.examId)
+                put("examTitle", att.examTitle)
+                put("attemptedAt", att.attemptedAt)
+                put("totalQuestions", att.totalQuestions)
+                put("answeredCount", att.answeredCount)
+                put("correctCount", att.correctCount)
+                put("wrongCount", att.wrongCount)
+                put("skippedCount", att.skippedCount)
+                put("obtainedMarks", att.obtainedMarks)
+                put("totalMarks", att.totalMarks)
+                put("passed", att.passed)
+                put("durationSecondsUsed", att.durationSecondsUsed)
+                put("examCourseId", att.examCourseId)
+                put("answersJson", att.answersJson)
+                put("isRunningAttempt", att.isRunningAttempt)
+                put("participantUid", att.participantUid)
+                put("participantName", att.participantName)
+            })
+        }
+        return arr
+    }
+
+    internal suspend fun serializeExamEnrollmentsJsonArray(): JSONArray {
+        val arr = JSONArray()
+        val courses = try {
+            database.examDao().getAllExamCoursesList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        courses.filter { it.isEnrolled }.forEach { c ->
+            arr.put(JSONObject().apply {
+                put("id", c.id)
+                put("title", c.title)
+                put("isEnrolled", true)
+            })
+        }
+        return arr
+    }
+
+    suspend fun saveExamProgressBackupFile(): Unit = withContext(Dispatchers.IO) {
+        try {
+            val root = JSONObject().apply {
+                put("type", "exam_progress_backup")
+                put("timestamp", System.currentTimeMillis())
+                put("examAttempts", serializeExamAttemptsJsonArray())
+                put("examEnrollments", serializeExamEnrollmentsJsonArray())
+            }
+            getExamProgressBackupFile().writeText(root.toString(2), Charsets.UTF_8)
+        } catch (_: Exception) {}
+    }
+
+    fun clearExamProgressBackupFile() {
+        try {
+            val f = getExamProgressBackupFile()
+            if (f.exists()) f.delete()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun restoreSavedExamAttemptsForExamIds(examIds: Set<String>): Int = withContext(Dispatchers.IO) {
+        if (examIds.isEmpty()) return@withContext 0
+        val file = getExamProgressBackupFile()
+        if (!file.exists() || file.length() == 0L) return@withContext 0
+        try {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val arr = root.optJSONArray("examAttempts") ?: return@withContext 0
+            val existingAttemptIds = database.examDao().getAllAttemptsList().map { it.id }.toSet()
+            val toInsert = mutableListOf<ExamAttemptEntity>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val attId = obj.optString("id", "").trim()
+                val examId = obj.optString("examId", "").trim()
+                if (attId.isBlank() || examId !in examIds || attId in existingAttemptIds) continue
+                toInsert.add(parseExamAttemptJson(obj))
+            }
+            if (toInsert.isNotEmpty()) {
+                database.examDao().insertAttempts(toInsert)
+            }
+            toInsert.size
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun parseExamAttemptJson(obj: JSONObject): ExamAttemptEntity {
+        return ExamAttemptEntity(
+            id = obj.optString("id", ""),
+            examId = obj.optString("examId", ""),
+            examTitle = obj.optString("examTitle", ""),
+            attemptedAt = obj.optLong("attemptedAt", System.currentTimeMillis()),
+            totalQuestions = obj.optInt("totalQuestions", 0),
+            answeredCount = obj.optInt("answeredCount", 0),
+            correctCount = obj.optInt("correctCount", 0),
+            wrongCount = obj.optInt("wrongCount", 0),
+            skippedCount = obj.optInt("skippedCount", 0),
+            obtainedMarks = obj.optDouble("obtainedMarks", 0.0),
+            totalMarks = obj.optDouble("totalMarks", 0.0),
+            passed = obj.optBoolean("passed", false),
+            durationSecondsUsed = obj.optInt("durationSecondsUsed", 0),
+            examCourseId = obj.optString("examCourseId", ""),
+            answersJson = obj.optString("answersJson", "{}").ifBlank { "{}" },
+            isRunningAttempt = obj.optBoolean("isRunningAttempt", true),
+            participantUid = obj.optString("participantUid", ""),
+            participantName = obj.optString("participantName", "")
+        )
+    }
 
     /**
      * Generates a separate JSON backup string containing ONLY Question Bank progress (no questions data).
@@ -526,6 +644,10 @@ class BackupManager(private val context: Context, private val database: AppDatab
         }
         jsonRoot.put("archived_word_progress", archivedArray)
 
+        // Exam Attempts (question-Id keyed answer scripts) & Exam Enrollments
+        jsonRoot.put("examAttempts", serializeExamAttemptsJsonArray())
+        jsonRoot.put("examEnrollments", serializeExamEnrollmentsJsonArray())
+
         // Preferred Settings & User Preferences Backup
         jsonRoot.put("settings", buildSettingsJson())
 
@@ -741,6 +863,10 @@ class BackupManager(private val context: Context, private val database: AppDatab
             pObj.put("quizCompleted", pToSave.quizCompleted)
             pObj.put("quizTotalScore", pToSave.quizTotalScore)
             jsonRoot.put("progress", pObj)
+
+            // Exam Attempts & Enrollments Backup
+            jsonRoot.put("examAttempts", serializeExamAttemptsJsonArray())
+            jsonRoot.put("examEnrollments", serializeExamEnrollmentsJsonArray())
 
             // Preferred Settings & User Preferences Backup
             jsonRoot.put("settings", buildSettingsJson())
@@ -1113,6 +1239,8 @@ class BackupManager(private val context: Context, private val database: AppDatab
             val articlesToInsert = mutableListOf<ArticleEntity>()
             val questionsToInsert = mutableListOf<QuestionBankEntity>()
             val archivedToInsert = mutableListOf<ArchivedWordProgressEntity>()
+            val examAttemptsFromBackup = mutableListOf<ExamAttemptEntity>()
+            val enrolledExamCourseIdsFromBackup = mutableSetOf<String>()
 
             val trimmed = content.trim()
             if (isJson || trimmed.startsWith("{") || trimmed.startsWith("[")) {
@@ -1429,6 +1557,28 @@ class BackupManager(private val context: Context, private val database: AppDatab
                                     archivedAt = aObj.optLong("archivedAt", System.currentTimeMillis())
                                 )
                             )
+                        }
+                    }
+
+                    // 5.2 Exam Attempts & Exam Course Enrollments
+                    val examAttemptsArr = root.optJSONArray("examAttempts")
+                    if (examAttemptsArr != null) {
+                        for (i in 0 until examAttemptsArr.length()) {
+                            val obj = examAttemptsArr.optJSONObject(i) ?: continue
+                            val att = parseExamAttemptJson(obj)
+                            if (att.id.isNotBlank() && att.examId.isNotBlank()) {
+                                examAttemptsFromBackup.add(att)
+                            }
+                        }
+                    }
+                    val examEnrollArr = root.optJSONArray("examEnrollments")
+                    if (examEnrollArr != null) {
+                        for (i in 0 until examEnrollArr.length()) {
+                            val obj = examEnrollArr.optJSONObject(i) ?: continue
+                            val cId = obj.optString("id", "").trim()
+                            if (cId.isNotBlank() && obj.optBoolean("isEnrolled", true)) {
+                                enrolledExamCourseIdsFromBackup.add(cId)
+                            }
                         }
                     }
 
@@ -1807,7 +1957,7 @@ class BackupManager(private val context: Context, private val database: AppDatab
                 finalWordsToInsert.addAll(safeWords)
             }
 
-            val totalRestoredCount = finalWordsToInsert.size + finalCoursesToInsert.size + finalArticlesToInsert.size + finalQuestionsToInsert.size + archivedToInsert.size
+            val totalRestoredCount = finalWordsToInsert.size + finalCoursesToInsert.size + finalArticlesToInsert.size + finalQuestionsToInsert.size + archivedToInsert.size + examAttemptsFromBackup.size + enrolledExamCourseIdsFromBackup.size
             if (totalRestoredCount > 0) {
                 if (finalCoursesToInsert.isNotEmpty()) {
                     database.courseDao().insertCourses(finalCoursesToInsert)
@@ -1831,6 +1981,64 @@ class BackupManager(private val context: Context, private val database: AppDatab
                 }
                 if (archivedToInsert.isNotEmpty()) {
                     database.archivedWordProgressDao().insertAll(archivedToInsert)
+                }
+                if (enrolledExamCourseIdsFromBackup.isNotEmpty()) {
+                    enrolledExamCourseIdsFromBackup.forEach { cId ->
+                        database.examDao().setExamCourseEnrolled(cId, true)
+                    }
+                }
+                if (examAttemptsFromBackup.isNotEmpty()) {
+                    // Persist full examAttempts snapshot locally so exams downloaded later also re-attach attempts
+                    try {
+                        val existingFile = getExamProgressBackupFile()
+                        val existingArr = if (existingFile.exists() && existingFile.length() > 0L) {
+                            JSONObject(existingFile.readText(Charsets.UTF_8)).optJSONArray("examAttempts") ?: JSONArray()
+                        } else JSONArray()
+                        val mergedById = linkedMapOf<String, JSONObject>()
+                        for (i in 0 until existingArr.length()) {
+                            existingArr.optJSONObject(i)?.let { o ->
+                                val k = o.optString("id")
+                                if (k.isNotBlank()) mergedById[k] = o
+                            }
+                        }
+                        examAttemptsFromBackup.forEach { att ->
+                            mergedById[att.id] = JSONObject().apply {
+                                put("id", att.id)
+                                put("examId", att.examId)
+                                put("examTitle", att.examTitle)
+                                put("attemptedAt", att.attemptedAt)
+                                put("totalQuestions", att.totalQuestions)
+                                put("answeredCount", att.answeredCount)
+                                put("correctCount", att.correctCount)
+                                put("wrongCount", att.wrongCount)
+                                put("skippedCount", att.skippedCount)
+                                put("obtainedMarks", att.obtainedMarks)
+                                put("totalMarks", att.totalMarks)
+                                put("passed", att.passed)
+                                put("durationSecondsUsed", att.durationSecondsUsed)
+                                put("examCourseId", att.examCourseId)
+                                put("answersJson", att.answersJson)
+                                put("isRunningAttempt", att.isRunningAttempt)
+                                put("participantUid", att.participantUid)
+                                put("participantName", att.participantName)
+                            }
+                        }
+                        val combinedArr = JSONArray()
+                        mergedById.values.forEach { combinedArr.put(it) }
+                        val snap = JSONObject().apply {
+                            put("type", "exam_progress_backup")
+                            put("timestamp", System.currentTimeMillis())
+                            put("examAttempts", combinedArr)
+                        }
+                        existingFile.writeText(snap.toString(2), Charsets.UTF_8)
+                    } catch (_: Exception) {}
+
+                    val existingExamIds = database.examDao().getAllExamsList().map { it.id }.toSet()
+                    val existingAttemptIds = database.examDao().getAllAttemptsList().map { it.id }.toSet()
+                    val readyAttempts = examAttemptsFromBackup.filter { it.examId in existingExamIds && it.id !in existingAttemptIds }
+                    if (readyAttempts.isNotEmpty()) {
+                        database.examDao().insertAttempts(readyAttempts)
+                    }
                 }
 
                 // Update course preference selection to ensure active course points to course with most progress

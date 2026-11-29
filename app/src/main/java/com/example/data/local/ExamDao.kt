@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import com.example.data.model.ExamAttemptEntity
 import com.example.data.model.ExamCourseEntity
 import com.example.data.model.ExamEntity
@@ -25,6 +26,9 @@ interface ExamDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertExamCourse(course: ExamCourseEntity)
+
+    @Update
+    suspend fun updateExamCourse(course: ExamCourseEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertExamCourses(courses: List<ExamCourseEntity>)
@@ -48,6 +52,9 @@ interface ExamDao {
     @Query("SELECT * FROM exams WHERE id = :examId LIMIT 1")
     suspend fun getExamById(examId: String): ExamEntity?
 
+    @Query("SELECT * FROM exams WHERE courseId = :courseId ORDER BY serialNumber ASC, examDate ASC")
+    suspend fun getExamsByCourseIdList(courseId: String): List<ExamEntity>
+
     @Query("UPDATE exams SET status = :status, updatedAt = :updatedAt WHERE id = :examId")
     suspend fun updateExamStatus(examId: String, status: String, updatedAt: Long = System.currentTimeMillis())
 
@@ -68,11 +75,17 @@ interface ExamDao {
     @Query("SELECT * FROM exam_attempts ORDER BY attemptedAt DESC")
     suspend fun getAllAttemptsList(): List<ExamAttemptEntity>
 
+    @Query("SELECT COUNT(*) FROM exam_attempts WHERE examId = :examId")
+    suspend fun getAttemptsCountForExam(examId: String): Int
+
     @Query("SELECT * FROM exam_attempts WHERE examId = :examId ORDER BY attemptedAt DESC")
     fun getAttemptsForExam(examId: String): Flow<List<ExamAttemptEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertExam(exam: ExamEntity)
+
+    @Update
+    suspend fun updateExam(exam: ExamEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertQuestions(questions: List<ExamQuestionEntity>)
@@ -98,26 +111,29 @@ interface ExamDao {
     @Transaction
     suspend fun upsertExamCoursePreservingEnrollment(course: ExamCourseEntity, forceEnrolled: Boolean?) {
         val existing = getExamCourseById(course.id)
-        val merged = if (existing != null) {
-            course.copy(
+        if (existing != null) {
+            val merged = course.copy(
                 createdAt = existing.createdAt,
                 isEnrolled = forceEnrolled ?: existing.isEnrolled
             )
+            updateExamCourse(merged)
         } else {
-            course.copy(isEnrolled = forceEnrolled ?: course.isEnrolled)
+            val inserted = course.copy(isEnrolled = forceEnrolled ?: course.isEnrolled)
+            insertExamCourse(inserted)
         }
-        insertExamCourse(merged)
     }
 
     @Transaction
     suspend fun upsertExamWithQuestions(exam: ExamEntity, questions: List<ExamQuestionEntity>) {
         val existing = getExamById(exam.id)
         val mergedExam = if (existing != null) {
-            exam.copy(createdAt = existing.createdAt)
+            val merged = exam.copy(createdAt = existing.createdAt)
+            updateExam(merged)
+            merged
         } else {
+            insertExam(exam)
             exam
         }
-        insertExam(mergedExam)
         if (questions.isNotEmpty()) {
             deleteQuestionsForExam(mergedExam.id)
             insertQuestions(questions)

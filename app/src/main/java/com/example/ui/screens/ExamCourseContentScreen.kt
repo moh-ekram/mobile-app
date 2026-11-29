@@ -12,7 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,7 +33,6 @@ import com.example.data.model.ExamCourseEntity
 import com.example.data.model.ExamCourseLeaderboardEntry
 import com.example.data.model.ExamEntity
 import com.example.data.model.ExamLeaderboardEntry
-import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.PoppinsFontFamily
@@ -46,89 +45,6 @@ enum class ExamCourseSection(val label: String) {
     PARTICIPATED("Participated"),
     ROUTINE("Routine"),
     LEADERBOARD("Leaderboard")
-}
-
-@Composable
-fun ColoredGridOptionTile(
-    label: String,
-    icon: ImageVector,
-    iconColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    sublabel: String? = null,
-    enabled: Boolean = true,
-    emphasized: Boolean = false,
-    testTag: String = ""
-) {
-    val palette = LocalAppPalette.current
-    val bgColor = if (emphasized && enabled) {
-        iconColor.copy(alpha = 0.08f)
-    } else {
-        palette.background
-    }
-    val borderColor = if (emphasized && enabled) {
-        iconColor.copy(alpha = 0.35f)
-    } else {
-        palette.border.copy(alpha = 0.5f)
-    }
-
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
-        color = bgColor,
-        border = BorderStroke(0.75.dp, borderColor),
-        modifier = modifier
-            .heightIn(min = 66.dp)
-            .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 9.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (enabled) iconColor.copy(alpha = 0.14f)
-                        else palette.border.copy(alpha = 0.25f)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = if (enabled) iconColor else palette.textMuted.copy(alpha = 0.6f),
-                    modifier = Modifier.size(17.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(5.dp))
-            Text(
-                text = label,
-                fontFamily = PoppinsFontFamily,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (enabled) palette.textPrimary else palette.textMuted.copy(alpha = 0.65f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-            if (!sublabel.isNullOrBlank()) {
-                Text(
-                    text = sublabel,
-                    fontSize = 9.5.sp,
-                    color = palette.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -147,23 +63,31 @@ fun ExamCourseContentScreen(
     val palette = LocalAppPalette.current
     var activeSection by remember(course.id, initialSection) { mutableStateOf(initialSection) }
     var searchQuery by remember { mutableStateOf("") }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     BackHandler { onBack() }
 
-    val runningExams = remember(courseExams) {
-        courseExams.filter { ExamCodec.resolveEffectiveCategory(it) == "Running" }
+    val runningExams = remember(courseExams, nowMs) {
+        courseExams.filter { ExamCodec.resolveEffectiveCategory(it, nowMs) == "Running" }
             .sortedWith(compareBy<ExamEntity> { it.serialNumber }.thenBy { it.examDate }.thenBy { it.title })
     }
-    val archiveExams = remember(courseExams) {
-        courseExams.filter { ExamCodec.resolveEffectiveCategory(it) == "Archive" }
+    val archiveExams = remember(courseExams, nowMs) {
+        courseExams.filter { ExamCodec.resolveEffectiveCategory(it, nowMs) == "Archive" }
             .sortedWith(compareBy<ExamEntity> { it.serialNumber }.thenByDescending { it.examDate }.thenBy { it.title })
     }
     val participatedExams = remember(courseExams, attemptsByExam) {
         courseExams.filter { !attemptsByExam[it.id].isNullOrEmpty() }
             .sortedByDescending { attemptsByExam[it.id]?.maxOfOrNull { a -> a.attemptedAt } ?: 0L }
     }
-    val routineExams = remember(courseExams) {
-        courseExams.sortedWith(compareBy<ExamEntity> { it.serialNumber }.thenBy { it.examDate }.thenBy { it.title })
+    val routineExams = remember(courseExams, nowMs) {
+        courseExams.filter { ExamCodec.resolveEffectiveCategory(it, nowMs) == "Upcoming" }
+            .sortedWith(compareBy<ExamEntity> { it.examDate.ifBlank { "9999-12-31" } }.thenBy { it.serialNumber }.thenBy { it.title })
     }
 
     Column(
@@ -172,69 +96,35 @@ fun ExamCourseContentScreen(
             .background(palette.background)
             .testTag("exam_course_content_screen")
     ) {
-        // Minimal Top Header
-        Surface(
-            color = palette.surface,
-            tonalElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("exam_course_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back to exam courses",
-                        tint = palette.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = course.title,
-                        fontFamily = selectFontForText(course.title),
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${runningExams.size} running · ${archiveExams.size} archive · ${participatedExams.size} done",
-                        fontSize = 11.5.sp,
-                        color = palette.textMuted
-                    )
-                }
-            }
-        }
-        HorizontalDivider(thickness = 0.6.dp, color = palette.border.copy(alpha = 0.45f))
+        IosExamNavBar(
+            title = course.title,
+            subtitle = activeSection.label,
+            onBack = onBack,
+            backTestTag = "exam_course_back_button",
+            backDescription = "Back to exam courses",
+            applyStatusBarPadding = false
+        )
 
-        // Course Section Strip
+        // iOS Segmented Pill Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val sectionLabels = mapOf(
-                ExamCourseSection.RUNNING to "Running (${runningExams.size})",
-                ExamCourseSection.ARCHIVE to "Archive (${archiveExams.size})",
-                ExamCourseSection.PARTICIPATED to "Done (${participatedExams.size})",
-                ExamCourseSection.ROUTINE to "Routine (${routineExams.size})",
-                ExamCourseSection.LEADERBOARD to "Leaderboard"
+            val sectionConfigs = listOf(
+                Triple(ExamCourseSection.RUNNING, "Running · ${runningExams.size}", ExamAccent.Running),
+                Triple(ExamCourseSection.ARCHIVE, "Archive · ${archiveExams.size}", ExamAccent.Archive),
+                Triple(ExamCourseSection.PARTICIPATED, "Done · ${participatedExams.size}", ExamAccent.Participated),
+                Triple(ExamCourseSection.ROUTINE, "Routine · ${routineExams.size}", ExamAccent.Routine),
+                Triple(ExamCourseSection.LEADERBOARD, "Ranks", ExamAccent.Leaderboard)
             )
-            ExamCourseSection.entries.forEach { sec ->
-                SettingsCompactFilterPill(
-                    label = sectionLabels[sec] ?: sec.label,
+            sectionConfigs.forEach { (sec, label, accent) ->
+                IosSegmentedPill(
+                    label = label,
                     selected = activeSection == sec,
+                    accentColor = accent,
                     onClick = { activeSection = sec },
                     testTag = "course_tab_${sec.name.lowercase(Locale.US)}"
                 )
@@ -273,21 +163,23 @@ fun ExamCourseContentScreen(
             }
 
             if (filtered.isEmpty()) {
+                val (emptyIcon, emptyAccent) = when (activeSection) {
+                    ExamCourseSection.RUNNING -> Icons.Default.PlayCircle to ExamAccent.Running
+                    ExamCourseSection.ARCHIVE -> Icons.Default.Inventory2 to ExamAccent.Archive
+                    else -> Icons.AutoMirrored.Filled.FactCheck to ExamAccent.Participated
+                }
                 CourseSectionEmptyState(
-                    icon = when (activeSection) {
-                        ExamCourseSection.RUNNING -> Icons.Default.PlayCircle
-                        ExamCourseSection.ARCHIVE -> Icons.Default.Inventory2
-                        else -> Icons.Default.FactCheck
-                    },
+                    icon = emptyIcon,
+                    accentColor = emptyAccent,
                     title = when (activeSection) {
-                        ExamCourseSection.RUNNING -> "No running exams right now"
+                        ExamCourseSection.RUNNING -> "No running exams today"
                         ExamCourseSection.ARCHIVE -> "No archive exams yet"
                         else -> "No participated exams yet"
                     },
                     subtitle = when (activeSection) {
-                        ExamCourseSection.RUNNING -> "Check the Routine tab for upcoming schedules or refresh active exams."
-                        ExamCourseSection.ARCHIVE -> "Completed or past exams marked as Archive will appear here for anytime practice."
-                        else -> "Once you attempt an exam in this batch, your scorecards and marksheets will appear here."
+                        ExamCourseSection.RUNNING -> "Upcoming exams unlock on their scheduled Running Date."
+                        ExamCourseSection.ARCHIVE -> "Past exams automatically move here the day after their Running Date."
+                        else -> "Your completed papers and answer scripts will appear here."
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -341,21 +233,21 @@ private fun ExamItemWithGridCard(
     onOpenDetail: () -> Unit
 ) {
     val palette = LocalAppPalette.current
-    val category = remember(exam) { ExamCodec.resolveEffectiveCategory(exam) }
+    val category = remember(exam, exam.examDate, exam.status) { ExamCodec.resolveEffectiveCategory(exam) }
     val hasAttempt = attemptCount > 0
 
     Surface(
         onClick = onOpenDetail,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(20.dp),
         color = palette.surface,
-        border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.5f)),
+        border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("exam_item_card_${exam.id}")
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -363,15 +255,11 @@ private fun ExamItemWithGridCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = buildString {
-                        append("#${exam.serialNumber.toString().padStart(2, '0')}  ·  ")
-                        append(exam.subject.uppercase(Locale.US))
-                        if (exam.examDate.isNotBlank()) append("  ·  ${exam.examDate}")
-                    },
+                    text = "#${exam.serialNumber.toString().padStart(2, '0')} · ${exam.subject.uppercase(Locale.US)}",
                     fontFamily = PoppinsFontFamily,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.5.sp,
+                    letterSpacing = 0.6.sp,
                     color = palette.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -379,28 +267,36 @@ private fun ExamItemWithGridCard(
                 )
 
                 val badgeColor = when {
-                    bestAttempt?.passed == true -> EmeraldSuccess
-                    category == "Running" -> IndigoPrimary
+                    bestAttempt?.passed == true -> ExamAccent.Correct
+                    bestAttempt != null -> ExamAccent.Wrong
+                    category == "Running" -> ExamAccent.Running
                     else -> palette.textSecondary
                 }
-                Text(
-                    text = if (bestAttempt != null) {
-                        "${formatExamMark(bestAttempt.obtainedMarks)}/${formatExamMark(bestAttempt.totalMarks)}"
-                    } else {
-                        category
-                    },
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = badgeColor
-                )
+                val badgeText = when {
+                    bestAttempt != null -> "${formatExamMark(bestAttempt.obtainedMarks)}/${formatExamMark(bestAttempt.totalMarks)}"
+                    exam.examDate.isNotBlank() -> exam.examDate
+                    else -> category
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = badgeColor.copy(alpha = 0.12f)
+                ) {
+                    Text(
+                        text = badgeText,
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = exam.title,
                     fontFamily = selectFontForText(exam.title),
-                    fontSize = 15.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.textPrimary,
                     maxLines = 2,
@@ -409,9 +305,8 @@ private fun ExamItemWithGridCard(
                 val infoLine = listOfNotNull(
                     "${exam.questionCount} Qs",
                     "${exam.durationMinutes} min",
-                    if (exam.negativeMarkPerWrong > 0.0) "-${formatExamMark(exam.negativeMarkPerWrong)}" else null,
-                    if (attemptCount > 0) "${attemptCount}x taken" else null
-                ).joinToString("  ·  ")
+                    if (exam.negativeMarkPerWrong > 0.0) "-${formatExamMark(exam.negativeMarkPerWrong)} neg" else null
+                ).joinToString(" · ")
                 Text(
                     text = infoLine,
                     fontSize = 11.5.sp,
@@ -422,7 +317,7 @@ private fun ExamItemWithGridCard(
                     Text(
                         text = topicText,
                         fontFamily = selectFontForText(topicText),
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         color = palette.textSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -430,19 +325,18 @@ private fun ExamItemWithGridCard(
                 }
             }
 
-            // 3-Button Colored-Icon Grid for each Exam: Start/Retake | Marksheet | Leaderboard
+            // Minimal 3-Action Colored Icon Bar (zero redundant sublabels)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val startColor = if (hasAttempt) EmeraldSuccess else IndigoPrimary
-                ColoredGridOptionTile(
+                val startColor = if (hasAttempt) ExamAccent.Running else IndigoPrimary
+                IosActionPillButton(
                     label = when {
-                        exam.questionCount <= 0 -> "No Qs"
+                        exam.questionCount <= 0 -> "Soon"
                         hasAttempt -> "Retake"
                         else -> "Start"
                     },
-                    sublabel = if (exam.questionCount > 0) "${exam.durationMinutes}m" else "Soon",
                     icon = if (hasAttempt) Icons.Default.Replay else Icons.Default.PlayArrow,
                     iconColor = startColor,
                     enabled = exam.questionCount > 0,
@@ -452,22 +346,20 @@ private fun ExamItemWithGridCard(
                     testTag = "exam_btn_start_${exam.id}"
                 )
 
-                ColoredGridOptionTile(
+                IosActionPillButton(
                     label = "Marksheet",
-                    sublabel = if (hasAttempt) "${attemptCount} script" else "Unattempted",
-                    icon = Icons.Default.FactCheck,
-                    iconColor = Color(0xFF0284C7),
+                    icon = Icons.AutoMirrored.Filled.FactCheck,
+                    iconColor = ExamAccent.Participated,
                     enabled = true,
                     onClick = onOpenMarksheet,
                     modifier = Modifier.weight(1f),
                     testTag = "exam_btn_marksheet_${exam.id}"
                 )
 
-                ColoredGridOptionTile(
-                    label = "Leaderboard",
-                    sublabel = "Ranks",
+                IosActionPillButton(
+                    label = "Ranks",
                     icon = Icons.Default.EmojiEvents,
-                    iconColor = Color(0xFFD97706),
+                    iconColor = ExamAccent.Leaderboard,
                     enabled = true,
                     onClick = onOpenLeaderboard,
                     modifier = Modifier.weight(1f),
@@ -490,8 +382,9 @@ private fun CourseRoutineView(
     if (exams.isEmpty()) {
         CourseSectionEmptyState(
             icon = Icons.Default.CalendarMonth,
-            title = "No exam routine published",
-            subtitle = "Upcoming and scheduled exams published by Admin will appear here.",
+            accentColor = ExamAccent.Routine,
+            title = "No upcoming exams",
+            subtitle = "Exams scheduled ahead appear here until the day before their Running Date.",
             modifier = modifier
         )
         return
@@ -503,23 +396,24 @@ private fun CourseRoutineView(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         items(exams, key = { it.id }) { exam ->
-            val category = remember(exam) { ExamCodec.resolveEffectiveCategory(exam) }
+            val category = remember(exam, exam.examDate, exam.status) { ExamCodec.resolveEffectiveCategory(exam) }
+            val daysUntil = remember(exam.examDate) { ExamCodec.daysUntilExamDate(exam.examDate) }
             val attempted = !attemptsByExam[exam.id].isNullOrEmpty()
             val statusColor = when (category) {
-                "Running" -> EmeraldSuccess
-                "Upcoming" -> Color(0xFFD97706)
+                "Running" -> ExamAccent.Running
+                "Upcoming" -> ExamAccent.Routine
                 else -> palette.textMuted
             }
             val timeWindow = listOf(exam.examDate, exam.startTime, exam.endTime)
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
-                .ifBlank { "Flexible schedule" }
+                .ifBlank { "Schedule TBA" }
 
             Surface(
                 onClick = { onOpenDetail(exam) },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = palette.surface,
-                border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.5f)),
+                border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -532,8 +426,8 @@ private fun CourseRoutineView(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(statusColor.copy(alpha = 0.12f)),
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(statusColor.copy(alpha = 0.13f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -549,29 +443,19 @@ private fun CourseRoutineView(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = category.uppercase(Locale.US),
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = statusColor
-                            )
-                            Text(
-                                text = "·  $timeWindow",
-                                fontSize = 10.5.sp,
-                                color = palette.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = timeWindow,
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = statusColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             text = exam.title,
                             fontFamily = selectFontForText(exam.title),
-                            fontSize = 14.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.textPrimary
                         )
@@ -580,38 +464,45 @@ private fun CourseRoutineView(
                             text = "$syllabusText · ${exam.questionCount} Qs · ${exam.durationMinutes}m",
                             fontFamily = selectFontForText(syllabusText),
                             fontSize = 11.5.sp,
-                            color = palette.textSecondary,
+                            color = palette.textMuted,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     if (category == "Upcoming") {
+                        val badgeLabel = when {
+                            daysUntil == 1 -> "Tomorrow"
+                            daysUntil != null && daysUntil > 1 -> "In ${daysUntil}d"
+                            exam.examDate.isNotBlank() -> "Scheduled"
+                            else -> "Soon"
+                        }
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFD97706).copy(alpha = 0.12f),
-                            border = BorderStroke(0.6.dp, Color(0xFFD97706).copy(alpha = 0.35f))
+                            shape = CircleShape,
+                            color = ExamAccent.Routine.copy(alpha = 0.13f)
                         ) {
                             Text(
-                                text = if (exam.examDate.isNotBlank()) "Scheduled" else "Soon",
+                                text = badgeLabel,
                                 fontFamily = PoppinsFontFamily,
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFD97706),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                color = ExamAccent.Routine,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     } else if (exam.questionCount > 0) {
-                        TextButton(
+                        Button(
                             onClick = { onLaunchExam(exam) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(34.dp)
                         ) {
                             Text(
                                 text = if (attempted) "Retake" else "Start",
                                 fontFamily = PoppinsFontFamily,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = IndigoPrimary
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -659,17 +550,17 @@ private fun CourseLeaderboardView(
             IconButton(
                 onClick = { refreshTick++ },
                 enabled = !isLoading,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(40.dp).minimumInteractiveComponentSize()
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh leaderboard", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh leaderboard", tint = IndigoPrimary, modifier = Modifier.size(18.dp))
             }
         }
 
         if (!note.isNullOrBlank()) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = palette.surface,
-                border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.55f)),
+                border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -678,7 +569,7 @@ private fun CourseLeaderboardView(
                     text = note!!,
                     fontSize = 11.5.sp,
                     color = palette.textSecondary,
-                    modifier = Modifier.padding(10.dp)
+                    modifier = Modifier.padding(12.dp)
                 )
             }
         }
@@ -689,7 +580,8 @@ private fun CourseLeaderboardView(
             }
             entries.isEmpty() -> CourseSectionEmptyState(
                 icon = Icons.Default.EmojiEvents,
-                title = "No course rankings yet",
+                accentColor = ExamAccent.Leaderboard,
+                title = "No rankings yet",
                 subtitle = "Participate in exams in this batch to appear on the course leaderboard.",
                 modifier = Modifier.weight(1f)
             )
@@ -700,17 +592,17 @@ private fun CourseLeaderboardView(
             ) {
                 itemsIndexed(entries, key = { _, e -> e.userId }) { idx, item ->
                     val rankColor = when (idx) {
-                        0 -> Color(0xFFD97706)
+                        0 -> Color(0xFFF59E0B)
                         1 -> Color(0xFF64748B)
                         2 -> Color(0xFFB45309)
                         else -> palette.textMuted
                     }
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = if (item.isCurrentUser) IndigoPrimary.copy(alpha = 0.08f) else palette.surface,
                         border = BorderStroke(
-                            if (item.isCurrentUser) 1.2.dp else 0.7.dp,
-                            if (item.isCurrentUser) IndigoPrimary.copy(alpha = 0.5f) else palette.border.copy(alpha = 0.5f)
+                            if (item.isCurrentUser) 1.dp else 0.55.dp,
+                            if (item.isCurrentUser) IndigoPrimary.copy(alpha = 0.45f) else palette.border.copy(alpha = 0.45f)
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -723,15 +615,15 @@ private fun CourseLeaderboardView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(rankColor.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "#${item.rank}",
                                     fontFamily = PoppinsFontFamily,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = rankColor
                                 )
@@ -747,7 +639,15 @@ private fun CourseLeaderboardView(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     if (item.isCurrentUser) {
-                                        Text("YOU", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                                        Surface(shape = CircleShape, color = IndigoPrimary.copy(alpha = 0.14f)) {
+                                            Text(
+                                                "YOU",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = IndigoPrimary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
@@ -800,57 +700,37 @@ fun ExamLeaderboardScreen(
             .background(palette.background)
             .testTag("exam_leaderboard_screen")
     ) {
-        Surface(
-            color = palette.surface,
-            tonalElevation = 0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconButton(onClick = onClose, modifier = Modifier.testTag("exam_leaderboard_back_button")) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.textPrimary)
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Running Exam Leaderboard",
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = exam.title,
-                        fontFamily = selectFontForText(exam.title),
-                        fontSize = 11.5.sp,
-                        color = palette.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = { refreshTick++ }, enabled = !isLoading) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = palette.textSecondary)
+        IosExamNavBar(
+            title = "Leaderboard",
+            subtitle = exam.title,
+            onBack = onClose,
+            backTestTag = "exam_leaderboard_back_button",
+            trailingContent = {
+                Surface(
+                    onClick = { refreshTick++ },
+                    enabled = !isLoading,
+                    shape = CircleShape,
+                    color = palette.background,
+                    border = BorderStroke(0.5.dp, palette.border.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(40.dp).minimumInteractiveComponentSize()
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = IndigoPrimary, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
-        }
-        HorizontalDivider(thickness = 0.6.dp, color = palette.border.copy(alpha = 0.5f))
+        )
 
         if (!note.isNullOrBlank()) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = palette.surface,
-                border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.55f)),
+                border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                Text(text = note!!, fontSize = 11.5.sp, color = palette.textSecondary, modifier = Modifier.padding(10.dp))
+                Text(text = note!!, fontSize = 11.5.sp, color = palette.textSecondary, modifier = Modifier.padding(12.dp))
             }
         }
 
@@ -862,16 +742,23 @@ fun ExamLeaderboardScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .padding(28.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(Icons.Default.EmojiEvents, contentDescription = "Leaderboard", tint = Color(0xFFD97706), modifier = Modifier.size(44.dp))
-                Spacer(modifier = Modifier.height(12.dp))
+                IosIconSquircle(
+                    icon = Icons.Default.EmojiEvents,
+                    tint = ExamAccent.Routine,
+                    size = 58.dp,
+                    iconSize = 28.dp,
+                    cornerRadius = 16.dp,
+                    contentDescription = "Leaderboard"
+                )
+                Spacer(modifier = Modifier.height(14.dp))
                 Text("No participants yet", fontFamily = PoppinsFontFamily, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Be the first Running Exam taker to submit and claim Rank #1.",
+                    text = "Submit this Running Exam first to claim Rank #1.",
                     fontSize = 12.5.sp,
                     color = palette.textMuted,
                     textAlign = TextAlign.Center
@@ -881,7 +768,8 @@ fun ExamLeaderboardScreen(
                     Button(
                         onClick = onStartExam,
                         colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = CircleShape,
+                        modifier = Modifier.height(46.dp)
                     ) {
                         Text("Start Exam", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.SemiBold)
                     }
@@ -896,17 +784,17 @@ fun ExamLeaderboardScreen(
             ) {
                 itemsIndexed(entries, key = { _, e -> e.userId }) { idx, entry ->
                     val rankColor = when (idx) {
-                        0 -> Color(0xFFD97706)
+                        0 -> Color(0xFFF59E0B)
                         1 -> Color(0xFF64748B)
                         2 -> Color(0xFFB45309)
                         else -> palette.textMuted
                     }
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = if (entry.isCurrentUser) IndigoPrimary.copy(alpha = 0.08f) else palette.surface,
                         border = BorderStroke(
-                            if (entry.isCurrentUser) 1.2.dp else 0.7.dp,
-                            if (entry.isCurrentUser) IndigoPrimary.copy(alpha = 0.5f) else palette.border.copy(alpha = 0.5f)
+                            if (entry.isCurrentUser) 1.dp else 0.55.dp,
+                            if (entry.isCurrentUser) IndigoPrimary.copy(alpha = 0.45f) else palette.border.copy(alpha = 0.45f)
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -920,7 +808,7 @@ fun ExamLeaderboardScreen(
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
-                                    .clip(CircleShape)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(rankColor.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -943,11 +831,19 @@ fun ExamLeaderboardScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     if (entry.isCurrentUser) {
-                                        Text("YOU", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                                        Surface(shape = CircleShape, color = IndigoPrimary.copy(alpha = 0.14f)) {
+                                            Text(
+                                                "YOU",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = IndigoPrimary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
-                                    text = "${entry.correctCount}✓  ${entry.wrongCount}✗  ·  ${entry.durationSecondsUsed / 60}m ${entry.durationSecondsUsed % 60}s",
+                                    text = "${entry.correctCount}✓  ${entry.wrongCount}✗ · ${entry.durationSecondsUsed / 60}m ${entry.durationSecondsUsed % 60}s",
                                     fontSize = 11.sp,
                                     color = palette.textMuted
                                 )
@@ -957,7 +853,7 @@ fun ExamLeaderboardScreen(
                                 fontFamily = PoppinsFontFamily,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (entry.passed) EmeraldSuccess else IndigoPrimary
+                                color = if (entry.passed) ExamAccent.Correct else IndigoPrimary
                             )
                         }
                     }
@@ -972,7 +868,8 @@ private fun CourseSectionEmptyState(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accentColor: Color = IndigoPrimary
 ) {
     val palette = LocalAppPalette.current
     Column(
@@ -982,18 +879,16 @@ private fun CourseSectionEmptyState(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = palette.surface,
-            border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.55f)),
-            modifier = Modifier.size(56.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = title, tint = palette.textMuted, modifier = Modifier.size(26.dp))
-            }
-        }
+        IosIconSquircle(
+            icon = icon,
+            tint = accentColor,
+            size = 58.dp,
+            iconSize = 27.dp,
+            cornerRadius = 16.dp,
+            contentDescription = title
+        )
         Spacer(modifier = Modifier.height(14.dp))
-        Text(title, fontFamily = PoppinsFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, textAlign = TextAlign.Center)
+        Text(title, fontFamily = PoppinsFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, textAlign = TextAlign.Center)
         Spacer(modifier = Modifier.height(6.dp))
         Text(subtitle, fontSize = 12.5.sp, color = palette.textMuted, textAlign = TextAlign.Center, lineHeight = 19.sp)
     }

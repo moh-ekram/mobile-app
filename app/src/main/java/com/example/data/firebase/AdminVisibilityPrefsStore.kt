@@ -15,6 +15,7 @@ object AdminVisibilityPrefsStore {
     private const val KEY_ALLOWED_ARTICLES = "allowed_article_ids"
     private const val KEY_ALLOWED_EXAM_COURSES = "allowed_exam_course_ids"
     private const val KEY_LINKS_JSON = "catalog_links_json"
+    private const val KEY_DISMISSED_JSON = "catalog_dismissed_json"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -101,7 +102,10 @@ object AdminVisibilityPrefsStore {
         localKey: String,
         catalogId: String,
         driveFileId: String,
-        title: String
+        title: String,
+        syncedFingerprint: String? = null,
+        syncedContentHash: String? = null,
+        syncedAt: Long? = null
     ) {
         if (localKey.isBlank()) return
         val p = prefs(context)
@@ -110,12 +114,32 @@ object AdminVisibilityPrefsStore {
         } catch (_: Exception) {
             JSONObject()
         }
+        val prefix = "$module:"
+        // Remove stale entries pointing to the same catalogId under an old localKey (e.g. after rename)
+        if (catalogId.isNotBlank()) {
+            val staleKeys = mutableListOf<String>()
+            val existingKeys = root.keys()
+            while (existingKeys.hasNext()) {
+                val k = existingKeys.next()
+                if (k.startsWith(prefix) && k != "$prefix$localKey") {
+                    val obj = root.optJSONObject(k)
+                    if (obj?.optString("catalogId", "") == catalogId) {
+                        staleKeys.add(k)
+                    }
+                }
+            }
+            staleKeys.forEach { root.remove(it) }
+        }
+        val existingObj = root.optJSONObject("$prefix$localKey")
         val entry = JSONObject().apply {
             put("catalogId", catalogId)
             put("driveFileId", driveFileId)
             put("title", title)
+            put("syncedFingerprint", syncedFingerprint ?: existingObj?.optString("syncedFingerprint", "").orEmpty())
+            put("syncedContentHash", syncedContentHash ?: existingObj?.optString("syncedContentHash", "").orEmpty())
+            put("syncedAt", syncedAt ?: existingObj?.optLong("syncedAt", System.currentTimeMillis()) ?: System.currentTimeMillis())
         }
-        root.put("$module:$localKey", entry)
+        root.put("$prefix$localKey", entry)
         p.edit().putString(KEY_LINKS_JSON, root.toString()).apply()
     }
 
@@ -134,13 +158,77 @@ object AdminVisibilityPrefsStore {
                     result[localKey] = CatalogLinkMetadata(
                         catalogId = obj.optString("catalogId", ""),
                         driveFileId = obj.optString("driveFileId", ""),
-                        title = obj.optString("title", "")
+                        title = obj.optString("title", ""),
+                        syncedFingerprint = obj.optString("syncedFingerprint", ""),
+                        syncedContentHash = obj.optString("syncedContentHash", ""),
+                        syncedAt = obj.optLong("syncedAt", 0L)
                     )
                 }
             }
             result
         } catch (_: Exception) {
             emptyMap()
+        }
+    }
+
+    fun getLinkByCatalogId(context: Context, module: String, catalogId: String): Pair<String, CatalogLinkMetadata>? {
+        if (catalogId.isBlank()) return null
+        val links = loadLinksForModule(context, module)
+        return links.entries.firstOrNull { it.value.catalogId == catalogId }?.let { it.key to it.value }
+    }
+
+    fun removeCatalogLinkByLocalKey(context: Context, module: String, localKey: String) {
+        if (localKey.isBlank()) return
+        val p = prefs(context)
+        val raw = p.getString(KEY_LINKS_JSON, null) ?: return
+        try {
+            val root = JSONObject(raw)
+            root.remove("$module:$localKey")
+            p.edit().putString(KEY_LINKS_JSON, root.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun markCatalogItemDismissed(context: Context, module: String, catalogId: String, fingerprint: String) {
+        if (catalogId.isBlank()) return
+        val p = prefs(context)
+        val root = try {
+            JSONObject(p.getString(KEY_DISMISSED_JSON, "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        root.put("$module:$catalogId", fingerprint)
+        p.edit().putString(KEY_DISMISSED_JSON, root.toString()).apply()
+    }
+
+    fun clearCatalogItemDismissed(context: Context, module: String, catalogId: String) {
+        if (catalogId.isBlank()) return
+        val p = prefs(context)
+        val raw = p.getString(KEY_DISMISSED_JSON, null) ?: return
+        try {
+            val root = JSONObject(raw)
+            if (root.has("$module:$catalogId")) {
+                root.remove("$module:$catalogId")
+                p.edit().putString(KEY_DISMISSED_JSON, root.toString()).apply()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun isCatalogItemDismissedForFingerprint(
+        context: Context,
+        module: String,
+        catalogId: String,
+        currentFingerprint: String
+    ): Boolean {
+        if (catalogId.isBlank()) return false
+        val raw = prefs(context).getString(KEY_DISMISSED_JSON, null) ?: return false
+        return try {
+            val root = JSONObject(raw)
+            val key = "$module:$catalogId"
+            if (!root.has(key)) false else root.optString(key, "") == currentFingerprint
+        } catch (_: Exception) {
+            false
         }
     }
 }

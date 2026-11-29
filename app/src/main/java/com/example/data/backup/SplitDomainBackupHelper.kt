@@ -155,6 +155,9 @@ class SplitDomainBackupHelper(
             val notes = database.bookDao().getAllNotes().first()
             if (bookmarks.isNotEmpty() || highlights.isNotEmpty() || notes.isNotEmpty()) return@withContext true
 
+            val examAttempts = database.examDao().getAllAttemptsList()
+            if (examAttempts.isNotEmpty()) return@withContext true
+
             false
         } catch (_: Exception) {
             false
@@ -180,7 +183,11 @@ class SplitDomainBackupHelper(
             emptyList()
         }
         val progress = database.userProgressDao().getProgressOnce(userId)
-        val courseProgressJson = buildCourseProgressJson(userId, now, courses, words, archivedWords, progress)
+        val examAttemptsArr = backupManager.serializeExamAttemptsJsonArray()
+        val examEnrollmentsArr = backupManager.serializeExamEnrollmentsJsonArray()
+        val courseProgressJson = buildCourseProgressJson(
+            userId, now, courses, words, archivedWords, progress, examAttemptsArr, examEnrollmentsArr
+        )
 
         // 2. Question Bank Progress payload (reusing standalone QB progress format)
         val qbProgressJson = backupManager.generateQbProgressJsonString()
@@ -557,7 +564,9 @@ class SplitDomainBackupHelper(
         courses: List<CourseEntity>,
         words: List<VocabularyWordEntity>,
         archivedItems: List<ArchivedWordProgressEntity>,
-        progress: UserProgressEntity?
+        progress: UserProgressEntity?,
+        examAttemptsArr: JSONArray = JSONArray(),
+        examEnrollmentsArr: JSONArray = JSONArray()
     ): String {
         val courseMap = courses.associateBy { it.id }
         val root = JSONObject().apply {
@@ -653,6 +662,8 @@ class SplitDomainBackupHelper(
             })
         }
         root.put("archived_word_progress", archivedArr)
+        root.put("examAttempts", examAttemptsArr)
+        root.put("examEnrollments", examEnrollmentsArr)
 
         return root.toString(2)
     }

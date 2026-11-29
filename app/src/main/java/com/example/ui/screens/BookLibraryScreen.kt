@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -884,14 +885,14 @@ private fun AdminBooksCatalogSheet(
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
                 ) {
                     items(catalogBooks.distinctBy { it.id }, key = { it.id }) { item ->
-                        val isDownloading = item.id in downloadingIds || item.fileId in downloadingIds
+                        val isDownloading = item.id in downloadingIds
                         val isSavedOffline = books.any { b ->
                             AdminVisibilityFilter.matchesCatalogItem(
                                 localId = b.id,
                                 localTitle = b.title,
-                                localSourceRef = b.sourceRef,
-                                localLink = bookLinks[b.id],
-                                remoteItem = item
+                                localRef = b.sourceRef,
+                                linkMeta = bookLinks[b.id],
+                                item = item
                             )
                         }
                         Surface(

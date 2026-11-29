@@ -215,11 +215,15 @@ object ExamCodec {
         // Handle date-time strings by extracting the date part first if needed
         val dateFormats = listOf(
             "yyyy-MM-dd",
+            "yyyy-M-d",
             "dd-MM-yyyy",
             "dd/MM/yyyy",
             "yyyy/MM/dd",
+            "yyyy/M/d",
             "d/M/yyyy",
             "d-M-yyyy",
+            "M/d/yyyy",
+            "M-d-yyyy",
             "dd MMM yyyy",
             "d MMM yyyy",
             "MMM dd, yyyy",
@@ -258,6 +262,16 @@ object ExamCodec {
             return dayBoundsForDate(localCal.time)
         }
         return null
+    }
+
+    /**
+     * Returns calendar days until `examDate` from today's local midnight (0 = today, 1 = tomorrow, <0 = past).
+     */
+    fun daysUntilExamDate(rawDate: String, nowMs: Long = System.currentTimeMillis()): Int? {
+        val (targetStart, _) = parseExamDayBounds(rawDate) ?: return null
+        val (todayStart, _) = dayBoundsForDate(Date(nowMs))
+        val diffMs = targetStart - todayStart
+        return kotlin.math.round(diffMs.toDouble() / (24.0 * 60.0 * 60.0 * 1000.0)).toInt()
     }
 
     private fun dayBoundsForDate(date: Date): Pair<Long, Long> {

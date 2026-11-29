@@ -135,25 +135,18 @@ class MainActivity : ComponentActivity() {
             if (!targetRoute.isNullOrBlank()) {
                 vm?.setRoute(targetRoute)
             }
-            if (incomingIntent?.action == Intent.ACTION_SEND) {
-                val clipText = try {
-                    val clip = incomingIntent.clipData
-                    if (clip != null && clip.itemCount > 0) {
-                        clip.getItemAt(0)?.text?.toString()
-                    } else null
-                } catch (_: Exception) { null }
-                val text = incomingIntent.getStringExtra(Intent.EXTRA_TEXT) ?: clipText
-                if (!text.isNullOrBlank()) {
-                    vm?.setPendingSharedTextOrUrl(text.trim())
-                }
-            }
         } catch (e: Exception) {
-            android.util.Log.e("MainActivity", "Error handling incoming send intent", e)
+            android.util.Log.e("MainActivity", "Error handling incoming navigation intent", e)
         }
     }
 
     override fun onResume() {
         super.onResume()
+        try {
+            memorizerViewModel?.onAppForegrounded()
+        } catch (e: Exception) {
+            android.util.Log.e("MainActivity", "Error refreshing catalog on resume", e)
+        }
         try {
             DailyVocabWidgetProvider.startFrequentTicker(this)
             com.example.widget.ConfusionSetWidgetProvider.startFrequentTicker(this)
@@ -229,8 +222,6 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     val allArticles by viewModel.allArticles.collectAsState()
     val allArticleBookGroups by viewModel.allArticleBookGroups.collectAsState()
     val activeArticle by viewModel.activeArticle.collectAsState()
-    val isSyncingArticles by viewModel.isSyncingArticles.collectAsState()
-    val articleSyncUrl by viewModel.articleSyncUrl.collectAsState()
     val customBackupTreeUri by viewModel.customBackupTreeUri.collectAsState()
     val userProgress by viewModel.userProgress.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
@@ -238,24 +229,13 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     val isFocusMode by viewModel.isFocusMode.collectAsState()
     val isFlipAnimationEnabled by viewModel.isFlipAnimationEnabled.collectAsState()
     val isHapticEnabled by viewModel.isHapticEnabled.collectAsState()
-    val isSyncingDrive by viewModel.isSyncingDrive.collectAsState()
-    val driveSyncUrl by viewModel.driveSyncUrl.collectAsState()
-    val driveSyncSummary by viewModel.driveSyncSummary.collectAsState()
-    val driveCourses by viewModel.driveCourses.collectAsState()
-    val isRefreshingDriveCourses by viewModel.isRefreshingDriveCourses.collectAsState()
-    val driveQBFiles by viewModel.driveQBFiles.collectAsState()
-    val isRefreshingDriveQB by viewModel.isRefreshingDriveQB.collectAsState()
     val downloadingCourseFileIds by viewModel.downloadingCourseFileIds.collectAsState()
-    val qbSyncUrl by viewModel.qbSyncUrl.collectAsState()
-    val isSyncingQB by viewModel.isSyncingQB.collectAsState()
     val selectedCourseIds by viewModel.selectedCourseIds.collectAsState()
     val showOnlyFlagged by viewModel.showOnlyFlagged.collectAsState()
     val allBooks by viewModel.allBooks.collectAsState()
     val allBookBookmarks by viewModel.allBookBookmarks.collectAsState()
     val allBookHighlights by viewModel.allBookHighlights.collectAsState()
     val allBookNotes by viewModel.allBookNotes.collectAsState()
-    val driveBooks by viewModel.driveBooks.collectAsState()
-    val isRefreshingDriveBooks by viewModel.isRefreshingDriveBooks.collectAsState()
     val downloadingBookFileIds by viewModel.downloadingBookFileIds.collectAsState()
     val isImportingBooks by viewModel.isImportingBooks.collectAsState()
     val bookImportStatusText by viewModel.bookImportStatusText.collectAsState()
@@ -268,14 +248,20 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     val pendingPhoneNumber by viewModel.pendingPhoneNumber.collectAsState()
     val isSyncingCloud by viewModel.isSyncingCloud.collectAsState()
     val lastCloudSyncAt by viewModel.lastCloudSyncAt.collectAsState()
-    val isAdminEmailVerified by viewModel.isAdminEmailVerified.collectAsState()
     val googleDriveBackupState by viewModel.googleDriveBackupState.collectAsState()
     val pendingDriveAuthIntent by viewModel.pendingDriveAuthIntent.collectAsState()
     val allExamCourses by viewModel.allExamCourses.collectAsState()
     val allExams by viewModel.allExams.collectAsState()
     val allExamAttempts by viewModel.allExamAttempts.collectAsState()
-    val isImportingExams by viewModel.isImportingExams.collectAsState()
-    val examSyncUrl by viewModel.examSyncUrl.collectAsState()
+    val catalogCourses by viewModel.catalogCourses.collectAsState()
+    val catalogQBFiles by viewModel.catalogQBFiles.collectAsState()
+    val catalogBooks by viewModel.catalogBooks.collectAsState()
+    val catalogArticles by viewModel.catalogArticles.collectAsState()
+    val catalogExamCourses by viewModel.catalogExamCourses.collectAsState()
+    val isRefreshingCatalog by viewModel.isRefreshingCatalog.collectAsState()
+    val catalogLoadError by viewModel.catalogLoadError.collectAsState()
+    val downloadingArticleIds by viewModel.downloadingArticleIds.collectAsState()
+    val enrollingExamCourseIds by viewModel.enrollingExamCourseIds.collectAsState()
     val palette = LocalAppPalette.current
 
     val driveAuthLauncher = rememberLauncherForActivityResult(
@@ -626,15 +612,7 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                         "games", "course_quiz", "question_bank", "confusion_set" -> GamePracticeScreen(
                             questions = allQuestions,
                             courses = allCourses,
-                            activeCourseId = activeCourseId,
-                            driveCourses = driveCourses,
-                            isRefreshingDriveCourses = isRefreshingDriveCourses,
-                            driveQBFiles = driveQBFiles,
-                            isRefreshingDriveQB = isRefreshingDriveQB,
-                            downloadingCourseFileIds = downloadingCourseFileIds,
-                            onRefreshDriveCourses = { viewModel.refreshDriveCoursesList() },
-                            onRefreshDriveQB = { viewModel.refreshDriveQBList() },
-                            onDownloadDriveQB = { item -> viewModel.downloadAndAddDriveQB(item) },
+                            activeCourseId = activeCourseId ?: "all",
                             initialSection = when (currentRoute) {
                                 "course_quiz" -> "course_quiz"
                                 "question_bank" -> "question_bank"
@@ -653,15 +631,16 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             onDeleteQuestionsByBank = { bName ->
                                 viewModel.deleteQuestionsByBankName(bName)
                             },
-                            onRenameBank = { old, new ->
-                                viewModel.renameBank(old, new)
-                            },
-                            onImportQBBytes = { bytes, fileName, clear ->
-                                viewModel.importQuestionBankBytes(bytes, fileName, clear)
-                            },
-                            onAddSampleData = {
-                                viewModel.addSampleData(force = true)
-                            },
+                            catalogQBFiles = catalogQBFiles,
+                            catalogArticles = catalogArticles,
+                            isRefreshingCatalog = isRefreshingCatalog,
+                            catalogLoadError = catalogLoadError,
+                            isUserSignedIn = user != null,
+                            downloadingCourseFileIds = downloadingCourseFileIds,
+                            downloadingArticleIds = downloadingArticleIds,
+                            onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                            onDownloadCatalogQB = { item -> viewModel.downloadCatalogQB(item) },
+                            onDownloadCatalogArticle = { item -> viewModel.downloadCatalogArticle(item) },
                             onBackupQBProgress = { viewModel.backupQbProgress() },
                             onRestoreQBProgress = { bytes -> viewModel.restoreQbProgressBytes(bytes) },
                             articles = allArticles,
@@ -669,18 +648,6 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             words = allWords,
                             bookGroups = allArticleBookGroups,
                             onSelectArticle = { art -> viewModel.setActiveArticle(art) },
-                            onSaveArticle = { title, content, author, id ->
-                                viewModel.saveArticle(title, content, author, id)
-                            },
-                            onSaveParsedArticle = { item ->
-                                viewModel.saveParsedArticle(item)
-                            },
-                            onSaveArticlesBatch = { batch ->
-                                viewModel.saveArticlesBatch(batch)
-                            },
-                            onSaveParsedArticlesBatch = { items ->
-                                viewModel.saveParsedArticlesBatch(items)
-                            },
                             onDeleteArticle = { id -> viewModel.deleteArticle(id) },
                             onRateWord = { id, st -> viewModel.rateWord(id, st) },
                             onSaveBookGroup = { title, subtitle, ids, existingId ->
@@ -706,64 +673,48 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             bookmarks = allBookBookmarks,
                             highlights = allBookHighlights,
                             notes = allBookNotes,
-                            driveBooks = driveBooks,
-                            isRefreshingDriveBooks = isRefreshingDriveBooks,
+                            catalogBooks = catalogBooks,
+                            isRefreshingCatalog = isRefreshingCatalog,
+                            catalogLoadError = catalogLoadError,
+                            isUserSignedIn = user != null,
                             downloadingBookFileIds = downloadingBookFileIds,
                             isImportingBooks = isImportingBooks,
                             bookImportStatusText = bookImportStatusText,
                             observeBookToc = { bId -> viewModel.bookRepository.getTocForBook(bId) },
-                            onImportBookUris = { uris -> viewModel.importBooksFromUris(uris) },
-                            onImportFolderUri = { uri -> viewModel.importBooksFromFolderUri(uri) },
-                            onRefreshDriveBooks = { folderId -> viewModel.refreshDriveBooksList(folderId) },
-                            onDownloadDriveBook = { item -> viewModel.downloadAndAddDriveBook(item) },
-                            onDownloadAllDriveBooks = { viewModel.downloadAllDriveBooks() },
+                            onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                            onDownloadCatalogBook = { item -> viewModel.downloadAndAddCatalogBook(item) },
+                            onDownloadAllCatalogBooks = { viewModel.downloadAllCatalogBooks() },
                             onOpenReader = { bId, page ->
                                 viewModel.openBookInReader(
                                     bookId = bId,
                                     pageNumber = page
                                 )
                             },
-                            onUpdateBookMetadata = { bId, title, author, subject, desc ->
-                                viewModel.updateBookMetadata(bId, title, author, subject, desc)
-                            },
                             onReindexBook = { bId -> viewModel.reindexBook(bId) },
                             onDeleteBook = { book -> viewModel.deleteBook(book) },
                             onBack = { viewModel.navigateBack() }
                         )
                         "article_reader" -> {
-                            val pendingShared by viewModel.pendingSharedTextOrUrl.collectAsState()
                             ArticleReaderScreen(
                                 articles = allArticles,
                                 activeArticle = activeArticle,
                                 words = allWords,
                                 courses = allCourses,
                                 bookGroups = allArticleBookGroups,
-                                isSyncing = isSyncingArticles,
-                                syncUrl = articleSyncUrl,
-                                pendingSharedTextOrUrl = pendingShared,
-                                onClearPendingShared = { viewModel.clearPendingSharedTextOrUrl() },
-                                onSync = { source -> viewModel.syncArticles(source) },
-                                onSetSyncUrl = { url -> viewModel.setArticleSyncUrl(url) },
+                                catalogArticles = catalogArticles,
+                                downloadingArticleIds = downloadingArticleIds,
+                                isRefreshingCatalog = isRefreshingCatalog,
+                                catalogLoadError = catalogLoadError,
+                                isUserSignedIn = user != null,
+                                onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                                onDownloadCatalogArticle = { item -> viewModel.downloadCatalogArticle(item) },
                                 onSelectArticle = { art -> viewModel.setActiveArticle(art) },
-                                onSaveArticle = { title, content, author, id ->
-                                    viewModel.saveArticle(title, content, author, id)
-                                },
-                                onSaveParsedArticle = { item ->
-                                    viewModel.saveParsedArticle(item)
-                                },
-                                onSaveArticlesBatch = { batch ->
-                                    viewModel.saveArticlesBatch(batch)
-                                },
-                                onSaveParsedArticlesBatch = { items ->
-                                    viewModel.saveParsedArticlesBatch(items)
-                                },
                                 onDeleteArticle = { id -> viewModel.deleteArticle(id) },
                                 onRateWord = { id, st -> viewModel.rateWord(id, st) },
                                 onSaveBookGroup = { title, subtitle, ids, existingId ->
                                     viewModel.saveArticleBookGroup(title, subtitle, ids, existingId)
                                 },
                                 onDeleteBookGroup = { id -> viewModel.deleteArticleBookGroup(id) },
-                                onAddSampleData = { viewModel.addSampleData(force = true) },
                                 onBack = { viewModel.navigateBack() }
                             )
                         }
@@ -771,21 +722,15 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             courses = allCourses,
                             activeCourseId = activeCourseId,
                             words = allWords,
-                            isSyncingDrive = isSyncingDrive,
-                            driveSyncUrl = driveSyncUrl,
-                            driveSyncSummary = driveSyncSummary,
-                            driveCourses = driveCourses,
-                            isRefreshingDriveCourses = isRefreshingDriveCourses,
+                            catalogCourses = catalogCourses,
+                            isRefreshingCatalog = isRefreshingCatalog,
+                            catalogLoadError = catalogLoadError,
+                            isUserSignedIn = user != null,
                             downloadingCourseFileIds = downloadingCourseFileIds,
-                            onRefreshDriveCourses = { viewModel.refreshDriveCoursesList() },
-                            onDownloadDriveCourse = { item -> viewModel.downloadAndAddDriveCourse(item) },
+                            onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                            onDownloadCatalogCourse = { item -> viewModel.downloadCatalogCourse(item) },
                             onSelectCourse = { cId -> viewModel.setActiveCourse(cId) },
                             onDeleteCourse = { cId, keepProgress -> viewModel.deleteCourse(cId, keepProgress) },
-                            onUpdateCourse = { cId, title, desc -> viewModel.updateCourse(cId, title, desc) },
-                            onCreateCourse = { title, desc, fileContent, isJson -> viewModel.createCourse(title, desc, fileContent, isJson) },
-                            onSyncFromDrive = { url, preserve -> viewModel.syncCoursesFromDrive(url, preserve) },
-                            onBatchImportFiles = { files, preserve -> viewModel.importMultipleCourseFiles(files, preserve) },
-                            onClearDriveSummary = { viewModel.clearDriveSyncSummary() },
                             onManageWords = { cId ->
                                 viewModel.setActiveCourse(cId)
                                 viewModel.setRoute("settings")
@@ -796,25 +741,17 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             examCourses = allExamCourses,
                             exams = allExams,
                             attempts = allExamAttempts,
-                            isImporting = isImportingExams,
-                            examSyncUrl = examSyncUrl,
+                            catalogExamCourses = catalogExamCourses,
+                            enrollingExamCourseIds = enrollingExamCourseIds,
+                            isRefreshingCatalog = isRefreshingCatalog,
+                            catalogLoadError = catalogLoadError,
+                            isUserSignedIn = user != null,
+                            onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                            onEnrollCatalogCourse = { item -> viewModel.enrollCatalogExamCourse(item) },
                             onLoadQuestions = { examId -> viewModel.loadQuestionsForExam(examId) },
-                            onImportExcelBytes = { bytes, fileName, replace ->
-                                viewModel.importExamsFromBytes(bytes, fileName, replace)
-                            },
-                            onImportFromUrl = { url, replace ->
-                                viewModel.importExamsFromUrl(url, replace)
-                            },
                             onToggleCourseEnrollment = { courseId, enrolled ->
                                 viewModel.toggleExamCourseEnrollment(courseId, enrolled)
                             },
-                            onDeleteCourse = { courseId ->
-                                viewModel.deleteExamCourse(courseId)
-                            },
-                            onUpdateExamStatus = { examId, newStatus ->
-                                viewModel.updateExamStatus(examId, newStatus)
-                            },
-                            onDeleteExam = { examId -> viewModel.deleteExam(examId) },
                             onRecordAttempt = { exam, attempt -> viewModel.recordExamAttempt(exam, attempt) },
                             onLoadExamLeaderboard = { exam -> viewModel.loadExamLeaderboard(exam) },
                             onLoadCourseLeaderboard = { courseId -> viewModel.loadCourseLeaderboard(courseId) },
@@ -831,20 +768,10 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             articles = allArticles,
                             books = allBooks,
                             activeCourseId = activeCourseId,
-                            selectedCourseIds = selectedCourseIds,
                             isDarkTheme = isDarkTheme,
                             isFlipAnimationEnabled = isFlipAnimationEnabled,
                             isFocusMode = isFocusMode,
                             isHapticEnabled = isHapticEnabled,
-                            isSyncingDrive = isSyncingDrive,
-                            isSyncingArticles = isSyncingArticles,
-                            driveSyncUrl = driveSyncUrl,
-                            driveSyncSummary = driveSyncSummary,
-                            driveCourses = driveCourses,
-                            isRefreshingDriveCourses = isRefreshingDriveCourses,
-                            downloadingCourseFileIds = downloadingCourseFileIds,
-                            onRefreshDriveCourses = { viewModel.refreshDriveCoursesList() },
-                            onDownloadDriveCourse = { item -> viewModel.downloadAndAddDriveCourse(item) },
                             initialTab = if (currentRoute == "manage_words") 1 else 0,
                             initialLibrarySection = if (currentRoute == "manage_words") "vocabulary" else "courses",
                             onToggleDarkTheme = { enable -> viewModel.setDarkTheme(enable) },
@@ -863,33 +790,14 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                                 viewModel.updateProfile(name, avatar, targetExam, goal, bio)
                             },
                             onLogout = { viewModel.logout() },
-                            onToggleCourseSelection = { cId -> viewModel.toggleCourseSelection(cId) },
-                            onSelectAllCourses = { viewModel.selectAllCourses() },
-                            onDeselectAllCourses = { viewModel.deselectAllCourses() },
-                            onSyncFromDrive = { url, preserve -> viewModel.syncCoursesFromDrive(url, preserve) },
-                            onSyncCoursesDirect = { viewModel.syncCoursesFromDrive(driveSyncUrl, true) },
-                            onBatchImportFiles = { files, preserve -> viewModel.importMultipleCourseFiles(files, preserve) },
-                            onClearDriveSummary = { viewModel.clearDriveSyncSummary() },
-                            onCreateCourse = { title, desc, fileContent, isJson -> viewModel.createCourse(title, desc, fileContent, isJson) },
                             onSelectCourse = { cId -> viewModel.setActiveCourse(cId) },
                             onDeleteCourse = { cId, keepProgress -> viewModel.deleteCourse(cId, keepProgress) },
-                            onAddWord = { word -> viewModel.addCustomWord(word) },
-                            onUpdateWord = { word -> viewModel.updateWord(word) },
-                            onUpdateCourse = { cId, title, desc -> viewModel.updateCourse(cId, title, desc) },
-                            onDeleteWord = { id -> viewModel.deleteWord(id) },
-                            onDeleteWords = { ids -> viewModel.deleteWords(ids) },
-                            onUpdateGroupForWords = { ids, newGroup -> viewModel.updateGroupForWords(ids, newGroup) },
-                            onMoveWordsToCourse = { ids, newCourseId -> viewModel.moveWordsToCourse(ids, newCourseId) },
                             onUpdateStatusForWords = { ids, newStatus -> viewModel.updateStatusForWords(ids, newStatus) },
                             onReportWord = { id, isReported, reason -> viewModel.reportWord(id, isReported, reason) },
                             onDeleteQuestion = { id -> viewModel.deleteQuestionBankItem(id) },
-                            onUpdateQuestion = { updated -> viewModel.updateQuestionBankItem(updated) },
                             onUpdateQuestionStatus = { qId, status -> viewModel.updateQuestionStatus(qId, status) },
-                            onRenameQuestionBank = { oldName, newName -> viewModel.renameQuestionBank(oldName, newName) },
                             onDeleteQuestionBank = { bankName -> viewModel.deleteQuestionsByBankName(bankName) },
                             onClearAllQB = { viewModel.clearAllQuestionBank() },
-                            onSyncQuestionBankDirect = { viewModel.importQuestionBankFromUrl(qbSyncUrl, false) },
-                            onSyncArticles = { viewModel.syncArticles(articleSyncUrl) },
                             onOpenArticle = { art ->
                                 viewModel.selectArticle(art)
                                 viewModel.setRoute("article_reader")
@@ -903,15 +811,9 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             },
                             onReindexBook = { bId -> viewModel.reindexBook(bId) },
                             onDeleteBook = { bk -> viewModel.deleteBook(bk) },
-                            onImportCourse = { content, isJson, cId, title -> viewModel.importCourseFile(content, isJson, cId, title) },
-                            onImportQB = { content -> viewModel.importQuestionBankFile(content) },
-                            qbSyncUrl = qbSyncUrl,
-                            isSyncingQB = isSyncingQB,
                             isSyncingCloud = isSyncingCloud,
                             lastCloudSyncAt = lastCloudSyncAt,
                             onSyncCloudNow = { viewModel.syncCloudNow(showToast = true) },
-                            onImportQBFromUrl = { url, clearExisting -> viewModel.importQuestionBankFromUrl(url, clearExisting) },
-                            onImportQBBytes = { bytes, fileName, clearExisting -> viewModel.importQuestionBankBytes(bytes, fileName, clearExisting) },
                             onExportQBProgressToUri = { uri -> viewModel.exportQbProgressToUri(uri) },
                             onRestoreQBProgress = { bytes -> viewModel.restoreQbProgressBytes(bytes) },
                             googleDriveBackupState = googleDriveBackupState,
@@ -920,8 +822,7 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             onToggleAutoDriveBackup = { enabled -> viewModel.setAutoDriveBackupEnabled(enabled) },
                             onToggleAutoDriveRestorePrompt = { enabled -> viewModel.setAutoDriveRestorePromptEnabled(enabled) },
                             onBackupToGoogleDriveNow = { viewModel.backupToGoogleDriveNow() },
-                            onCheckRestoreFromGoogleDrive = { viewModel.checkGoogleDriveBackupForRestore() },
-                            onResetData = { viewModel.resetToSample() }
+                            onCheckRestoreFromGoogleDrive = { viewModel.checkGoogleDriveBackupForRestore() }
                         )
                     }
                 }

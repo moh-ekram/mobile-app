@@ -30,6 +30,9 @@ interface CourseDao {
     @Query("UPDATE courses SET title = :newTitle WHERE id = :courseId")
     suspend fun updateCourseTitle(courseId: String, newTitle: String)
 
+    @Query("UPDATE courses SET title = :newTitle, description = :newDesc WHERE id = :courseId")
+    suspend fun updateCourseMetadata(courseId: String, newTitle: String, newDesc: String?)
+
     @Query("DELETE FROM courses")
     suspend fun clearAll()
 }
@@ -236,6 +239,19 @@ interface VocabularyDao {
     @Query("DELETE FROM vocabulary_words WHERE courseId = :courseId")
     suspend fun deleteWordsByCourse(courseId: String)
 
+    @Transaction
+    suspend fun pruneRemovedWordsInCourse(courseId: String, activeWordIds: Set<String>): List<VocabularyWordEntity> {
+        if (activeWordIds.isEmpty()) return emptyList()
+        val existing = getWordsListByCourse(courseId)
+        val toRemove = existing.filter { it.id !in activeWordIds }
+        if (toRemove.isNotEmpty()) {
+            toRemove.map { it.id }.chunked(500).forEach { chunk ->
+                deleteWordsByIds(chunk)
+            }
+        }
+        return toRemove
+    }
+
     @Query(
         """
         UPDATE vocabulary_words
@@ -271,6 +287,9 @@ interface QuestionBankDao {
 
     @Query("SELECT * FROM question_bank_items WHERE bankName = :bankName ORDER BY id ASC")
     fun getQuestionsByBank(bankName: String): Flow<List<QuestionBankEntity>>
+
+    @Query("SELECT * FROM question_bank_items WHERE bankName = :bankName ORDER BY id ASC")
+    suspend fun getQuestionsListByBank(bankName: String): List<QuestionBankEntity>
 
     @Query("SELECT * FROM question_bank_items WHERE id = :id LIMIT 1")
     suspend fun getQuestionById(id: String): QuestionBankEntity?
@@ -345,6 +364,19 @@ interface QuestionBankDao {
 
     @Query("DELETE FROM question_bank_items WHERE id IN (:ids)")
     suspend fun deleteQuestionsByIds(ids: List<String>)
+
+    @Transaction
+    suspend fun pruneRemovedQuestionsInBank(bankName: String, activeIds: Set<String>): Int {
+        if (activeIds.isEmpty()) return 0
+        val existing = getQuestionsListByBank(bankName)
+        val toRemoveIds = existing.filter { it.id !in activeIds }.map { it.id }
+        if (toRemoveIds.isNotEmpty()) {
+            toRemoveIds.chunked(500).forEach { chunk ->
+                deleteQuestionsByIds(chunk)
+            }
+        }
+        return toRemoveIds.size
+    }
 
     @Query(
         """

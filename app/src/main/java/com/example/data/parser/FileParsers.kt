@@ -842,6 +842,8 @@ object FileParsers {
             } else {
                 val obj = JSONObject(jsonStr)
                 if (obj.has("words")) obj.getJSONArray("words")
+                else if (obj.has("items")) obj.getJSONArray("items")
+                else if (obj.has("rows")) obj.getJSONArray("rows")
                 else if (obj.has("courses")) obj.getJSONArray("courses")
                 else JSONArray().put(obj)
             }
@@ -855,11 +857,31 @@ object FileParsers {
             val rawId = item.optString("id", item.optString("Id", ""))
             val normId = ImportNormalization.normalizeId(rawId)
             if (normId.isEmpty()) continue
-            val word = item.optString("word", item.optString("Word", ""))
-            val meaning = item.optString("meaning", item.optString("Meaning", ""))
-            val rawGroup = item.optString("group", item.optString("Group", "")).trim()
+            val p1 = item.optString("place1", item.optString("Place 1", "")).trim()
+            val p2 = item.optString("place2", item.optString("Place 2", "")).trim()
+            val word = item.optString("word", item.optString("Word", p1)).ifBlank { p1 }
+            val meaning = item.optString("meaning", item.optString("Meaning", p2)).ifBlank { p2 }
+            val rawGroup = item.optString("group", item.optString("Group", item.optString("group1", ""))).trim()
             val status = item.optString("status", "unrated")
-            val customPlacesJson = item.optString("customPlacesJson", "").ifBlank { null }
+            var customPlacesJson = item.optString("customPlacesJson", "").ifBlank { null }
+            if (customPlacesJson == null) {
+                val customPlacesObj = item.optJSONObject("customPlaces")
+                if (customPlacesObj != null && customPlacesObj.length() > 0) {
+                    customPlacesJson = customPlacesObj.toString()
+                } else {
+                    val placeMap = linkedMapOf<String, String>()
+                    for (pNum in 1..6) {
+                        val v = item.optString("place$pNum", item.optString("Place $pNum", "")).trim()
+                        if (v.isNotEmpty()) {
+                            val lbl = item.optString("place${pNum}Label", "Place $pNum").trim().ifBlank { "Place $pNum" }
+                            placeMap["Place $pNum: $lbl"] = v
+                        }
+                    }
+                    if (placeMap.isNotEmpty()) {
+                        customPlacesJson = encodeJsonStringMap(placeMap)
+                    }
+                }
+            }
 
             list.add(
                 VocabularyWordEntity(

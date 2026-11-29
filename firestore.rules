@@ -12,7 +12,11 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn()
-        && request.auth.token.email == "mohammad.001ekram@gmail.com"
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          "mohammad.001ekram@gmail.com",
+          "ekram.bhuiyan110@gmail.com"
+        ]
         && request.auth.token.email_verified == true;
     }
 
@@ -129,6 +133,47 @@ service cloud.firestore {
     match /appConfig/{configId} {
       allow read: if isSignedIn();
       allow write: if isAdmin();
+    }
+
+    // Remote Catalogs & Exam Controls managed from Web Admin Console
+    match /contentCatalog/{itemId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /examCourseCatalog/{courseId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /examControls/{examId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Admin CollectionGroup Read Rules for Cross-User Analytics
+    match /{path=**}/courses/{docId} {
+      allow read: if isAdmin();
+    }
+
+    match /{path=**}/words/{docId} {
+      allow read: if isAdmin();
+    }
+
+    match /{path=**}/books/{docId} {
+      allow read: if isAdmin();
+    }
+
+    match /{path=**}/qbProgress/{docId} {
+      allow read: if isAdmin();
+    }
+
+    match /{path=**}/examEnrollments/{docId} {
+      allow read: if isAdmin();
+    }
+
+    match /{path=**}/examAttempts/{docId} {
+      allow read: if isAdmin();
     }
 
     match /{document=**} {

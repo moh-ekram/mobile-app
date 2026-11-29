@@ -214,6 +214,68 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["defaultDailyWordGoal"]
+    },
+    "ContentCatalogItem": {
+      "title": "ContentCatalogItem",
+      "description": "Admin-managed active content entry (course, qb, book, article) synced from Website & Google Drive at /contentCatalog/{docId}",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["course", "qb", "book", "article"] },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "author": { "type": "string" },
+        "subject": { "type": "string" },
+        "driveUrl": { "type": "string" },
+        "driveFileId": { "type": "string" },
+        "fileFormat": { "type": "string" },
+        "inlineContent": { "type": "string" },
+        "parsedJson": { "type": "string" },
+        "contentHash": { "type": "string" },
+        "revision": { "type": "integer" },
+        "driveModifiedTime": { "type": "string" },
+        "itemCount": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["type", "title", "isActive"]
+    },
+    "ExamCourseCatalogItem": {
+      "title": "ExamCourseCatalogItem",
+      "description": "Admin-managed active exam course bundle synced from Website & Google Drive at /examCourseCatalog/{docId}",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "driveUrl": { "type": "string" },
+        "driveFileId": { "type": "string" },
+        "fileFormat": { "type": "string" },
+        "parsedJson": { "type": "string" },
+        "contentHash": { "type": "string" },
+        "revision": { "type": "integer" },
+        "driveModifiedTime": { "type": "string" },
+        "examCount": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["title", "isActive"]
+    },
+    "ExamControlItem": {
+      "title": "ExamControlItem",
+      "description": "Per-exam live visibility and schedule control managed by Admin Website at /examControls/{docId}",
+      "type": "object",
+      "properties": {
+        "examId": { "type": "string" },
+        "examCourseId": { "type": "string" },
+        "courseId": { "type": "string" },
+        "title": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["scheduled", "running", "archived", "active", "inactive", "disabled", "hidden"] },
+        "runningDate": { "type": "integer" },
+        "examDate": { "type": "integer" },
+        "durationMinutes": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["examId", "isActive"]
     }
   },
   "firestore": {
@@ -264,6 +326,18 @@
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/GlobalAppConfig" },
       "description": "Global application defaults controlled by verified primary admin"
+    },
+    "/contentCatalog/{docId}": {
+      "schema": { "$ref": "#/entities/ContentCatalogItem" },
+      "description": "Admin-managed active content items synced from Website and Google Drive"
+    },
+    "/examCourseCatalog/{docId}": {
+      "schema": { "$ref": "#/entities/ExamCourseCatalogItem" },
+      "description": "Admin-managed active exam course bundles synced from Website and Google Drive"
+    },
+    "/examControls/{docId}": {
+      "schema": { "$ref": "#/entities/ExamControlItem" },
+      "description": "Per-exam live visibility, title, date, and duration overrides"
     }
   }
 }

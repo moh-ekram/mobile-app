@@ -1374,14 +1374,14 @@ private fun QuestionBankCatalogModal(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(catalogQBFiles.distinctBy { it.id }, key = { "modal_qb_${it.id}" }) { item ->
-                                val isDownloading = item.id in downloadingCourseFileIds || item.fileId in downloadingCourseFileIds
+                                val isDownloading = item.id in downloadingCourseFileIds
                                 val matchedEntry = banksMap.entries.firstOrNull { (bankName, _) ->
                                     AdminVisibilityFilter.matchesCatalogItem(
                                         localId = bankName,
                                         localTitle = bankName,
-                                        localSourceRef = "",
-                                        localLink = qbLinks[bankName],
-                                        remoteItem = item
+                                        localRef = "",
+                                        linkMeta = qbLinks[bankName],
+                                        item = item
                                     )
                                 }
                                 val isAlreadyAdded = matchedEntry != null

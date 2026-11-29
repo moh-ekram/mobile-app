@@ -36,6 +36,10 @@ class BookRepository(
     val allHighlights: Flow<List<BookHighlightEntity>> = bookDao.getAllHighlights()
     val allNotes: Flow<List<BookNoteEntity>> = bookDao.getAllNotes()
 
+    suspend fun getAllBooksList(): List<BookEntity> = withContext(Dispatchers.IO) {
+        bookDao.getAllBooksList()
+    }
+
     fun observeBook(bookId: String): Flow<BookEntity?> = bookDao.observeBookById(bookId)
     fun getPagesForBook(bookId: String): Flow<List<BookPageEntity>> = bookDao.getPagesForBook(bookId)
     fun getTocForBook(bookId: String): Flow<List<BookTocEntity>> = bookDao.getTocForBook(bookId)
@@ -157,12 +161,25 @@ class BookRepository(
         }
     }
 
+    data class CatalogBookSyncOutcome(
+        val book: BookEntity,
+        val contentSha256: String,
+        val reindexed: Boolean
+    )
+
     suspend fun downloadAndImportCatalogBook(
         item: com.example.data.firebase.RemoteCatalogItem
-    ): Result<BookEntity> = withContext(Dispatchers.IO) {
+    ): Result<BookEntity> = downloadAndSyncCatalogBook(item).map { it.book }
+
+    suspend fun downloadAndSyncCatalogBook(
+        item: com.example.data.firebase.RemoteCatalogItem,
+        existingBookIdOverride: String? = null,
+        knownContentSha256: String? = null
+    ): Result<CatalogBookSyncOutcome> = withContext(Dispatchers.IO) {
         try {
             val sourceRef = "catalog:${item.id}"
-            val existing = bookDao.getBookBySourceRef(sourceRef)
+            val existing = existingBookIdOverride?.let { bookDao.getBookById(it) }
+                ?: bookDao.getBookBySourceRef(sourceRef)
                 ?: item.driveFileId.takeIf { it.isNotBlank() }?.let { bookDao.getBookBySourceRef("drive:$it") }
             val preferredTitle = item.fileName.ifBlank { item.title }
             val downloaded = GoogleDriveSyncService.downloadSingleBookFromUrlOrId(
@@ -170,6 +187,38 @@ class BookRepository(
                 driveFileId = item.driveFileId,
                 preferredTitle = preferredTitle
             )
+            val bytesHash = GoogleDriveSyncService.sha256Hex(downloaded.bytes)
+            val desiredTitle = item.title.ifBlank { existing?.title ?: "Untitled Book" }
+
+            if (existing != null && !knownContentSha256.isNullOrBlank() && bytesHash == knownContentSha256 && existing.indexStatus == "ready") {
+                val desiredAuthor = item.author.ifBlank { existing.author }
+                val desiredSubject = item.groupName.ifBlank { existing.subject }
+                val desiredDesc = item.subtitle.ifBlank { existing.description }
+                val metadataChanged = existing.title != desiredTitle ||
+                    existing.author != desiredAuthor ||
+                    existing.subject != desiredSubject ||
+                    existing.description != desiredDesc ||
+                    existing.sourceRef != sourceRef
+                if (metadataChanged) {
+                    val updatedMeta = existing.copy(
+                        title = desiredTitle,
+                        author = desiredAuthor,
+                        subject = desiredSubject,
+                        description = desiredDesc,
+                        sourceType = "catalog",
+                        sourceRef = sourceRef
+                    )
+                    bookDao.updateBook(updatedMeta)
+                    BookFtsHelper.updateBookTitleInIndex(database.openHelper.writableDatabase, updatedMeta.id, desiredTitle)
+                    return@withContext Result.success(
+                        CatalogBookSyncOutcome(updatedMeta, bytesHash, reindexed = false)
+                    )
+                }
+                return@withContext Result.success(
+                    CatalogBookSyncOutcome(existing, bytesHash, reindexed = false)
+                )
+            }
+
             val result = importBookFromBytes(
                 fileName = downloaded.fileName,
                 bytes = downloaded.bytes,
@@ -178,23 +227,32 @@ class BookRepository(
                 existingBookId = existing?.id
             )
             result.map { saved ->
-                if (item.title.isNotBlank() && saved.title != item.title) {
+                val targetAuthor = item.author.ifBlank { saved.author }
+                val targetSubject = item.groupName.ifBlank { saved.subject }
+                val targetDesc = item.subtitle.ifBlank { saved.description }
+                val finalBook = if (
+                    (item.title.isNotBlank() && saved.title != item.title) ||
+                    saved.author != targetAuthor ||
+                    saved.subject != targetSubject ||
+                    saved.description != targetDesc
+                ) {
                     updateBookMetadata(
                         bookId = saved.id,
-                        title = item.title,
-                        author = item.author.ifBlank { saved.author },
-                        subject = item.groupName.ifBlank { saved.subject },
-                        description = item.subtitle.ifBlank { saved.description }
+                        title = item.title.ifBlank { saved.title },
+                        author = targetAuthor,
+                        subject = targetSubject,
+                        description = targetDesc
                     )
                     saved.copy(
-                        title = item.title,
-                        author = item.author.ifBlank { saved.author },
-                        subject = item.groupName.ifBlank { saved.subject },
-                        description = item.subtitle.ifBlank { saved.description }
+                        title = item.title.ifBlank { saved.title },
+                        author = targetAuthor,
+                        subject = targetSubject,
+                        description = targetDesc
                     )
                 } else {
                     saved
                 }
+                CatalogBookSyncOutcome(finalBook, bytesHash, reindexed = true)
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -217,29 +275,49 @@ class BookRepository(
                 return@withContext Result.failure(IllegalArgumentException("Unsupported format. Only MS Word (.docx, .doc, .rtf) eBooks are supported."))
             }
 
-            val bookId = existingBookId ?: ("book_" + UUID.randomUUID().toString().replace("-", "").take(12))
+            val existing = existingBookId?.let { bookDao.getBookById(it) }
+            val bookId = existing?.id ?: existingBookId ?: ("book_" + UUID.randomUUID().toString().replace("-", "").take(12))
             val cleanBaseTitle = fileName.substringBeforeLast(".").replace("_", " ").trim().ifBlank { "Untitled Book" }
             val ext = format.lowercase().ifBlank { "docx" }
             val targetFile = File(booksDirectory, "$bookId.$ext")
             targetFile.writeBytes(bytes)
 
             val now = System.currentTimeMillis()
-            val placeholder = BookEntity(
-                id = bookId,
-                title = cleanBaseTitle,
-                format = format.ifBlank { "DOCX" },
-                fileName = fileName,
-                localFilePath = targetFile.absolutePath,
-                sourceType = sourceType,
-                sourceRef = sourceRef,
-                fileSizeBytes = targetFile.length(),
-                totalPages = 0,
-                lastReadPage = 1,
-                indexStatus = "indexing",
-                importedAt = now,
-                lastOpenedAt = now
-            )
-            bookDao.insertBook(placeholder)
+            val placeholder = if (existing != null) {
+                existing.copy(
+                    title = existing.title.ifBlank { cleanBaseTitle },
+                    format = format.ifBlank { existing.format },
+                    fileName = fileName,
+                    localFilePath = targetFile.absolutePath,
+                    sourceType = sourceType,
+                    sourceRef = sourceRef.ifBlank { existing.sourceRef },
+                    fileSizeBytes = targetFile.length(),
+                    indexStatus = "indexing",
+                    indexError = null
+                )
+            } else {
+                BookEntity(
+                    id = bookId,
+                    title = cleanBaseTitle,
+                    format = format.ifBlank { "DOCX" },
+                    fileName = fileName,
+                    localFilePath = targetFile.absolutePath,
+                    sourceType = sourceType,
+                    sourceRef = sourceRef,
+                    fileSizeBytes = targetFile.length(),
+                    totalPages = 0,
+                    lastReadPage = 1,
+                    indexStatus = "indexing",
+                    importedAt = now,
+                    lastOpenedAt = now
+                )
+            }
+            // IMPORTANT: Use updateBook for existing books so OnConflictStrategy.REPLACE does NOT delete & CASCADE-wipe bookmarks, highlights, or notes!
+            if (existing != null) {
+                bookDao.updateBook(placeholder)
+            } else {
+                bookDao.insertBook(placeholder)
+            }
 
             return@withContext parseAndIndexInternal(placeholder, cleanBaseTitle)
         } catch (e: Exception) {
@@ -286,7 +364,12 @@ class BookRepository(
                 indexError = null
             )
 
-            bookDao.insertBook(updatedBook)
+            // Update existing row in-place to preserve ForeignKey children (bookmarks, highlights, notes)
+            if (bookDao.getBookById(updatedBook.id) != null) {
+                bookDao.updateBook(updatedBook)
+            } else {
+                bookDao.insertBook(updatedBook)
+            }
             bookDao.deletePagesForBook(updatedBook.id)
             bookDao.insertPages(parsed.pages)
             bookDao.deleteTocForBook(updatedBook.id)

@@ -41,6 +41,31 @@ data class CourseSyncDetail(
     val totalWords: Int
 )
 
+data class CatalogCourseSyncOutcome(
+    val detail: CourseSyncDetail,
+    val contentSha256: String,
+    val updated: Boolean
+)
+
+data class CatalogQbSyncOutcome(
+    val bankName: String,
+    val questionCount: Int,
+    val contentSha256: String,
+    val updated: Boolean
+)
+
+data class CatalogArticleSyncOutcome(
+    val article: ArticleEntity,
+    val contentSha256: String,
+    val updated: Boolean
+)
+
+data class CatalogExamSyncOutcome(
+    val result: ExamExcelImportResult,
+    val contentSha256: String,
+    val updated: Boolean
+)
+
 data class DriveSyncSummary(
     val totalCourses: Int,
     val totalUpdatedWords: Int,
@@ -77,6 +102,26 @@ class MemorizerRepository(
 
     suspend fun getQuestionsForExamList(examId: String): List<ExamQuestionEntity> = withContext(Dispatchers.IO) {
         database.examDao().getQuestionsForExamList(examId)
+    }
+
+    suspend fun getAllCoursesList(): List<CourseEntity> = withContext(Dispatchers.IO) {
+        database.courseDao().getAllCoursesList()
+    }
+
+    suspend fun getDistinctQbBankNamesList(): List<String> = withContext(Dispatchers.IO) {
+        database.questionBankDao().getDistinctBankNamesList()
+    }
+
+    suspend fun getAllArticlesList(): List<ArticleEntity> = withContext(Dispatchers.IO) {
+        database.articleDao().getAllArticlesList()
+    }
+
+    suspend fun getAllExamCoursesList(): List<ExamCourseEntity> = withContext(Dispatchers.IO) {
+        database.examDao().getAllExamCoursesList()
+    }
+
+    suspend fun getExamsByCourseIdList(courseId: String): List<ExamEntity> = withContext(Dispatchers.IO) {
+        database.examDao().getExamsByCourseIdList(courseId)
     }
 
     fun getWordsForCourse(courseId: String): Flow<List<VocabularyWordEntity>> =
@@ -670,20 +715,201 @@ class MemorizerRepository(
         item: com.example.data.firebase.RemoteCatalogItem,
         preserveProgress: Boolean = true,
         userId: String = "1235"
-    ): Result<CourseSyncDetail> = withContext(Dispatchers.IO) {
+    ): Result<CourseSyncDetail> = syncCatalogCourseItem(
+        item = item,
+        preserveProgress = preserveProgress,
+        userId = userId
+    ).map { it.detail }
+
+    suspend fun syncCatalogCourseItem(
+        item: com.example.data.firebase.RemoteCatalogItem,
+        preserveProgress: Boolean = true,
+        userId: String = "1235",
+        existingCourseIdOverride: String? = null,
+        knownContentSha256: String? = null
+    ): Result<CatalogCourseSyncOutcome> = withContext(Dispatchers.IO) {
         try {
             val preferredFileName = item.fileName.ifBlank { item.title }
-            val target = item.effectiveDownloadTarget()
-            val downloaded = GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(target, preferredFileName)
-            val fileInput = LocalCourseFileInput(downloaded.fileName, downloaded.bytes)
-            val res = processDownloadedOrBatchFiles(listOf(fileInput), preserveProgress, userId)
-            if (res.isSuccess) {
-                val detail = res.getOrNull()?.courseDetails?.firstOrNull()
-                    ?: return@withContext Result.failure(Exception("No vocabulary rows found in '${item.title}'."))
-                Result.success(detail)
-            } else {
-                Result.failure(res.exceptionOrNull() ?: Exception("Failed to download '${item.title}'."))
+            val desiredTitle = item.title.ifBlank {
+                preferredFileName.substringBeforeLast(".")
+                    .replace("_", " ")
+                    .replace("-", " ")
+                    .trim()
+                    .ifBlank { "Imported Course" }
             }
+
+            val existingCourses = database.courseDao().getAllCoursesList()
+            val existingCourse = existingCourseIdOverride?.let { ovId ->
+                existingCourses.firstOrNull { it.id == ovId } ?: database.courseDao().getCourseById(ovId)
+            } ?: existingCourses.firstOrNull {
+                it.id == item.id ||
+                    it.id == "course_${item.id}" ||
+                    com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(it.title) ==
+                    com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(desiredTitle)
+            }
+
+            val courseId = existingCourse?.id ?: run {
+                val safeSlug = item.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+                val candidate = if (safeSlug.isNotBlank()) "cat_c_$safeSlug" else "c_${UUID.randomUUID().toString().take(8)}"
+                if (database.courseDao().getCourseById(candidate) == null) candidate else "c_${UUID.randomUUID().toString().take(8)}"
+            }
+            val desiredDesc = item.subtitle.ifBlank { existingCourse?.description ?: "" }.ifBlank { null }
+
+            val target = item.effectiveDownloadTarget()
+            val downloaded = if (item.parsedJson.isNotBlank() || (item.inlineContent.isNotBlank() && target.isBlank())) {
+                null
+            } else {
+                GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(target, preferredFileName)
+            }
+
+            val payloadSha256 = when {
+                item.parsedJson.isNotBlank() -> GoogleDriveSyncService.sha256Hex(item.parsedJson)
+                downloaded != null -> GoogleDriveSyncService.sha256Hex(downloaded.bytes)
+                else -> GoogleDriveSyncService.sha256Hex(item.inlineContent)
+            }
+
+            if (existingCourse != null && !knownContentSha256.isNullOrBlank() && payloadSha256 == knownContentSha256) {
+                val existingWords = database.vocabularyDao().getWordsListByCourse(courseId)
+                if (existingWords.isNotEmpty()) {
+                    val metaChanged = existingCourse.title != desiredTitle || existingCourse.description != desiredDesc
+                    if (metaChanged) {
+                        database.courseDao().updateCourseMetadata(courseId, desiredTitle, desiredDesc)
+                    }
+                    return@withContext Result.success(
+                        CatalogCourseSyncOutcome(
+                            detail = CourseSyncDetail(
+                                courseId = courseId,
+                                courseTitle = desiredTitle,
+                                updatedCount = 0,
+                                newCount = 0,
+                                totalWords = existingWords.size
+                            ),
+                            contentSha256 = payloadSha256,
+                            updated = metaChanged
+                        )
+                    )
+                }
+            }
+
+            var headersJsonUpdate: String? = null
+            val rawWords: List<VocabularyWordEntity> = when {
+                item.parsedJson.isNotBlank() -> {
+                    val jsonTrimmed = item.parsedJson.trim()
+                    if (jsonTrimmed.startsWith("[") || jsonTrimmed.startsWith("{")) {
+                        FileParsers.parseJsonCourse(jsonTrimmed, courseId)
+                    } else {
+                        val h = FileParsers.extractHeaders(jsonTrimmed)
+                        if (h.isNotEmpty()) headersJsonUpdate = org.json.JSONArray(h).toString()
+                        FileParsers.parseCourseCsv(jsonTrimmed, courseId)
+                    }
+                }
+                downloaded == null -> {
+                    val raw = item.inlineContent.trim()
+                    if (raw.startsWith("[") || raw.startsWith("{")) {
+                        FileParsers.parseJsonCourse(raw, courseId)
+                    } else {
+                        val h = FileParsers.extractHeaders(raw)
+                        if (h.isNotEmpty()) headersJsonUpdate = org.json.JSONArray(h).toString()
+                        FileParsers.parseCourseCsv(raw, courseId)
+                    }
+                }
+                downloaded.isExcel -> {
+                    val sheets = FileParsers.parseMultiSheetXlsx(ByteArrayInputStream(downloaded.bytes))
+                    sheets.flatMap { sheet ->
+                        FileParsers.parseCourseRows(sheet.rows, courseId, defaultGroupName = sheet.sheetName)
+                    }
+                }
+                downloaded.isJson -> {
+                    FileParsers.parseJsonCourse(String(downloaded.bytes, Charsets.UTF_8), courseId)
+                }
+                else -> {
+                    val csvStr = String(downloaded.bytes, Charsets.UTF_8)
+                    val h = FileParsers.extractHeaders(csvStr)
+                    if (h.isNotEmpty()) headersJsonUpdate = org.json.JSONArray(h).toString()
+                    FileParsers.parseCourseCsv(csvStr, courseId)
+                }
+            }.map { it.copy(courseId = courseId) }
+
+            if (rawWords.isEmpty()) {
+                return@withContext Result.failure(Exception("No vocabulary rows found in '${item.title}'."))
+            }
+
+            if (existingCourse == null) {
+                database.courseDao().insertCourse(
+                    CourseEntity(
+                        id = courseId,
+                        title = desiredTitle,
+                        description = desiredDesc,
+                        columnHeadersJson = headersJsonUpdate
+                    )
+                )
+            } else {
+                database.courseDao().insertCourse(
+                    existingCourse.copy(
+                        title = desiredTitle,
+                        description = desiredDesc,
+                        columnHeadersJson = headersJsonUpdate ?: existingCourse.columnHeadersJson
+                    )
+                )
+            }
+
+            val progressAppliedWords = applySavedProgressFromBackupFiles(rawWords)
+            val (updated, inserted) = if (preserveProgress) {
+                database.vocabularyDao().safeUpsertWordsPreservingProgress(progressAppliedWords)
+            } else {
+                database.vocabularyDao().insertWords(progressAppliedWords)
+                Pair(0, progressAppliedWords.size)
+            }
+
+            // Preserve user progress of any removed rows before pruning them from the active course
+            val activeWordIds = progressAppliedWords.map { it.id }.toSet()
+            val currentCourseWords = database.vocabularyDao().getWordsListByCourse(courseId)
+            val removedWithProgress = currentCourseWords.filter { w ->
+                w.id !in activeWordIds && (
+                    (w.status.isNotBlank() && w.status != "unrated") ||
+                        w.timesReviewed > 0 ||
+                        w.quizCorrectCount > 0 ||
+                        w.quizIncorrectCount > 0 ||
+                        w.isReported
+                    )
+            }
+            if (removedWithProgress.isNotEmpty()) {
+                database.archivedWordProgressDao().insertAll(
+                    removedWithProgress.map { w ->
+                        ArchivedWordProgressEntity(
+                            id = "${courseId}_${w.id}",
+                            originalId = w.id,
+                            word = w.word,
+                            normalizedWord = w.word.lowercase().trim(),
+                            courseId = courseId,
+                            status = w.status,
+                            timesReviewed = w.timesReviewed,
+                            lastReviewedAt = w.lastReviewedAt,
+                            isReported = w.isReported,
+                            reportReason = w.reportReason,
+                            lastQuizStatus = w.lastQuizStatus,
+                            quizCorrectCount = w.quizCorrectCount,
+                            quizIncorrectCount = w.quizIncorrectCount
+                        )
+                    }
+                )
+            }
+            database.vocabularyDao().pruneRemovedWordsInCourse(courseId, activeWordIds)
+            refreshProgressAndSync(userId)
+
+            Result.success(
+                CatalogCourseSyncOutcome(
+                    detail = CourseSyncDetail(
+                        courseId = courseId,
+                        courseTitle = desiredTitle,
+                        updatedCount = updated,
+                        newCount = inserted,
+                        totalWords = progressAppliedWords.size
+                    ),
+                    contentSha256 = payloadSha256,
+                    updated = true
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -691,16 +917,74 @@ class MemorizerRepository(
 
     suspend fun importCatalogQuestionBankItem(
         item: com.example.data.firebase.RemoteCatalogItem
-    ): Result<Pair<String, Int>> = withContext(Dispatchers.IO) {
+    ): Result<Pair<String, Int>> = syncCatalogQuestionBankItem(item).map { it.bankName to it.questionCount }
+
+    suspend fun syncCatalogQuestionBankItem(
+        item: com.example.data.firebase.RemoteCatalogItem,
+        existingBankNameOverride: String? = null,
+        knownContentSha256: String? = null
+    ): Result<CatalogQbSyncOutcome> = withContext(Dispatchers.IO) {
         try {
             val preferredFileName = item.fileName.ifBlank { item.title }
+            val fallbackBankTitle = item.title.ifBlank {
+                preferredFileName.substringBeforeLast(".")
+                    .replace("_", " ")
+                    .replace("-", " ")
+                    .trim()
+                    .ifBlank { "General QB" }
+            }
             val target = item.effectiveDownloadTarget()
-            val downloaded = GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(target, preferredFileName)
-            val parsedItems = FileParsers.parseQuestionBankFromBytes(downloaded.bytes, downloaded.fileName)
-            if (parsedItems.isEmpty()) {
+            val downloaded = if (item.parsedJson.isNotBlank() || (item.inlineContent.isNotBlank() && target.isBlank())) {
+                null
+            } else {
+                GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(target, preferredFileName)
+            }
+
+            val payloadSha256 = when {
+                item.parsedJson.isNotBlank() -> GoogleDriveSyncService.sha256Hex(item.parsedJson)
+                downloaded != null -> GoogleDriveSyncService.sha256Hex(downloaded.bytes)
+                else -> GoogleDriveSyncService.sha256Hex(item.inlineContent)
+            }
+
+            if (existingBankNameOverride != null && !knownContentSha256.isNullOrBlank() && payloadSha256 == knownContentSha256) {
+                val targetBankOnRename = item.title.trim().ifBlank { existingBankNameOverride }
+                val existingList = database.questionBankDao().getQuestionsListByBank(existingBankNameOverride)
+                if (existingList.isNotEmpty()) {
+                    var renamed = false
+                    if (existingBankNameOverride != targetBankOnRename) {
+                        database.questionBankDao().renameBank(existingBankNameOverride, targetBankOnRename)
+                        renamed = true
+                    }
+                    return@withContext Result.success(
+                        CatalogQbSyncOutcome(
+                            bankName = targetBankOnRename,
+                            questionCount = existingList.size,
+                            contentSha256 = payloadSha256,
+                            updated = renamed
+                        )
+                    )
+                }
+            }
+
+            val parsedRaw = when {
+                item.parsedJson.isNotBlank() -> FileParsers.parseQuestionBankAny(item.parsedJson, fallbackBankTitle)
+                downloaded != null -> FileParsers.parseQuestionBankFromBytes(downloaded.bytes, downloaded.fileName)
+                else -> FileParsers.parseQuestionBankAny(item.inlineContent, fallbackBankTitle)
+            }
+
+            if (parsedRaw.isEmpty()) {
                 return@withContext Result.failure(Exception("No valid Question Bank questions found in '${item.title}'."))
             }
-            val targetBank = parsedItems.firstOrNull()?.bankName?.ifBlank { null } ?: item.title
+
+            val targetBank = item.title.trim().ifBlank {
+                parsedRaw.firstOrNull()?.bankName?.ifBlank { null } ?: "General QB"
+            }
+            if (existingBankNameOverride != null && existingBankNameOverride != targetBank) {
+                database.questionBankDao().renameBank(existingBankNameOverride, targetBank)
+            }
+
+            val parsedItems = parsedRaw.map { it.copy(bankName = targetBank) }
+
             val existingQuestions = database.questionBankDao().getAllQuestionsList()
             val existingProgMap = existingQuestions.associate {
                 it.id to QbProgressRecord(it.id, it.status, it.timesAnswered, it.lastAnsweredAt, it.bankName)
@@ -709,8 +993,17 @@ class MemorizerRepository(
             val combinedProgMap = savedProgressMap + existingProgMap
 
             database.questionBankDao().insertOrMergeQuestions(parsedItems, combinedProgMap)
+            database.questionBankDao().pruneRemovedQuestionsInBank(targetBank, parsedItems.map { it.id }.toSet())
             backupManager.saveQbProgressBackupFile()
-            Result.success(targetBank to parsedItems.size)
+
+            Result.success(
+                CatalogQbSyncOutcome(
+                    bankName = targetBank,
+                    questionCount = parsedItems.size,
+                    contentSha256 = payloadSha256,
+                    updated = true
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -718,7 +1011,13 @@ class MemorizerRepository(
 
     suspend fun importCatalogArticleItem(
         item: com.example.data.firebase.RemoteCatalogItem
-    ): Result<ArticleEntity> = withContext(Dispatchers.IO) {
+    ): Result<ArticleEntity> = syncCatalogArticleItem(item, clearDeletedMark = true).map { it.article }
+
+    suspend fun syncCatalogArticleItem(
+        item: com.example.data.firebase.RemoteCatalogItem,
+        knownContentSha256: String? = null,
+        clearDeletedMark: Boolean = false
+    ): Result<CatalogArticleSyncOutcome> = withContext(Dispatchers.IO) {
         try {
             val cleanId = "cat_art_" + item.id.replace("/", "_").replace("..", "_").take(80)
             val existing = database.articleDao().getArticleById(cleanId)
@@ -790,9 +1089,29 @@ class MemorizerRepository(
                     coverImageUrl = parsedItem.coverImageUrl
                 )
             }
-            database.deletedArticleDao().removeDeleted(resolvedArticle.title.trim().lowercase())
+            val contentHash = GoogleDriveSyncService.sha256Hex(
+                "${resolvedArticle.title}|${resolvedArticle.author}|${resolvedArticle.websiteName}|${resolvedArticle.courseId}|${resolvedArticle.content}"
+            )
+            if (existing != null && !knownContentSha256.isNullOrBlank() && contentHash == knownContentSha256) {
+                return@withContext Result.success(
+                    CatalogArticleSyncOutcome(
+                        article = existing,
+                        contentSha256 = contentHash,
+                        updated = false
+                    )
+                )
+            }
+            if (clearDeletedMark) {
+                database.deletedArticleDao().removeDeleted(resolvedArticle.title.trim().lowercase())
+            }
             database.articleDao().insertArticle(resolvedArticle)
-            Result.success(resolvedArticle)
+            Result.success(
+                CatalogArticleSyncOutcome(
+                    article = resolvedArticle,
+                    contentSha256 = contentHash,
+                    updated = true
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -801,64 +1120,207 @@ class MemorizerRepository(
     suspend fun importCatalogExamCourseItem(
         item: com.example.data.firebase.RemoteExamCourseItem,
         enroll: Boolean = true
-    ): Result<ExamExcelImportResult> = withContext(Dispatchers.IO) {
+    ): Result<ExamExcelImportResult> = syncCatalogExamCourseItem(
+        item = item,
+        enroll = enroll
+    ).map { it.result }
+
+    suspend fun syncCatalogExamCourseItem(
+        item: com.example.data.firebase.RemoteExamCourseItem,
+        enroll: Boolean? = true,
+        existingCourseIdOverride: String? = null,
+        knownContentSha256: String? = null
+    ): Result<CatalogExamSyncOutcome> = withContext(Dispatchers.IO) {
         try {
             val target = item.effectiveDownloadTarget()
-            if (target.isBlank()) {
+            if (target.isBlank() && item.parsedJson.isBlank()) {
+                val resolvedId = existingCourseIdOverride ?: item.id
+                val existing = database.examDao().getExamCourseById(resolvedId)
                 val courseEntity = ExamCourseEntity(
-                    id = item.id,
+                    id = resolvedId,
                     title = item.title,
                     subtitle = item.subtitle,
                     description = item.description,
-                    isEnrolled = enroll,
+                    isEnrolled = enroll ?: existing?.isEnrolled ?: false,
                     sourceUrl = "catalog:${item.id}",
                     sourceFileName = item.fileName
                 )
                 database.examDao().upsertExamCoursePreservingEnrollment(courseEntity, forceEnrolled = enroll)
+                val metaHash = GoogleDriveSyncService.sha256Hex("${item.title}|${item.subtitle}|${item.description}")
                 return@withContext Result.success(
-                    ExamExcelImportResult(
-                        courses = listOf(courseEntity),
-                        exams = emptyList(),
-                        totalQuestions = 0,
-                        skippedRows = 0,
-                        warnings = emptyList()
+                    CatalogExamSyncOutcome(
+                        result = ExamExcelImportResult(
+                            courses = listOf(courseEntity),
+                            exams = emptyList(),
+                            totalQuestions = 0,
+                            skippedRows = 0,
+                            warnings = emptyList()
+                        ),
+                        contentSha256 = metaHash,
+                        updated = existing == null || existing.title != courseEntity.title || existing.description != courseEntity.description
                     )
                 )
             }
-            val downloaded = GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(
-                urlOrId = target,
-                preferredTitle = item.fileName.ifBlank { item.title }
-            )
-            val parsed = ExamExcelParser.parseFromBytes(downloaded.bytes, downloaded.fileName)
-            val resolvedCourses = mutableListOf<ExamCourseEntity>()
-            val existingCourses = database.examDao().getAllExamCoursesList()
-            for (course in parsed.courses) {
-                val enriched = course.copy(
-                    sourceUrl = course.sourceUrl.ifBlank { target.ifBlank { "catalog:${item.id}" } },
-                    isEnrolled = enroll
+
+            val downloaded = if (item.parsedJson.isNotBlank()) {
+                null
+            } else {
+                GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(
+                    urlOrId = target,
+                    preferredTitle = item.fileName.ifBlank { item.title }
                 )
-                database.examDao().upsertExamCoursePreservingEnrollment(enriched, forceEnrolled = enroll)
+            }
+            val payloadSha256 = if (item.parsedJson.isNotBlank()) {
+                GoogleDriveSyncService.sha256Hex(item.parsedJson)
+            } else {
+                GoogleDriveSyncService.sha256Hex(downloaded!!.bytes)
+            }
+
+            val existingCourses = database.examDao().getAllExamCoursesList()
+            val matchedExisting = existingCourseIdOverride?.let { ov ->
+                existingCourses.firstOrNull { it.id == ov } ?: database.examDao().getExamCourseById(ov)
+            } ?: existingCourses.firstOrNull {
+                com.example.data.firebase.AdminVisibilityFilter.matchesExamCourse(it, null, item)
+            }
+
+            if (matchedExisting != null && !knownContentSha256.isNullOrBlank() && payloadSha256 == knownContentSha256) {
+                val existingExams = database.examDao().getExamsByCourseIdList(matchedExisting.id)
+                if (existingExams.isNotEmpty()) {
+                    val desiredTitle = item.title.ifBlank { matchedExisting.title }
+                    val desiredSubtitle = item.subtitle.ifBlank { matchedExisting.subtitle }
+                    val desiredDesc = item.description.ifBlank { matchedExisting.description }
+                    val metaChanged = matchedExisting.title != desiredTitle ||
+                        matchedExisting.subtitle != desiredSubtitle ||
+                        matchedExisting.description != desiredDesc ||
+                        (enroll != null && matchedExisting.isEnrolled != enroll)
+                    val updatedCourse = if (metaChanged) {
+                        matchedExisting.copy(
+                            title = desiredTitle,
+                            subtitle = desiredSubtitle,
+                            description = desiredDesc,
+                            isEnrolled = enroll ?: matchedExisting.isEnrolled
+                        ).also {
+                            database.examDao().upsertExamCoursePreservingEnrollment(it, forceEnrolled = enroll)
+                        }
+                    } else {
+                        matchedExisting
+                    }
+                    return@withContext Result.success(
+                        CatalogExamSyncOutcome(
+                            result = ExamExcelImportResult(
+                                courses = listOf(updatedCourse),
+                                exams = emptyList(),
+                                totalQuestions = existingExams.sumOf { it.questionCount },
+                                skippedRows = 0,
+                                warnings = emptyList()
+                            ),
+                            contentSha256 = payloadSha256,
+                            updated = metaChanged
+                        )
+                    )
+                }
+            }
+
+            val parsed = if (item.parsedJson.isNotBlank()) {
+                ExamExcelParser.parseFromJson(
+                    jsonStr = item.parsedJson,
+                    fallbackCourseId = item.excelCourseId.ifBlank { item.id },
+                    fallbackCourseTitle = item.title,
+                    fallbackSubtitle = item.subtitle,
+                    fallbackDescription = item.description,
+                    fallbackSourceUrl = target.ifBlank { "catalog:${item.id}" },
+                    fallbackFileName = item.fileName.ifBlank { "${item.title}.json" }
+                )
+            } else {
+                ExamExcelParser.parseFromBytes(downloaded!!.bytes, downloaded.fileName)
+            }
+
+            val resolvedCourses = mutableListOf<ExamCourseEntity>()
+            val courseIdRemap = mutableMapOf<String, String>()
+            val resolvedFileName = downloaded?.fileName ?: item.fileName
+            val singleCourseMode = parsed.courses.size == 1
+
+            for (course in parsed.courses) {
+                val matchesTargetCourse = singleCourseMode ||
+                    com.example.data.firebase.AdminVisibilityFilter.matchesExamCourse(course, null, item)
+                val targetCourseId = if (matchesTargetCourse && matchedExisting != null) {
+                    matchedExisting.id
+                } else {
+                    course.id
+                }
+                if (targetCourseId != course.id) {
+                    courseIdRemap[course.id] = targetCourseId
+                }
+                val targetForceEnroll: Boolean? = if (matchesTargetCourse) enroll else null
+                val preservedEnroll = if (matchesTargetCourse) (matchedExisting?.isEnrolled ?: false) else false
+                val enriched = course.copy(
+                    id = targetCourseId,
+                    title = if (matchesTargetCourse) item.title.ifBlank { course.title } else course.title,
+                    subtitle = if (matchesTargetCourse) item.subtitle.ifBlank { course.subtitle } else course.subtitle,
+                    description = if (matchesTargetCourse) item.description.ifBlank { course.description } else course.description,
+                    sourceUrl = course.sourceUrl.ifBlank { target.ifBlank { "catalog:${item.id}" } },
+                    sourceFileName = resolvedFileName.ifBlank { course.sourceFileName },
+                    isEnrolled = targetForceEnroll ?: preservedEnroll
+                )
+                database.examDao().upsertExamCoursePreservingEnrollment(enriched, forceEnrolled = targetForceEnroll)
                 resolvedCourses.add(enriched)
             }
             if (resolvedCourses.isEmpty()) {
-                val fallback = existingCourses.firstOrNull {
-                    it.id == item.id || it.title.equals(item.title, ignoreCase = true)
-                } ?: ExamCourseEntity(
-                    id = item.id,
+                val fallbackId = matchedExisting?.id ?: item.id
+                val fallback = ExamCourseEntity(
+                    id = fallbackId,
                     title = item.title,
                     subtitle = item.subtitle,
                     description = item.description,
-                    isEnrolled = enroll,
-                    sourceUrl = target,
-                    sourceFileName = downloaded.fileName
+                    isEnrolled = enroll ?: matchedExisting?.isEnrolled ?: false,
+                    sourceUrl = target.ifBlank { "catalog:${item.id}" },
+                    sourceFileName = resolvedFileName
                 )
                 database.examDao().upsertExamCoursePreservingEnrollment(fallback, forceEnrolled = enroll)
                 resolvedCourses.add(fallback)
             }
+
+            val updatedBundles = mutableListOf<com.example.data.parser.ParsedExamBundle>()
+            val importedExamIdsByCourse = mutableMapOf<String, MutableSet<String>>()
             for (bundle in parsed.exams) {
-                database.examDao().upsertExamWithQuestions(bundle.exam, bundle.questions)
+                val remappedCid = courseIdRemap[bundle.exam.courseId] ?: bundle.exam.courseId
+                val ownerCourse = resolvedCourses.firstOrNull { it.id == remappedCid }
+                val fixedExam = bundle.exam.copy(
+                    courseId = remappedCid,
+                    courseTitle = ownerCourse?.title ?: bundle.exam.courseTitle
+                )
+                database.examDao().upsertExamWithQuestions(fixedExam, bundle.questions)
+                importedExamIdsByCourse.getOrPut(remappedCid) { mutableSetOf() }.add(fixedExam.id)
+                updatedBundles.add(bundle.copy(exam = fixedExam))
             }
-            Result.success(parsed.copy(courses = resolvedCourses))
+
+            // Safely prune deleted exams within updated courses without cascading-wiping existing marksheets
+            for (c in resolvedCourses) {
+                val activeIdsForCourse = importedExamIdsByCourse[c.id].orEmpty()
+                if (activeIdsForCourse.isNotEmpty()) {
+                    val existingExams = database.examDao().getExamsByCourseIdList(c.id)
+                    for (oldExam in existingExams) {
+                        if (oldExam.id !in activeIdsForCourse) {
+                            val attemptCount = database.examDao().getAttemptsCountForExam(oldExam.id)
+                            if (attemptCount == 0) {
+                                database.examDao().deleteExamById(oldExam.id)
+                            } else if (!oldExam.status.equals("Archive", ignoreCase = true)) {
+                                database.examDao().updateExamStatus(oldExam.id, "Archive")
+                            }
+                        }
+                    }
+                }
+            }
+
+            val allImportedIds = updatedBundles.map { it.exam.id }.toSet()
+            backupManager.restoreSavedExamAttemptsForExamIds(allImportedIds)
+            Result.success(
+                CatalogExamSyncOutcome(
+                    result = parsed.copy(courses = resolvedCourses, exams = updatedBundles),
+                    contentSha256 = payloadSha256,
+                    updated = true
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -993,6 +1455,7 @@ class MemorizerRepository(
             for (bundle in parsed.exams) {
                 database.examDao().upsertExamWithQuestions(bundle.exam, bundle.questions)
             }
+            backupManager.restoreSavedExamAttemptsForExamIds(parsed.exams.map { it.exam.id }.toSet())
             Result.success(parsed)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1088,6 +1551,7 @@ class MemorizerRepository(
 
     suspend fun recordExamAttempt(attempt: ExamAttemptEntity) = withContext(Dispatchers.IO) {
         database.examDao().insertAttempt(attempt)
+        backupManager.saveExamProgressBackupFile()
     }
 
     /**
@@ -1106,6 +1570,7 @@ class MemorizerRepository(
         database.bookDao().clearAllNotes()
         database.deletedArticleDao().clearAll()
         database.examDao().clearAllAttempts()
+        backupManager.clearExamProgressBackupFile()
     }
 
     suspend fun resetAllData(userId: String = "1235") = withContext(Dispatchers.IO) {

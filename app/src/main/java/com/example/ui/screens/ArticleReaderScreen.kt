@@ -48,6 +48,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.firebase.AdminVisibilityFilter
 import com.example.data.firebase.AdminVisibilityPrefsStore
 import com.example.data.firebase.RemoteCatalogItem
+import com.example.data.parser.*
 import com.example.data.model.ArticleBookGroupEntity
 import com.example.data.model.ArticleEntity
 import com.example.data.model.CourseEntity
@@ -92,6 +93,7 @@ fun ArticleReaderScreen(
     onRateWord: (wordId: String, status: String) -> Unit,
     onSaveBookGroup: (title: String, subtitle: String, articleIds: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
     onDeleteBookGroup: (String) -> Unit = {},
+    onOpenCatalog: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -194,6 +196,7 @@ fun ArticleReaderView(
     onRateWord: (wordId: String, status: String) -> Unit,
     onSaveBookGroup: (title: String, subtitle: String, articleIds: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
     onDeleteBookGroup: (String) -> Unit = {},
+    onOpenCatalog: () -> Unit = {},
     showCatalogFromParent: Boolean = false,
     onDismissCatalog: () -> Unit = {},
     showReaderSettingsFromParent: Boolean = false,
@@ -3141,535 +3144,6 @@ private fun ArticleReaderCodeCard(
 }
 
 @Composable
-private fun ArticleEditorDialog(
-    initialTitle: String,
-    initialAuthor: String,
-    initialContent: String,
-    isEditing: Boolean,
-    initialTab: Int = 0,
-    onDismiss: () -> Unit,
-    onSaveSingle: (title: String, content: String, author: String) -> Unit,
-    onSaveSingleParsed: (ParsedArticleItem) -> Unit = { item -> onSaveSingle(item.title, item.content, item.author) },
-    onSaveBatch: (List<ParsedArticleItem>) -> Unit
-) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    // 0: Single, 1: Bulk URLs
-    var selectedTab by remember { mutableIntStateOf(if (isEditing) 0 else initialTab.coerceIn(0, 1)) }
-
-    // Single / Text states
-    var title by remember { mutableStateOf(initialTitle) }
-    var author by remember { mutableStateOf(initialAuthor) }
-    var content by remember { mutableStateOf(initialContent) }
-    var fetchedWebMeta by remember { mutableStateOf<ParsedArticleItem?>(null) }
-
-    // Bulk URLs states
-    var bulkUrlsInput by remember { mutableStateOf("") }
-    var isBatchImportingBulk by remember { mutableStateOf(false) }
-    var bulkImportProgress by remember { mutableStateOf(0 to 0) }
-    var bulkErrorMessage by remember { mutableStateOf<String?>(null) }
-
-    val detectedBulkUrls = remember(bulkUrlsInput) {
-        val regex = Regex("""https?://[^\s,;"'<>]+""")
-        regex.findAll(bulkUrlsInput)
-            .map { it.value.trim().trimEnd('.', ',', ';') }
-            .distinct()
-            .toList()
-    }
-
-    // Single Tab: Web URL state
-    var singleWebUrl by remember { mutableStateOf("") }
-    var isExtractingSingleWeb by remember { mutableStateOf(false) }
-    var singleWebErrorMessage by remember { mutableStateOf<String?>(null) }
-
-    // Live parse detection for manual text
-    val liveParsedArticles = remember(content, title, author) {
-        if (content.isBlank()) emptyList()
-        else ArticleParser.parseArticles(content, title, author)
-    }
-
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                var fileName = "Imported Article"
-                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIdx != -1 && cursor.moveToFirst()) {
-                        fileName = cursor.getString(nameIdx).substringBeforeLast(".")
-                    }
-                }
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val fileText = stream.bufferedReader().readText()
-                    val parsed = ArticleParser.parseArticles(fileText, fileName, "Anonymous Author")
-                    if (parsed.size == 1 && !fileText.contains("#") && !fileText.contains("---")) {
-                        title = parsed.first().title
-                        author = parsed.first().author
-                        content = parsed.first().content
-                    } else {
-                        content = fileText
-                        if (parsed.size == 1) {
-                            title = parsed.first().title
-                            author = parsed.first().author
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 28.dp, vertical = 24.dp)
-                .widthIn(max = 440.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = Color.White,
-            shadowElevation = 16.dp,
-            border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.5f))
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isEditing) "Edit Article" else "Import Article",
-                        fontFamily = PoppinsFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        color = SlateText
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(SlateLight)
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = SlateMuted,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                if (!isEditing) {
-                    // Minimal Segmented Pill Tabs
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFFF1F5F9))
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(
-                            0 to ("Single" to Icons.Default.Description),
-                            1 to ("Bulk" to Icons.Default.FormatListBulleted)
-                        ).forEach { (tabIndex, pair) ->
-                            val (label, icon) = pair
-                            val isSelected = selectedTab == tabIndex
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { selectedTab = tabIndex },
-                                color = if (isSelected) Color.White else Color.Transparent,
-                                shadowElevation = if (isSelected) 1.5.dp else 0.dp,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 7.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        icon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp),
-                                        tint = if (isSelected) IndigoPrimary else SlateMuted
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = label,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (isSelected) IndigoPrimary else SlateMuted
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                }
-
-                // Scrollable Content
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    when (selectedTab) {
-                    1 -> {
-                        OutlinedTextField(
-                            value = bulkUrlsInput,
-                            onValueChange = {
-                                bulkUrlsInput = it
-                                bulkErrorMessage = null
-                            },
-                            label = { Text("URLs") },
-                            placeholder = { Text("Paste links, one per line...") },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(140.dp),
-                            maxLines = 8
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (detectedBulkUrls.isNotEmpty()) IndigoLight else SlateLight
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        if (detectedBulkUrls.isNotEmpty()) Icons.Default.CheckCircle else Icons.Default.Link,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(13.dp),
-                                        tint = if (detectedBulkUrls.isNotEmpty()) IndigoPrimary else SlateMuted
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "${detectedBulkUrls.size} URLs",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (detectedBulkUrls.isNotEmpty()) IndigoPrimary else SlateMuted
-                                    )
-                                }
-                            }
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        try {
-                                            val clipService = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            val clipText = clipService?.primaryClip?.getItemAt(0)?.text?.toString()
-                                            if (!clipText.isNullOrBlank()) {
-                                                bulkUrlsInput = if (bulkUrlsInput.isBlank()) clipText.trim()
-                                                else bulkUrlsInput.trim() + "\n" + clipText.trim()
-                                                bulkErrorMessage = null
-                                            }
-                                        } catch (_: Exception) {}
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(13.dp), tint = IndigoPrimary)
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text("Paste", fontSize = 11.sp, color = IndigoPrimary)
-                                }
-
-                                if (bulkUrlsInput.isNotBlank()) {
-                                    TextButton(
-                                        onClick = { bulkUrlsInput = "" },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                    ) {
-                                        Text("Clear", fontSize = 11.sp, color = SlateMuted)
-                                    }
-                                }
-                            }
-                        }
-
-                        if (bulkErrorMessage != null) {
-                            Text(text = bulkErrorMessage ?: "", color = RoseError, fontSize = 11.sp)
-                        }
-
-                        if (isBatchImportingBulk) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = "Importing ${bulkImportProgress.first} of ${bulkImportProgress.second}...",
-                                    fontSize = 11.sp,
-                                    color = IndigoPrimary
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                LinearProgressIndicator(
-                                    progress = {
-                                        if (bulkImportProgress.second > 0)
-                                            bulkImportProgress.first.toFloat() / bulkImportProgress.second.toFloat()
-                                        else 0f
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    color = IndigoPrimary
-                                )
-                            }
-                        }
-                    }
-
-                    0 -> {
-                        // Single Article
-                        if (!isEditing) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedTextField(
-                                    value = singleWebUrl,
-                                    onValueChange = {
-                                        singleWebUrl = it
-                                        singleWebErrorMessage = null
-                                    },
-                                    label = { Text("Link") },
-                                    placeholder = { Text("Paste article link") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp), tint = SlateMuted)
-                                    },
-                                    trailingIcon = {
-                                        if (isExtractingSingleWeb) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = IndigoPrimary)
-                                        } else if (singleWebUrl.isNotBlank()) {
-                                            IconButton(
-                                                onClick = {
-                                                    isExtractingSingleWeb = true
-                                                    singleWebErrorMessage = null
-                                                    coroutineScope.launch {
-                                                        val fetchResult = ArticleParser.fetchWebArticle(singleWebUrl.trim())
-                                                        isExtractingSingleWeb = false
-                                                        fetchResult.fold(
-                                                            onSuccess = { item ->
-                                                                title = item.title
-                                                                author = item.author
-                                                                content = item.content
-                                                                fetchedWebMeta = item
-                                                                singleWebUrl = ""
-                                                            },
-                                                            onFailure = { err ->
-                                                                singleWebErrorMessage = err.message ?: "Failed to extract link"
-                                                            }
-                                                        )
-                                                    }
-                                                }
-                                            ) {
-                                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Fetch", tint = IndigoPrimary, modifier = Modifier.size(18.dp))
-                                            }
-                                        } else {
-                                            IconButton(onClick = {
-                                                try {
-                                                    val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                    val txt = clip?.primaryClip?.getItemAt(0)?.text?.toString()
-                                                    if (!txt.isNullOrBlank()) {
-                                                        singleWebUrl = txt.trim()
-                                                        singleWebErrorMessage = null
-                                                    }
-                                                } catch (_: Exception) {}
-                                            }) {
-                                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste", tint = IndigoPrimary, modifier = Modifier.size(16.dp))
-                                            }
-                                        }
-                                    }
-                                )
-
-                                OutlinedButton(
-                                    onClick = { filePickerLauncher.launch(arrayOf("text/plain", "text/*", "*/*")) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.height(52.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp)
-                                ) {
-                                    Icon(Icons.Default.UploadFile, contentDescription = "File", modifier = Modifier.size(17.dp), tint = IndigoPrimary)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("File", fontSize = 11.5.sp, color = IndigoPrimary)
-                                }
-                            }
-
-                            if (singleWebErrorMessage != null) {
-                                Text(singleWebErrorMessage ?: "", color = RoseError, fontSize = 11.sp)
-                            }
-                        }
-
-                        if (!isEditing && liveParsedArticles.size > 1) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = IndigoLight
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("${liveParsedArticles.size} articles found in text", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
-                                }
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = title,
-                                    onValueChange = { title = it },
-                                    label = { Text("Title") },
-                                    placeholder = { Text("Title") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1.3f)
-                                )
-
-                                OutlinedTextField(
-                                    value = author,
-                                    onValueChange = { author = it },
-                                    label = { Text("Author") },
-                                    placeholder = { Text("Author") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = content,
-                            onValueChange = { content = it },
-                            label = { Text("Content *") },
-                            placeholder = { Text("Paste or type text...") },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(160.dp),
-                            maxLines = 10
-                        )
-                    }
-                }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-                // Footer Row with Cancel and Primary action
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.8f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateMuted),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Cancel", fontSize = 12.sp)
-                    }
-
-                    when (selectedTab) {
-                        1 -> {
-                            Button(
-                                onClick = {
-                                    if (detectedBulkUrls.isNotEmpty()) {
-                                        isBatchImportingBulk = true
-                                        bulkErrorMessage = null
-                                        bulkImportProgress = 0 to detectedBulkUrls.size
-                                        coroutineScope.launch {
-                                            val fetched = ArticleParser.fetchBulkWebArticles(detectedBulkUrls) { cur, tot, _ ->
-                                                bulkImportProgress = cur to tot
-                                            }
-                                            isBatchImportingBulk = false
-                                            if (fetched.isNotEmpty()) {
-                                                onSaveBatch(fetched)
-                                            } else {
-                                                bulkErrorMessage = "Could not extract articles from the provided links."
-                                            }
-                                        }
-                                    }
-                                },
-                                enabled = detectedBulkUrls.isNotEmpty() && !isBatchImportingBulk,
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1.2f)
-                            ) {
-                                Text(
-                                    if (isBatchImportingBulk) "Importing..."
-                                    else "Import (${detectedBulkUrls.size})",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                        else -> {
-                            Button(
-                                onClick = {
-                                    if (content.isNotBlank()) {
-                                        val webMeta = fetchedWebMeta
-                                        if (webMeta != null && !isEditing) {
-                                            onSaveSingleParsed(
-                                                webMeta.copy(
-                                                    title = title.trim().ifEmpty { webMeta.title },
-                                                    author = author.trim().ifEmpty { webMeta.author },
-                                                    content = content.trim()
-                                                )
-                                            )
-                                        } else {
-                                            val parsed = ArticleParser.parseArticles(content, title, author)
-                                            if (parsed.size > 1) {
-                                                onSaveBatch(parsed)
-                                            } else if (parsed.size == 1) {
-                                                val single = parsed.first()
-                                                onSaveSingle(single.title, single.content, single.author)
-                                            } else {
-                                                onSaveSingle(
-                                                    title.trim().ifEmpty { "New Article" },
-                                                    content.trim(),
-                                                    author.trim().ifEmpty { "Anonymous Author" }
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
-                                enabled = content.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1.2f)
-                            ) {
-                                Text(
-                                    if (isEditing) "Save" else "Save & Read",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-@Composable
 private fun ReaderSettingsDialog(
     fontSize: Float,
     paddingDp: Int,
@@ -3678,10 +3152,7 @@ private fun ReaderSettingsDialog(
     highlightBold: String,
     isJustified: Boolean,
     isSelectionMode: Boolean = false,
-    isSyncing: Boolean = false,
-    onAddManual: () -> Unit = {},
-    onImportWebUrl: () -> Unit = {},
-    onOpenSync: () -> Unit = {},
+    onOpenCatalog: () -> Unit = {},
     onToggleSelectionMode: () -> Unit = {},
     onOpenBookStudio: () -> Unit = {},
     onSave: (fontSize: Float, paddingDp: Int, lineSpacing: Float, fontFamily: String, highlightBold: String, isJustified: Boolean) -> Unit,
@@ -3776,36 +3247,13 @@ private fun ReaderSettingsDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             MinimalSettingsActionChip(
-                                icon = Icons.Default.Add,
-                                label = "New",
-                                onClick = onAddManual,
+                                icon = Icons.Default.CloudDownload,
+                                label = "Catalog",
+                                onClick = onOpenCatalog,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("settings_add_article")
+                                    .testTag("settings_browse_articles")
                             )
-                            MinimalSettingsActionChip(
-                                icon = Icons.Default.Language,
-                                label = "Web URL",
-                                onClick = onImportWebUrl,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_import_url")
-                            )
-                            MinimalSettingsActionChip(
-                                icon = Icons.Default.Sync,
-                                label = if (isSyncing) "Syncing" else "Sync",
-                                onClick = onOpenSync,
-                                isActive = isSyncing,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_sync_articles")
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
                             MinimalSettingsActionChip(
                                 icon = if (isSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
                                 label = if (isSelectionMode) "Exit Select" else "Select",
@@ -4780,3 +4228,108 @@ private fun WordMatchFilterDialog(
     }
 }
 
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AdminArticlesCatalogDialog(
+    catalogArticles: List<RemoteCatalogItem>,
+    savedArticles: List<ArticleEntity>,
+    downloadingIds: Set<String>,
+    isRefreshing: Boolean,
+    catalogLoadError: String?,
+    isUserSignedIn: Boolean,
+    onRefresh: () -> Unit,
+    onDownload: (RemoteCatalogItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalAppPalette.current
+    val savedIds = remember(savedArticles) { savedArticles.map { it.id }.toSet() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Article Catalog", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = IndigoPrimary)
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isRefreshing) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = IndigoPrimary)
+                    }
+                } else if (!catalogLoadError.isNullOrBlank()) {
+                    Text(text = catalogLoadError, color = Color.Red, fontSize = 12.sp)
+                } else if (catalogArticles.isEmpty()) {
+                    Text(text = "No active articles published by admin.", fontSize = 12.sp, color = palette.textSecondary)
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(catalogArticles, key = { "art_cat_${it.id}" }) { item ->
+                            val isDownloaded = savedIds.contains(item.id) || savedIds.contains(item.title)
+                            val isDownloading = downloadingIds.contains(item.id)
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.background,
+                                border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(text = item.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = palette.textPrimary)
+                                        if (item.subtitle.isNotBlank()) {
+                                            Text(text = item.subtitle, fontSize = 11.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    if (isDownloaded) {
+                                        Surface(shape = RoundedCornerShape(6.dp), color = EmeraldSuccess.copy(alpha = 0.15f)) {
+                                            Text("Enrolled", color = EmeraldSuccess, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = { onDownload(item) },
+                                            enabled = !isDownloading,
+                                            shape = RoundedCornerShape(6.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) {
+                                            if (isDownloading) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp)
+                                            } else {
+                                                Text("Download", fontSize = 11.sp, color = Color.White)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = IndigoPrimary)
+            }
+        }
+    )
+}

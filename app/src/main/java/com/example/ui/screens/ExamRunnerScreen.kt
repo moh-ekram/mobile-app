@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,7 +31,6 @@ import com.example.data.model.ExamAttemptEntity
 import com.example.data.model.ExamCodec
 import com.example.data.model.ExamEntity
 import com.example.data.model.ExamQuestionEntity
-import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.PoppinsFontFamily
@@ -71,7 +70,7 @@ fun ExamRunnerScreen(
     var showPaletteSheet by remember { mutableStateOf(false) }
     var showSubmitConfirm by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
-    var reviewFilter by remember { mutableStateOf("all") } // all, wrong, skipped, correct
+    var reviewFilter by remember { mutableStateOf("all") }
 
     fun finalizeSubmission() {
         if (submittedAttempt != null) return
@@ -138,7 +137,6 @@ fun ExamRunnerScreen(
         onCompleteAttempt(attempt)
     }
 
-    // Live countdown timer
     LaunchedEffect(exam.id, submittedAttempt) {
         while (submittedAttempt == null && remainingSeconds > 0) {
             delay(1000L)
@@ -173,7 +171,8 @@ fun ExamRunnerScreen(
                 reviewFilter = "all"
                 coroutineScope.launch { listState.scrollToItem(0) }
             },
-            onExit = onExit
+            onExit = onExit,
+            applyTopInsets = true
         )
         return
     }
@@ -183,6 +182,7 @@ fun ExamRunnerScreen(
     val timerLabel = String.format(Locale.US, "%02d:%02d", mins, secs)
     val isUrgentTime = remainingSeconds <= 120
     val answeredCount = selectedAnswers.size
+    val timerAccent = if (isUrgentTime) ExamAccent.Wrong else IndigoPrimary
 
     Column(
         modifier = Modifier
@@ -190,100 +190,105 @@ fun ExamRunnerScreen(
             .background(palette.background)
             .testTag("exam_runner_screen")
     ) {
-        // Cool Minimal Top Exam Bar
-        Surface(
-            color = palette.surface,
-            tonalElevation = 0.dp,
+        // iOS-style Crisp Top Exam Nav + Timer Capsule
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .background(palette.surface)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                IconButton(
+                Surface(
                     onClick = { showExitConfirm = true },
-                    modifier = Modifier.testTag("exam_runner_exit_button")
+                    shape = CircleShape,
+                    color = palette.background,
+                    border = BorderStroke(0.5.dp, palette.border.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("exam_runner_exit_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Exit exam",
-                        tint = palette.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Exit exam",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
+
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = exam.title,
                         fontFamily = selectFontForText(exam.title),
-                        fontSize = 14.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${questions.size} Questions  ·  $answeredCount answered",
+                        text = "$answeredCount of ${questions.size} answered",
                         fontSize = 11.5.sp,
                         color = palette.textMuted
                     )
                 }
+
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isUrgentTime) Color(0xFFDC2626).copy(alpha = 0.1f) else palette.background,
-                    border = BorderStroke(
-                        0.7.dp,
-                        if (isUrgentTime) Color(0xFFDC2626).copy(alpha = 0.4f) else palette.border.copy(alpha = 0.6f)
-                    )
+                    shape = CircleShape,
+                    color = timerAccent.copy(alpha = if (palette.isDark) 0.18f else 0.10f),
+                    border = BorderStroke(0.6.dp, timerAccent.copy(alpha = 0.30f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Timer,
                             contentDescription = "Time remaining",
-                            tint = if (isUrgentTime) Color(0xFFDC2626) else palette.textPrimary,
+                            tint = timerAccent,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = timerLabel,
                             fontFamily = PoppinsFontFamily,
                             fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isUrgentTime) Color(0xFFDC2626) else palette.textPrimary
+                            fontWeight = FontWeight.Bold,
+                            color = timerAccent
                         )
                     }
                 }
             }
+
+            LinearProgressIndicator(
+                progress = { if (questions.isEmpty()) 0f else answeredCount.toFloat() / questions.size.toFloat() },
+                color = IndigoPrimary,
+                trackColor = palette.border.copy(alpha = 0.30f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+            )
         }
 
-        // Razor-thin Minimal Answered Progress Indicator
-        LinearProgressIndicator(
-            progress = { if (questions.isEmpty()) 0f else answeredCount.toFloat() / questions.size.toFloat() },
-            color = IndigoPrimary,
-            trackColor = palette.border.copy(alpha = 0.35f),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-        )
-
-        // Serial Question Paper List (one question below another)
+        // Serial Question Paper List (one question below another, zero duplicate numbering)
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             itemsIndexed(questions, key = { _, q -> q.id }) { qIdx, q ->
-                val options = remember(q.id) {
+                val options = remember(q.id, q.opt1, q.opt2, q.opt3, q.opt4, q.opt5) {
                     listOf(
                         "A" to q.opt1,
                         "B" to q.opt2,
@@ -296,20 +301,21 @@ fun ExamRunnerScreen(
                 val isAnswered = !selectedOpt.isNullOrBlank()
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(20.dp),
                     color = palette.surface,
                     border = BorderStroke(
-                        width = if (isAnswered) 1.dp else 0.7.dp,
-                        color = if (isAnswered) IndigoPrimary.copy(alpha = 0.4f) else palette.border.copy(alpha = 0.55f)
+                        width = if (isAnswered) 1.dp else 0.55.dp,
+                        color = if (isAnswered) IndigoPrimary.copy(alpha = 0.38f) else palette.border.copy(alpha = 0.45f)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("exam_question_card_${qIdx + 1}")
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(11.dp)
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        // Single Clean Header: Q-badge + Subject + Marks (no repeated number below)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -321,16 +327,16 @@ fun ExamRunnerScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = if (isAnswered) IndigoPrimary else palette.background
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isAnswered) IndigoPrimary else IndigoPrimary.copy(alpha = 0.10f)
                                 ) {
                                     Text(
                                         text = "Q${qIdx + 1}",
                                         fontFamily = PoppinsFontFamily,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isAnswered) Color.White else palette.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        color = if (isAnswered) Color.White else IndigoPrimary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                     )
                                 }
                                 Text(
@@ -359,39 +365,15 @@ fun ExamRunnerScreen(
                         }
 
                         if (!q.stem.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = palette.background,
-                                border = BorderStroke(0.6.dp, palette.border.copy(alpha = 0.5f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text(
-                                        text = "PASSAGE",
-                                        fontFamily = PoppinsFontFamily,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.8.sp,
-                                        color = palette.textMuted
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = q.stem,
-                                        fontFamily = selectFontForText(q.stem),
-                                        fontSize = 13.sp,
-                                        lineHeight = 20.sp,
-                                        color = palette.textSecondary
-                                    )
-                                }
-                            }
+                            ExamPassageCallout(stem = q.stem)
                         }
 
                         Text(
-                            text = "${qIdx + 1}. ${q.question}",
+                            text = q.question,
                             fontFamily = selectFontForText(q.question),
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            lineHeight = 23.sp,
+                            lineHeight = 23.5.sp,
                             color = palette.textPrimary
                         )
 
@@ -406,15 +388,15 @@ fun ExamRunnerScreen(
                                             selectedAnswers[q.id] = optText
                                         }
                                     },
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     color = if (isChosen) IndigoPrimary.copy(alpha = 0.09f) else palette.background,
                                     border = BorderStroke(
-                                        width = if (isChosen) 1.4.dp else 0.7.dp,
-                                        color = if (isChosen) IndigoPrimary else palette.border.copy(alpha = 0.5f)
+                                        width = if (isChosen) 1.3.dp else 0.55.dp,
+                                        color = if (isChosen) IndigoPrimary else palette.border.copy(alpha = 0.45f)
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
+                                        .heightIn(min = 50.dp)
                                         .testTag("exam_q${qIdx + 1}_option_$letter")
                                 ) {
                                     Row(
@@ -422,11 +404,11 @@ fun ExamRunnerScreen(
                                             .fillMaxWidth()
                                             .padding(horizontal = 12.dp, vertical = 11.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(11.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(26.dp)
+                                                .size(28.dp)
                                                 .clip(CircleShape)
                                                 .background(if (isChosen) IndigoPrimary else palette.surface),
                                             contentAlignment = Alignment.Center
@@ -444,9 +426,18 @@ fun ExamRunnerScreen(
                                             fontFamily = selectFontForText(optText),
                                             fontSize = 14.sp,
                                             lineHeight = 20.sp,
+                                            fontWeight = if (isChosen) FontWeight.Medium else FontWeight.Normal,
                                             color = palette.textPrimary,
                                             modifier = Modifier.weight(1f)
                                         )
+                                        if (isChosen) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = IndigoPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -454,33 +445,10 @@ fun ExamRunnerScreen(
                     }
                 }
             }
-
-            if (questions.isNotEmpty()) {
-                item(key = "bottom_submit_footer") {
-                    Button(
-                        onClick = { showSubmitConfirm = true },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = Color.White),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Finish & Submit ($answeredCount/${questions.size} answered)",
-                            fontFamily = PoppinsFontFamily,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
         }
 
-        // Minimal Bottom Controls Bar: Palette Jump, Next Skipped, & Submit
-        HorizontalDivider(thickness = 0.6.dp, color = palette.border.copy(alpha = 0.5f))
+        // Single Justified Bottom Dock (Palette + Next Skipped + Submit)
+        HorizontalDivider(thickness = 0.5.dp, color = palette.border.copy(alpha = 0.45f))
         Surface(
             color = palette.surface,
             tonalElevation = 0.dp,
@@ -495,34 +463,41 @@ fun ExamRunnerScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
+                Surface(
                     onClick = { showPaletteSheet = true },
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.8.dp, palette.border),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    shape = CircleShape,
+                    color = palette.background,
+                    border = BorderStroke(0.6.dp, palette.border.copy(alpha = 0.5f)),
                     modifier = Modifier
-                        .height(46.dp)
+                        .height(48.dp)
                         .testTag("exam_palette_button")
                 ) {
-                    Icon(
-                        Icons.Default.GridView,
-                        contentDescription = "Question palette",
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        "$answeredCount/${questions.size}",
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textPrimary
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        IosIconSquircle(
+                            icon = Icons.Default.GridView,
+                            tint = IndigoPrimary,
+                            size = 26.dp,
+                            iconSize = 14.dp,
+                            cornerRadius = 8.dp,
+                            contentDescription = "Question palette"
+                        )
+                        Text(
+                            text = "$answeredCount/${questions.size}",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                    }
                 }
 
                 val remainingUnanswered = questions.size - answeredCount
                 if (remainingUnanswered > 0) {
-                    OutlinedButton(
+                    Surface(
                         onClick = {
                             val firstVisible = listState.firstVisibleItemIndex
                             val nextIdx = (firstVisible until questions.size)
@@ -532,35 +507,47 @@ fun ExamRunnerScreen(
                                 coroutineScope.launch { listState.animateScrollToItem(nextIdx) }
                             }
                         },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.8.dp, palette.border),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        modifier = Modifier.height(46.dp)
+                        shape = CircleShape,
+                        color = palette.background,
+                        border = BorderStroke(0.6.dp, palette.border.copy(alpha = 0.5f)),
+                        modifier = Modifier.height(48.dp)
                     ) {
-                        Text(
-                            text = "$remainingUnanswered Left",
-                            fontFamily = PoppinsFontFamily,
-                            fontSize = 12.sp,
-                            color = palette.textSecondary
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowDownward,
+                                contentDescription = "Next unanswered",
+                                tint = ExamAccent.Routine,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "$remainingUnanswered Left",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
-
                 Button(
                     onClick = { showSubmitConfirm = true },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = Color.White),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = ExamAccent.Correct, contentColor = Color.White),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     modifier = Modifier
-                        .height(46.dp)
+                        .weight(1f)
+                        .height(48.dp)
                         .testTag("exam_submit_button")
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = "Submit exam", modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Submit", fontFamily = PoppinsFontFamily, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Default.Check, contentDescription = "Submit exam", modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Submit", fontFamily = PoppinsFontFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -570,14 +557,18 @@ fun ExamRunnerScreen(
         AlertDialog(
             onDismissRequest = { showPaletteSheet = false },
             containerColor = palette.surface,
+            shape = RoundedCornerShape(24.dp),
             title = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Question Palette", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                    Text("$answeredCount/${questions.size} answered", fontSize = 12.sp, color = palette.textMuted)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IosIconSquircle(Icons.Default.GridView, IndigoPrimary, size = 30.dp, iconSize = 16.dp, cornerRadius = 8.dp)
+                        Text("Question Map", fontFamily = PoppinsFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                    }
+                    Text("$answeredCount/${questions.size}", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
                 }
             },
             text = {
@@ -601,22 +592,23 @@ fun ExamRunnerScreen(
                                         showPaletteSheet = false
                                         coroutineScope.launch { listState.animateScrollToItem(qIdx) }
                                     },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (answered) EmeraldSuccess.copy(alpha = 0.16f) else palette.background,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (answered) ExamAccent.Correct.copy(alpha = 0.15f) else palette.background,
                                     border = BorderStroke(
-                                        1.dp,
-                                        if (answered) EmeraldSuccess else palette.border.copy(alpha = 0.6f)
+                                        0.9.dp,
+                                        if (answered) ExamAccent.Correct else palette.border.copy(alpha = 0.5f)
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(42.dp)
+                                        .height(44.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
                                             text = "${qIdx + 1}",
+                                            fontFamily = PoppinsFontFamily,
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (answered) EmeraldSuccess else palette.textPrimary
+                                            color = if (answered) ExamAccent.Correct else palette.textPrimary
                                         )
                                     }
                                 }
@@ -634,10 +626,10 @@ fun ExamRunnerScreen(
                         showPaletteSheet = false
                         showSubmitConfirm = true
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
-                    shape = RoundedCornerShape(8.dp)
+                    colors = ButtonDefaults.buttonColors(containerColor = ExamAccent.Correct),
+                    shape = CircleShape
                 ) {
-                    Text("Submit Exam", fontSize = 12.sp, color = Color.White)
+                    Text("Submit", fontSize = 12.5.sp, color = Color.White)
                 }
             },
             dismissButton = {
@@ -653,13 +645,19 @@ fun ExamRunnerScreen(
         AlertDialog(
             onDismissRequest = { showSubmitConfirm = false },
             containerColor = palette.surface,
-            title = { Text("Submit Exam?", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary) },
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    IosIconSquircle(Icons.Default.CheckCircle, ExamAccent.Correct, size = 32.dp, iconSize = 17.dp, cornerRadius = 9.dp)
+                    Text("Submit Exam?", fontFamily = PoppinsFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                }
+            },
             text = {
                 Text(
                     text = if (unanswered > 0) {
-                        "You answered ${selectedAnswers.size} of ${questions.size} questions ($unanswered skipped). Submit now to view your score?"
+                        "Answered ${selectedAnswers.size} of ${questions.size} questions ($unanswered skipped). Submit now to view your marksheet?"
                     } else {
-                        "All ${questions.size} questions answered. Submit now to calculate your score?"
+                        "All ${questions.size} questions answered. Submit now to calculate your result?"
                     },
                     fontSize = 13.sp,
                     color = palette.textSecondary
@@ -671,15 +669,15 @@ fun ExamRunnerScreen(
                         showSubmitConfirm = false
                         finalizeSubmission()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
-                    shape = RoundedCornerShape(8.dp)
+                    colors = ButtonDefaults.buttonColors(containerColor = ExamAccent.Correct),
+                    shape = CircleShape
                 ) {
                     Text("Submit Now", color = Color.White, fontSize = 12.5.sp)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showSubmitConfirm = false }) {
-                    Text("Continue Exam", color = palette.textMuted)
+                    Text("Continue", color = palette.textMuted)
                 }
             }
         )
@@ -689,10 +687,16 @@ fun ExamRunnerScreen(
         AlertDialog(
             onDismissRequest = { showExitConfirm = false },
             containerColor = palette.surface,
-            title = { Text("Leave Exam?", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary) },
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    IosIconSquircle(Icons.Default.Warning, ExamAccent.Wrong, size = 32.dp, iconSize = 17.dp, cornerRadius = 9.dp)
+                    Text("Leave Exam?", fontFamily = PoppinsFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                }
+            },
             text = {
                 Text(
-                    text = "Your current exam attempt has not been submitted yet. Exit without saving?",
+                    text = "Your current attempt is not submitted yet. Exit without saving?",
                     fontSize = 13.sp,
                     color = palette.textSecondary
                 )
@@ -703,10 +707,10 @@ fun ExamRunnerScreen(
                         showExitConfirm = false
                         onExit()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                    shape = RoundedCornerShape(8.dp)
+                    colors = ButtonDefaults.buttonColors(containerColor = ExamAccent.Wrong),
+                    shape = CircleShape
                 ) {
-                    Text("Exit", color = Color.White, fontSize = 12.5.sp)
+                    Text("Leave", color = Color.White, fontSize = 12.5.sp)
                 }
             },
             dismissButton = {
@@ -715,6 +719,49 @@ fun ExamRunnerScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun ExamPassageCallout(stem: String) {
+    val palette = LocalAppPalette.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = palette.background,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(IndigoPrimary.copy(alpha = 0.65f))
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "PASSAGE",
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                    color = IndigoPrimary
+                )
+                Text(
+                    text = stem,
+                    fontFamily = selectFontForText(stem),
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    color = palette.textSecondary
+                )
+            }
+        }
     }
 }
 
@@ -745,114 +792,110 @@ private fun ExamScorecardAndReview(
             .fillMaxSize()
             .background(palette.background)
             .testTag("exam_result_screen"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(22.dp),
                 color = palette.surface,
-                border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.55f)),
+                border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(if (applyTopInsets) Modifier.statusBarsPadding() else Modifier)
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(
-                                text = exam.title,
-                                fontFamily = selectFontForText(exam.title),
-                                fontSize = 16.sp,
+                                text = if (applyTopInsets) exam.title else "Scorecard",
+                                fontFamily = if (applyTopInsets) selectFontForText(exam.title) else PoppinsFontFamily,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary
+                                color = palette.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Finished in ${attempt.durationSecondsUsed / 60}m ${attempt.durationSecondsUsed % 60}s",
-                                fontSize = 12.sp,
+                                text = "${attempt.durationSecondsUsed / 60}m ${attempt.durationSecondsUsed % 60}s used",
+                                fontSize = 11.5.sp,
                                 color = palette.textMuted
                             )
                         }
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (attempt.passed) EmeraldSuccess.copy(alpha = 0.12f) else palette.background,
-                            border = BorderStroke(
-                                0.7.dp,
-                                if (attempt.passed) EmeraldSuccess.copy(alpha = 0.35f) else palette.border
-                            )
+                            shape = CircleShape,
+                            color = if (attempt.passed) ExamAccent.Correct.copy(alpha = 0.13f) else palette.background
                         ) {
                             Text(
                                 text = if (attempt.passed) "PASSED" else "COMPLETED",
                                 fontFamily = PoppinsFontFamily,
                                 fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.5.sp,
-                                color = if (attempt.passed) EmeraldSuccess else palette.textSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                color = if (attempt.passed) ExamAccent.Correct else palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
                             )
                         }
                     }
 
-                    // Clean Centered Hero Score
+                    // Centered Score Display
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = "${formatExamMark(attempt.obtainedMarks)} / ${formatExamMark(attempt.totalMarks)}",
                             fontFamily = PoppinsFontFamily,
-                            fontSize = 30.sp,
+                            fontSize = 32.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.textPrimary
                         )
+                        val negNote = if (exam.negativeMarkPerWrong > 0.0 && attempt.wrongCount > 0) {
+                            val penalty = attempt.wrongCount * exam.negativeMarkPerWrong
+                            " · -${formatExamMark(penalty)} neg"
+                        } else ""
                         Text(
-                            text = "$accuracy% accuracy",
+                            text = "$accuracy% accuracy$negNote",
                             fontFamily = PoppinsFontFamily,
                             fontSize = 12.sp,
-                            color = if (attempt.passed) EmeraldSuccess else palette.textMuted,
+                            color = if (attempt.passed) ExamAccent.Correct else palette.textMuted,
                             fontWeight = FontWeight.Medium
                         )
                     }
 
-                    HorizontalDivider(thickness = 0.6.dp, color = palette.border.copy(alpha = 0.45f))
-
+                    // Cool Colored Icon-Stat Section (Correct / Wrong / Skipped)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ScoreMetricTile(
                             label = "Correct",
                             value = "${attempt.correctCount}",
-                            accent = EmeraldSuccess,
+                            icon = Icons.Default.CheckCircle,
+                            accent = ExamAccent.Correct,
                             modifier = Modifier.weight(1f)
                         )
                         ScoreMetricTile(
                             label = "Wrong",
                             value = "${attempt.wrongCount}",
-                            accent = palette.textPrimary,
+                            icon = Icons.Default.Cancel,
+                            accent = ExamAccent.Wrong,
                             modifier = Modifier.weight(1f)
                         )
                         ScoreMetricTile(
                             label = "Skipped",
                             value = "${attempt.skippedCount}",
-                            accent = palette.textMuted,
+                            icon = Icons.Default.RemoveCircleOutline,
+                            accent = ExamAccent.Skipped,
                             modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    if (exam.negativeMarkPerWrong > 0.0 && attempt.wrongCount > 0) {
-                        val penalty = attempt.wrongCount * exam.negativeMarkPerWrong
-                        Text(
-                            text = "Negative marking: -${formatExamMark(penalty)} (${attempt.wrongCount} × ${formatExamMark(exam.negativeMarkPerWrong)})",
-                            fontSize = 11.5.sp,
-                            color = palette.textMuted
                         )
                     }
 
@@ -862,18 +905,20 @@ private fun ExamScorecardAndReview(
                     ) {
                         OutlinedButton(
                             onClick = onRetake,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(0.8.dp, palette.border),
+                            shape = CircleShape,
+                            border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.7f)),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp)
                                 .testTag("exam_retake_button")
                         ) {
+                            Icon(Icons.Default.Replay, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text("Retake", fontFamily = PoppinsFontFamily, fontSize = 13.sp, color = palette.textPrimary, fontWeight = FontWeight.Medium)
                         }
                         Button(
                             onClick = onExit,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
                             elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
                             modifier = Modifier
@@ -893,25 +938,22 @@ private fun ExamScorecardAndReview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SettingsCompactFilterPill("All (${reviewRows.size})", reviewFilter == "all") { onChangeFilter("all") }
-                SettingsCompactFilterPill("Wrong (${attempt.wrongCount})", reviewFilter == "wrong") { onChangeFilter("wrong") }
-                SettingsCompactFilterPill("Skipped (${attempt.skippedCount})", reviewFilter == "skipped") { onChangeFilter("skipped") }
-                SettingsCompactFilterPill("Correct (${attempt.correctCount})", reviewFilter == "correct") { onChangeFilter("correct") }
+                IosSegmentedPill("All · ${reviewRows.size}", reviewFilter == "all", accentColor = IndigoPrimary, onClick = { onChangeFilter("all") })
+                IosSegmentedPill("Wrong · ${attempt.wrongCount}", reviewFilter == "wrong", accentColor = ExamAccent.Wrong, onClick = { onChangeFilter("wrong") })
+                IosSegmentedPill("Skipped · ${attempt.skippedCount}", reviewFilter == "skipped", accentColor = ExamAccent.Skipped, onClick = { onChangeFilter("skipped") })
+                IosSegmentedPill("Correct · ${attempt.correctCount}", reviewFilter == "correct", accentColor = ExamAccent.Correct, onClick = { onChangeFilter("correct") })
             }
         }
 
         itemsIndexed(filteredRows, key = { _, row -> row.question.id }) { _, row ->
-            val correctColor = EmeraldSuccess
-            val wrongColor = Color(0xFFDC2626)
-            val skippedColor = Color(0xFFD97706)
             val statusColor = when {
-                row.isCorrect -> correctColor
-                row.isSkipped -> skippedColor
-                else -> wrongColor
+                row.isCorrect -> ExamAccent.Correct
+                row.isSkipped -> ExamAccent.Skipped
+                else -> ExamAccent.Wrong
             }
-            val options = remember(row.question.id) {
+            val options = remember(row.question.id, row.question.opt1, row.question.opt2, row.question.opt3, row.question.opt4, row.question.opt5) {
                 listOf(
                     "A" to row.question.opt1,
                     "B" to row.question.opt2,
@@ -922,18 +964,18 @@ private fun ExamScorecardAndReview(
             }
 
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = palette.surface,
-                border = BorderStroke(0.9.dp, statusColor.copy(alpha = 0.45f)),
+                border = BorderStroke(0.75.dp, statusColor.copy(alpha = 0.36f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("marksheet_question_card_${row.index + 1}")
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(11.dp)
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Header matching Question Paper card
+                    // Question Paper Header (single Q-badge + Subject + Status pill)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -945,7 +987,7 @@ private fun ExamScorecardAndReview(
                             modifier = Modifier.weight(1f)
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 color = statusColor.copy(alpha = 0.14f)
                             ) {
                                 Text(
@@ -954,7 +996,7 @@ private fun ExamScorecardAndReview(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = statusColor,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
                             }
                             Text(
@@ -970,9 +1012,8 @@ private fun ExamScorecardAndReview(
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = statusColor.copy(alpha = 0.12f),
-                            border = BorderStroke(0.6.dp, statusColor.copy(alpha = 0.35f))
+                            shape = CircleShape,
+                            color = statusColor.copy(alpha = 0.12f)
                         ) {
                             Text(
                                 text = when {
@@ -984,49 +1025,25 @@ private fun ExamScorecardAndReview(
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = statusColor,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                             )
                         }
                     }
 
                     if (!row.question.stem.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = palette.background,
-                            border = BorderStroke(0.6.dp, palette.border.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = "PASSAGE",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 0.8.sp,
-                                    color = palette.textMuted
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = row.question.stem,
-                                    fontFamily = selectFontForText(row.question.stem),
-                                    fontSize = 13.sp,
-                                    lineHeight = 20.sp,
-                                    color = palette.textSecondary
-                                )
-                            }
-                        }
+                        ExamPassageCallout(stem = row.question.stem)
                     }
 
                     Text(
-                        text = "${row.index + 1}. ${row.question.question}",
+                        text = row.question.question,
                         fontFamily = selectFontForText(row.question.question),
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        lineHeight = 23.sp,
+                        lineHeight = 23.5.sp,
                         color = palette.textPrimary
                     )
 
-                    // Question Paper Option List with Green (Correct) / Red (Wrong) / Amber (Skipped) highlighting
+                    // Options matching Question Paper design with Green / Red / Amber highlights
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         options.forEach { (letter, optText) ->
                             val isAnswerOption = optText.trim().equals(row.question.answer.trim(), ignoreCase = true)
@@ -1034,30 +1051,30 @@ private fun ExamScorecardAndReview(
                                 optText.trim().equals(row.chosenOption.trim(), ignoreCase = true)
 
                             val optionAccent: Color? = when {
-                                row.isCorrect && (isChosenOption || isAnswerOption) -> correctColor
-                                !row.isSkipped && !row.isCorrect && isChosenOption -> wrongColor
-                                !row.isSkipped && !row.isCorrect && isAnswerOption -> correctColor
-                                row.isSkipped && isAnswerOption -> skippedColor
+                                row.isCorrect && (isChosenOption || isAnswerOption) -> ExamAccent.Correct
+                                !row.isSkipped && !row.isCorrect && isChosenOption -> ExamAccent.Wrong
+                                !row.isSkipped && !row.isCorrect && isAnswerOption -> ExamAccent.Correct
+                                row.isSkipped && isAnswerOption -> ExamAccent.Skipped
                                 else -> null
                             }
                             val optionTag: String? = when {
                                 row.isCorrect && (isChosenOption || isAnswerOption) -> "Correct"
                                 !row.isSkipped && !row.isCorrect && isChosenOption -> "Your Pick"
                                 !row.isSkipped && !row.isCorrect && isAnswerOption -> "Correct"
-                                row.isSkipped && isAnswerOption -> "Skipped · Answer"
+                                row.isSkipped && isAnswerOption -> "Answer"
                                 else -> null
                             }
 
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (optionAccent != null) optionAccent.copy(alpha = 0.11f) else palette.background,
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (optionAccent != null) optionAccent.copy(alpha = 0.10f) else palette.background,
                                 border = BorderStroke(
-                                    width = if (optionAccent != null) 1.3.dp else 0.7.dp,
-                                    color = optionAccent ?: palette.border.copy(alpha = 0.5f)
+                                    width = if (optionAccent != null) 1.2.dp else 0.55.dp,
+                                    color = optionAccent ?: palette.border.copy(alpha = 0.45f)
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 46.dp)
+                                    .heightIn(min = 48.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1068,7 +1085,7 @@ private fun ExamScorecardAndReview(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(26.dp)
+                                            .size(28.dp)
                                             .clip(CircleShape)
                                             .background(optionAccent ?: palette.surface),
                                         contentAlignment = Alignment.Center
@@ -1104,44 +1121,45 @@ private fun ExamScorecardAndReview(
                         }
                     }
 
-                    // Explanation directly below the question options
+                    // Minimal Explanation Callout directly beneath the question
                     if (!row.question.explanation.isNullOrBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = palette.background,
-                            border = BorderStroke(0.6.dp, IndigoPrimary.copy(alpha = 0.28f)),
+                            shape = RoundedCornerShape(12.dp),
+                            color = IndigoPrimary.copy(alpha = if (palette.isDark) 0.11f else 0.055f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(
+                            Row(
                                 modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                IosIconSquircle(
+                                    icon = Icons.Default.Lightbulb,
+                                    tint = IndigoPrimary,
+                                    size = 26.dp,
+                                    iconSize = 14.dp,
+                                    cornerRadius = 8.dp,
+                                    contentDescription = "Explanation"
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Lightbulb,
-                                        contentDescription = "Explanation",
-                                        tint = IndigoPrimary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
                                     Text(
-                                        text = "EXPLANATION",
+                                        text = "Explanation",
                                         fontFamily = PoppinsFontFamily,
-                                        fontSize = 10.sp,
+                                        fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.7.sp,
                                         color = IndigoPrimary
                                     )
+                                    Text(
+                                        text = row.question.explanation,
+                                        fontFamily = selectFontForText(row.question.explanation),
+                                        fontSize = 13.sp,
+                                        lineHeight = 20.sp,
+                                        color = palette.textSecondary
+                                    )
                                 }
-                                Text(
-                                    text = row.question.explanation,
-                                    fontFamily = selectFontForText(row.question.explanation),
-                                    fontSize = 13.sp,
-                                    lineHeight = 20.sp,
-                                    color = palette.textSecondary
-                                )
                             }
                         }
                     }
@@ -1151,11 +1169,6 @@ private fun ExamScorecardAndReview(
     }
 }
 
-/**
- * Full-screen Marksheet viewer opened from any exam card's "Marksheet" button.
- * Reconstructs the user's attempted answer script (chosen option vs correct answer + explanation)
- * and lets them switch across multiple past attempts if present.
- */
 @Composable
 fun ExamMarksheetScreen(
     exam: ExamEntity,
@@ -1181,20 +1194,30 @@ fun ExamMarksheetScreen(
                 .fillMaxSize()
                 .background(palette.background)
                 .statusBarsPadding()
-                .padding(20.dp),
+                .padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            IosIconSquircle(
+                icon = Icons.Default.Assignment,
+                tint = IndigoPrimary,
+                size = 56.dp,
+                iconSize = 26.dp,
+                cornerRadius = 16.dp
+            )
+            Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = "No attempts recorded yet for this exam.",
-                fontSize = 14.sp,
-                color = palette.textSecondary
+                text = "No attempts recorded yet",
+                fontFamily = PoppinsFontFamily,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary
             )
             Spacer(modifier = Modifier.height(14.dp))
             Button(
                 onClick = onRetakeExam,
                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
-                shape = RoundedCornerShape(10.dp)
+                shape = CircleShape
             ) {
                 Text("Start Exam", fontFamily = PoppinsFontFamily)
             }
@@ -1231,51 +1254,12 @@ fun ExamMarksheetScreen(
             .background(palette.background)
             .testTag("exam_marksheet_screen")
     ) {
-        Surface(
-            color = palette.surface,
-            tonalElevation = 0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.testTag("marksheet_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = palette.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Marksheet & Answer Script",
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = exam.title,
-                        fontFamily = selectFontForText(exam.title),
-                        fontSize = 11.5.sp,
-                        color = palette.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-        HorizontalDivider(thickness = 0.6.dp, color = palette.border.copy(alpha = 0.5f))
+        IosExamNavBar(
+            title = "Marksheet",
+            subtitle = exam.title,
+            onBack = onClose,
+            backTestTag = "marksheet_back_button"
+        )
 
         if (sortedAttempts.size > 1) {
             Row(
@@ -1283,7 +1267,7 @@ fun ExamMarksheetScreen(
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 sortedAttempts.forEachIndexed { idx, att ->
                     val label = if (idx == 0) {
@@ -1291,9 +1275,10 @@ fun ExamMarksheetScreen(
                     } else {
                         "${dateFmt.format(Date(att.attemptedAt))} · ${formatExamMark(att.obtainedMarks)}"
                     }
-                    SettingsCompactFilterPill(
+                    IosSegmentedPill(
                         label = label,
                         selected = att.id == activeAttempt.id,
+                        accentColor = IndigoPrimary,
                         onClick = { selectedAttemptId = att.id }
                     )
                 }
@@ -1302,18 +1287,18 @@ fun ExamMarksheetScreen(
 
         if (!hasPerQuestionScript) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = palette.surface,
-                border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.6f)),
+                border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.5f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = "This earlier attempt recorded summary scores only. Retaking the exam saves every chosen option for full answer-script review.",
+                    text = "This earlier attempt saved summary marks only. Retake to record per-question answers.",
                     fontSize = 11.5.sp,
                     color = palette.textSecondary,
-                    modifier = Modifier.padding(10.dp)
+                    modifier = Modifier.padding(12.dp)
                 )
             }
         }
@@ -1335,23 +1320,33 @@ fun ExamMarksheetScreen(
 private fun ScoreMetricTile(
     label: String,
     value: String,
+    icon: ImageVector,
     accent: Color,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAppPalette.current
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         color = palette.background,
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            IosIconSquircle(
+                icon = icon,
+                tint = accent,
+                size = 28.dp,
+                iconSize = 15.dp,
+                cornerRadius = 8.dp,
+                contentDescription = label
+            )
             Text(
                 text = value,
                 fontFamily = PoppinsFontFamily,
-                fontSize = 13.5.sp,
+                fontSize = 14.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = accent,
                 maxLines = 1
