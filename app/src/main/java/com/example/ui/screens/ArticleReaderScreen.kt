@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -2105,13 +2106,29 @@ fun ArticleReaderView(
                                             onRateWord(word.id, "know")
                                             advanceOrClose()
                                         },
-                                        height = 44.dp,
+                                        height = 48.dp,
                                         unselectedContainerColor = popupUnselectedBg,
                                         unselectedBorderColor = popupUnselectedBorder,
                                         modifier = Modifier.weight(1f)
                                     )
 
-                                    // 2. Confusion / Review
+                                    // 2. Almost Learned
+                                    MinimalStatusIconButton(
+                                        icon = Icons.AutoMirrored.Filled.TrendingUp,
+                                        contentDescription = "Almost learned",
+                                        brandColor = TealAlmost,
+                                        isSelected = latestStatus.equals("almost_learned", ignoreCase = true),
+                                        onClick = {
+                                            onRateWord(word.id, "almost_learned")
+                                            advanceOrClose()
+                                        },
+                                        height = 48.dp,
+                                        unselectedContainerColor = popupUnselectedBg,
+                                        unselectedBorderColor = popupUnselectedBorder,
+                                        modifier = Modifier.weight(1f)
+                                    )
+
+                                    // 3. Confusion / Review
                                     MinimalStatusIconButton(
                                         icon = Icons.Default.Psychology,
                                         contentDescription = "Confusion",
@@ -2121,13 +2138,13 @@ fun ArticleReaderView(
                                             onRateWord(word.id, "confusion")
                                             advanceOrClose()
                                         },
-                                        height = 44.dp,
+                                        height = 48.dp,
                                         unselectedContainerColor = popupUnselectedBg,
                                         unselectedBorderColor = popupUnselectedBorder,
                                         modifier = Modifier.weight(1f)
                                     )
 
-                                    // 3. Don't Know
+                                    // 4. Don't Know
                                     MinimalStatusIconButton(
                                         icon = Icons.Default.Cancel,
                                         contentDescription = "Don't Know",
@@ -2137,7 +2154,7 @@ fun ArticleReaderView(
                                             onRateWord(word.id, "dont_know")
                                             advanceOrClose()
                                         },
-                                        height = 44.dp,
+                                        height = 48.dp,
                                         unselectedContainerColor = popupUnselectedBg,
                                         unselectedBorderColor = popupUnselectedBorder,
                                         modifier = Modifier.weight(1f)

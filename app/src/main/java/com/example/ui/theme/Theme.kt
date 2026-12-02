@@ -30,13 +30,13 @@ data class AppPalette(
 val LocalAppPalette = staticCompositionLocalOf {
     AppPalette(
         isDark = false,
-        background = Color(0xFFF8FAFC),
+        background = Color(0xFFF7F8FA),
         surface = Color.White,
         cardBackground = Color.White,
-        textPrimary = Color(0xFF0F172A),
-        textMuted = Color(0xFF64748B),
-        border = Color(0xFFE2E8F0),
-        cardBorder = Color(0xFFF1F5F9)
+        textPrimary = Color(0xFF1C1C1E),
+        textMuted = Color(0xFF8E8E93),
+        border = Color(0xFFE5E5EA),
+        cardBorder = Color(0xFFE5E5EA)
     )
 }
 
@@ -53,13 +53,13 @@ private val DarkAppPalette = AppPalette(
 
 private val LightAppPalette = AppPalette(
     isDark = false,
-    background = Color(0xFFF8FAFC),
+    background = Color(0xFFF7F8FA),
     surface = Color.White,
     cardBackground = Color.White,
-    textPrimary = Color(0xFF0F172A),
-    textMuted = Color(0xFF64748B),
-    border = Color(0xFFE2E8F0),
-    cardBorder = Color(0xFFF1F5F9)
+    textPrimary = Color(0xFF1C1C1E),
+    textMuted = Color(0xFF8E8E93),
+    border = Color(0xFFE5E5EA),
+    cardBorder = Color(0xFFE5E5EA)
 )
 
 private val DarkColorScheme =
@@ -80,13 +80,13 @@ private val LightColorScheme =
     primary = IndigoPrimary,
     secondary = IndigoSecondary,
     tertiary = EmeraldSuccess,
-    background = Color(0xFFF8FAFC),
+    background = Color(0xFFF7F8FA),
     surface = Color.White,
     onPrimary = Color.White,
     onSecondary = Color.White,
     onTertiary = Color.White,
-    onBackground = Color(0xFF0F172A),
-    onSurface = Color(0xFF0F172A),
+    onBackground = Color(0xFF1C1C1E),
+    onSurface = Color(0xFF1C1C1E),
   )
 
 @Composable

@@ -260,6 +260,7 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
             val normalized = com.example.ui.theme.normalizeWordStatus(rawStatus)
             return when (normalized) {
                 "know" -> Color.parseColor("#34C759") // Calm Apple Green
+                "almost_learned" -> Color.parseColor("#0EA5E9") // Calm Apple Cyan/Sky
                 "dont_know" -> Color.parseColor("#FF453A") // Calm Apple Coral Red
                 "confusion" -> Color.parseColor("#FF9F0A") // Calm Apple Amber
                 else -> Color.parseColor("#8E8E93") // Quiet Apple Neutral Gray

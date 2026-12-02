@@ -55,6 +55,7 @@ import org.json.JSONObject
 internal fun isWordMatchingFlashcardStatus(word: VocabularyWordEntity, selectedStatuses: Set<String>): Boolean {
     val normStatus = when (word.status.lowercase().trim()) {
         "know", "learned" -> "know"
+        "almost_learned", "almostlearned", "almost learned", "almost" -> "almost_learned"
         "confusion", "confused" -> "confusion"
         "dont_know", "needs review", "dontknow" -> "dont_know"
         else -> "unrated"
@@ -66,6 +67,7 @@ internal fun isWordMatchingFlashcardStatus(word: VocabularyWordEntity, selectedS
         when (selected) {
             "all" -> true
             "know" -> normStatus == "know"
+            "almost_learned" -> normStatus == "almost_learned"
             "confusion", "confused" -> normStatus == "confusion"
             "dont_know" -> normStatus == "dont_know"
             "unrated", "unread" -> normStatus == "unrated"
@@ -87,6 +89,7 @@ fun ColorizedQuestionText(
     val normStatus = status?.lowercase()?.trim() ?: "unrated"
     val statusColor = when (normStatus) {
         "know" -> EmeraldSuccess
+        "almost_learned" -> TealAlmost
         "confusion", "confused", "review" -> AmberWarning
         "dont_know" -> RoseError
         else -> SlateText
@@ -96,6 +99,7 @@ fun ColorizedQuestionText(
     } else {
         when (normStatus) {
             "know" -> EmeraldSuccess
+            "almost_learned" -> TealAlmost
             "confusion", "confused", "review" -> AmberWarning
             "dont_know" -> RoseError
             "unrated" -> IndigoPrimary

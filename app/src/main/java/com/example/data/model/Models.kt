@@ -3,7 +3,7 @@ package com.example.data.model
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-typealias WordStatus = String // "know", "confusion", "dont_know", "unrated"
+typealias WordStatus = String // "know", "almost_learned", "confusion", "dont_know", "unrated"
 
 @Entity(tableName = "courses")
 data class CourseEntity(
@@ -58,7 +58,7 @@ data class VocabularyWordEntity(
     val extraMeaning: String? = null,
     val example: String? = null,
     val mnemonic: String? = null,
-    val status: String = "unrated", // 'know' | 'confusion' | 'dont_know' | 'unrated'
+    val status: String = "unrated", // 'know' | 'almost_learned' | 'confusion' | 'dont_know' | 'unrated'
     val customPlacesJson: String? = null,
     val courseId: String = "course_default",
     val timesReviewed: Int = 0,
@@ -108,7 +108,7 @@ data class QuestionBankEntity(
     val filter2Label: String? = "Difficulty",
     val filter3Label: String? = "Source",
     val bankName: String = "General QB",
-    val status: String = "unrated", // 'know', 'confusion', 'dont_know', 'unrated'
+    val status: String = "unrated", // 'know', 'almost_learned', 'confusion', 'dont_know', 'unrated'
     val timesAnswered: Int = 0,
     val lastAnsweredAt: Long = 0L
 )

@@ -22,8 +22,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Assignment
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -345,14 +349,11 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                          currentRoute == "course_quiz" ||
                          currentRoute == "courses" ||
                          currentRoute == "books" ||
-                         (currentRoute == "exam" && isExamSessionActive) ||
+                         currentRoute == "exam" ||
                          (currentRoute == "games" && selectedGameSection != null)
-        val hideBottomBar = currentRoute == "flashcard" ||
-                            currentRoute == "question_bank" ||
-                            currentRoute == "course_quiz" ||
+        val hideBottomBar = (currentRoute == "flashcard" && isFocusMode) ||
                             isArticleReading ||
-                            (currentRoute == "exam" && isExamSessionActive) ||
-                            (currentRoute == "games" && selectedGameSection != null)
+                            (currentRoute == "exam" && isExamSessionActive)
 
         Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -494,51 +495,59 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
             },
             bottomBar = {
                 if (!hideBottomBar) {
-                    NavigationBar(
-                        containerColor = palette.surface,
-                        tonalElevation = 8.dp,
-                        modifier = Modifier.testTag("main_navigation_bar")
-                    ) {
-                        val navItems = listOf(
-                            NavigationItem("home", "Home", Icons.Default.Home),
-                            NavigationItem("flashcard", "Flashcard", Icons.Default.Style),
-                            NavigationItem("books", "Books", Icons.AutoMirrored.Filled.MenuBook),
-                            NavigationItem("exam", "Exam", Icons.Default.Assignment),
-                            NavigationItem("settings", "Settings", Icons.Default.Settings)
-                        )
-
-                        navItems.forEach { item ->
-                            val selected = when (item.route) {
-                                "settings" -> currentRoute == "settings" || currentRoute == "manage_words" || currentRoute == "profile"
-                                else -> currentRoute == item.route
-                            }
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.setRoute(item.route) },
-                                icon = {
-                                    Icon(
-                                        imageVector = item.icon,
-                                        contentDescription = item.label,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = item.label,
-                                        fontFamily = PoppinsFontFamily,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = if (palette.isDark) Color(0xFFA5B4FC) else IndigoPrimary,
-                                    selectedTextColor = if (palette.isDark) Color(0xFFA5B4FC) else IndigoPrimary,
-                                    unselectedIconColor = palette.textMuted,
-                                    unselectedTextColor = palette.textMuted,
-                                    indicatorColor = if (palette.isDark) Color(0xFF312E81) else IndigoLight
-                                ),
-                                modifier = Modifier.testTag("nav_item_${item.route}")
+                    Column {
+                        HorizontalDivider(color = palette.border, thickness = 0.5.dp)
+                        NavigationBar(
+                            containerColor = palette.surface.copy(alpha = 0.96f),
+                            tonalElevation = 0.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("main_navigation_bar")
+                        ) {
+                            val navItems = listOf(
+                                NavigationItem("home", "Home", Icons.Outlined.Home),
+                                NavigationItem("flashcard", "Flashcard", Icons.Outlined.Style),
+                                NavigationItem("books", "Books", Icons.AutoMirrored.Outlined.MenuBook),
+                                NavigationItem("exam", "Exam", Icons.Outlined.Assignment),
+                                NavigationItem("settings", "Settings", Icons.Outlined.Settings)
                             )
+
+                            navItems.forEach { item ->
+                                val selected = when (item.route) {
+                                    "settings" -> currentRoute == "settings" || currentRoute == "manage_words" || currentRoute == "profile"
+                                    else -> currentRoute == item.route
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.setRoute(item.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = item.icon,
+                                            contentDescription = item.label,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = item.label,
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = IndigoPrimary,
+                                        selectedTextColor = IndigoPrimary,
+                                        unselectedIconColor = Color(0xFF8E8E93),
+                                        unselectedTextColor = Color(0xFF8E8E93),
+                                        indicatorColor = Color.Transparent
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("nav_item_${item.route}")
+                                )
+                            }
                         }
                     }
                 }
@@ -772,8 +781,7 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             isFlipAnimationEnabled = isFlipAnimationEnabled,
                             isFocusMode = isFocusMode,
                             isHapticEnabled = isHapticEnabled,
-                            initialTab = if (currentRoute == "manage_words") 1 else 0,
-                            initialLibrarySection = if (currentRoute == "manage_words") "vocabulary" else "courses",
+                            initialTab = 0,
                             onToggleDarkTheme = { enable -> viewModel.setDarkTheme(enable) },
                             onToggleFlipAnimation = { enable -> viewModel.setFlipAnimationEnabled(enable) },
                             onToggleFocusMode = { enable -> viewModel.setFocusMode(enable) },

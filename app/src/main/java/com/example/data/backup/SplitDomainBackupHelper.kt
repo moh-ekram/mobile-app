@@ -568,11 +568,10 @@ class SplitDomainBackupHelper(
         examAttemptsArr: JSONArray = JSONArray(),
         examEnrollmentsArr: JSONArray = JSONArray()
     ): String {
-        val courseMap = courses.associateBy { it.id }
         val root = JSONObject().apply {
             put("app", "Memorizer")
             put("type", "course_progress_backup")
-            put("version", "2.0")
+            put("version", "2.1-id-only")
             put("userId", userId)
             put("timestamp", timestamp)
         }
@@ -581,10 +580,6 @@ class SplitDomainBackupHelper(
         courses.forEach { c ->
             coursesArray.put(JSONObject().apply {
                 put("id", c.id)
-                put("title", c.title)
-                put("description", c.description ?: "")
-                put("createdAt", c.createdAt)
-                put("columnHeadersJson", c.columnHeadersJson ?: "")
             })
         }
         root.put("courses", coursesArray)
@@ -594,18 +589,8 @@ class SplitDomainBackupHelper(
         words.forEach { w ->
             wordsArray.put(JSONObject().apply {
                 put("id", w.id)
-                put("word", w.word)
-                put("meaning", w.meaning)
-                put("group", w.group)
-                put("synonyms", w.synonyms ?: "")
-                put("extraWord", w.extraWord ?: "")
-                put("extraMeaning", w.extraMeaning ?: "")
-                put("example", w.example ?: "")
-                put("mnemonic", w.mnemonic ?: "")
-                put("status", w.status)
                 put("courseId", w.courseId)
-                put("courseTitle", courseMap[w.courseId]?.title ?: "General Course")
-                put("customPlacesJson", w.customPlacesJson ?: "")
+                put("status", w.status)
                 put("timesReviewed", w.timesReviewed)
                 put("lastReviewedAt", w.lastReviewedAt)
                 put("lastQuizStatus", w.lastQuizStatus ?: "not_studied")
@@ -647,8 +632,6 @@ class SplitDomainBackupHelper(
             archivedArr.put(JSONObject().apply {
                 put("id", arch.id)
                 put("originalId", arch.originalId)
-                put("word", arch.word)
-                put("normalizedWord", arch.normalizedWord)
                 put("courseId", arch.courseId)
                 put("status", arch.status)
                 put("timesReviewed", arch.timesReviewed)

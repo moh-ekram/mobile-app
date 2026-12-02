@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,13 +14,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cancel
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.HelpOutline
-import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
+import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,6 +44,7 @@ import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.PoppinsFontFamily
 import com.example.ui.theme.RoseError
+import com.example.ui.theme.TealAlmost
 
 data class MinimalStatusIconOption(
     val key: String,
@@ -58,14 +59,15 @@ fun buildStandardStatusOptions(
     includeFlagged: Boolean = false
 ): List<MinimalStatusIconOption> = buildList {
     if (includeAll) {
-        add(MinimalStatusIconOption("all", "All", Icons.Default.DoneAll, IndigoPrimary))
+        add(MinimalStatusIconOption("all", "All", Icons.Outlined.DoneAll, IndigoPrimary))
     }
-    add(MinimalStatusIconOption("know", "Know", Icons.Default.CheckCircle, EmeraldSuccess))
-    add(MinimalStatusIconOption("confusion", "Confusion", Icons.Default.Psychology, AmberWarning))
-    add(MinimalStatusIconOption("dont_know", "Don't Know", Icons.Default.Cancel, RoseError))
-    add(MinimalStatusIconOption("unrated", "Unrated", Icons.Default.HelpOutline, unratedColor))
+    add(MinimalStatusIconOption("know", "Know", Icons.Outlined.CheckCircle, EmeraldSuccess))
+    add(MinimalStatusIconOption("almost_learned", "Almost Learned", Icons.AutoMirrored.Outlined.TrendingUp, TealAlmost))
+    add(MinimalStatusIconOption("confusion", "Confusion", Icons.Outlined.Psychology, AmberWarning))
+    add(MinimalStatusIconOption("dont_know", "Don't Know", Icons.Outlined.Cancel, RoseError))
+    add(MinimalStatusIconOption("unrated", "Unrated", Icons.Outlined.HelpOutline, unratedColor))
     if (includeFlagged) {
-        add(MinimalStatusIconOption("flagged", "Flagged", Icons.Default.Flag, RoseError))
+        add(MinimalStatusIconOption("flagged", "Flagged", Icons.Outlined.Flag, RoseError))
     }
 }
 
@@ -84,17 +86,12 @@ fun MinimalStatusIconButton(
     unselectedBorderColor: Color? = null
 ) {
     val palette = LocalAppPalette.current
-    val inactiveBg = unselectedContainerColor ?: palette.surface
-    val inactiveBorder = unselectedBorderColor ?: if (palette.isDark) palette.border else palette.cardBorder
+    val inactiveBg = unselectedContainerColor ?: if (palette.isDark) palette.surface else Color(0xFFF2F2F7)
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(cornerRadius),
         color = if (isSelected) brandColor else inactiveBg,
-        border = BorderStroke(
-            width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) brandColor else inactiveBorder
-        ),
         modifier = modifier.height(height)
     ) {
         Box(
@@ -122,9 +119,11 @@ fun MinimalStatusIconRow(
     spacing: Dp = 8.dp,
     testTagPrefix: String? = null
 ) {
+    val effectiveSpacing = if (options.size >= 7) minOf(spacing, 5.dp) else spacing
+    val effectiveIconSize = if (options.size >= 7) minOf(iconSize, 18.dp) else iconSize
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(spacing)
+        horizontalArrangement = Arrangement.spacedBy(effectiveSpacing)
     ) {
         options.forEach { opt ->
             val btnModifier = Modifier
@@ -139,7 +138,7 @@ fun MinimalStatusIconRow(
                 isSelected = isOptionSelected(opt.key),
                 onClick = { onSelect(opt.key) },
                 height = buttonHeight,
-                iconSize = iconSize,
+                iconSize = effectiveIconSize,
                 modifier = btnModifier
             )
         }
@@ -158,16 +157,12 @@ fun MinimalGridTile(
     subtitle: String? = null
 ) {
     val palette = LocalAppPalette.current
-    val inactiveBorder = if (palette.isDark) palette.border else Color(0xFFE2E8F0)
+    val inactiveBg = if (palette.isDark) palette.surface else Color(0xFFF2F2F7)
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) accentColor else palette.surface,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) accentColor else inactiveBorder
-        ),
+        color = if (selected) accentColor else inactiveBg,
         modifier = modifier.heightIn(min = minHeight)
     ) {
         Column(
@@ -185,7 +180,7 @@ fun MinimalGridTile(
                     text = label,
                     fontFamily = PoppinsFontFamily,
                     fontSize = if (label.length > 14) 11.5.sp else 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (selected) Color.White else palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -194,7 +189,7 @@ fun MinimalGridTile(
                 if (selected && showCheckWhenSelected) {
                     Spacer(modifier = Modifier.width(3.dp))
                     Icon(
-                        imageVector = Icons.Default.Check,
+                        imageVector = Icons.Outlined.Check,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(12.dp)
@@ -222,17 +217,13 @@ fun MinimalAllToggleTile(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAppPalette.current
-    val inactiveBorder = if (palette.isDark) palette.border else Color(0xFFE2E8F0)
-    val selectedBg = if (palette.isDark) Color(0xFF312E81) else IndigoLight
+    val inactiveBg = if (palette.isDark) palette.surface else Color(0xFFF2F2F7)
+    val selectedBg = if (palette.isDark) IndigoPrimary.copy(alpha = 0.28f) else IndigoPrimary.copy(alpha = 0.12f)
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) selectedBg else palette.surface,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) IndigoPrimary else inactiveBorder
-        ),
+        color = if (selected) selectedBg else inactiveBg,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 40.dp)
@@ -245,7 +236,7 @@ fun MinimalAllToggleTile(
                 text = label,
                 fontFamily = PoppinsFontFamily,
                 fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) (if (palette.isDark) Color(0xFFC7D2FE) else IndigoPrimary) else palette.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

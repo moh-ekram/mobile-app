@@ -264,8 +264,9 @@ object ConfusionExportHelper {
 
         for (item in group.words) {
             // Word colorized by status
-            wordPaint.color = when (item.wordEntity.status) {
+            wordPaint.color = when (com.example.ui.theme.normalizeWordStatus(item.wordEntity.status)) {
                 "know" -> Color.parseColor("#059669")
+                "almost_learned" -> Color.parseColor("#0891B2")
                 "dont_know" -> Color.parseColor("#E11D48")
                 "confusion" -> Color.parseColor("#D97706")
                 else -> Color.parseColor("#1E293B")

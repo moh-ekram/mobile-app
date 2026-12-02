@@ -32,6 +32,7 @@ import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.PoppinsFontFamily
+import com.example.ui.theme.TealAlmost
 import com.example.ui.theme.selectFontForText
 
 // -------------------------------------------------------------------
@@ -179,7 +180,7 @@ fun SettingsVocabularyTab(
     val palette = LocalAppPalette.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedCourseFilter by remember(initialCourseFilterId) { mutableStateOf(initialCourseFilterId) }
-    var statusFilter by remember { mutableStateOf("all") } // all | know | confusion | dont_know | unrated | flagged
+    var statusFilter by remember { mutableStateOf("all") } // all | know | almost_learned | confusion | dont_know | unrated | flagged
     var showCourseDropdown by remember { mutableStateOf(false) }
     var selectedWordId by remember { mutableStateOf<String?>(null) }
 
@@ -195,6 +196,7 @@ fun SettingsVocabularyTab(
             val courseMatch = selectedCourseFilter == null || w.courseId == selectedCourseFilter
             val statusMatch = when (statusFilter) {
                 "know" -> w.status == "know"
+                "almost_learned" -> w.status == "almost_learned"
                 "confusion" -> w.status == "confusion"
                 "dont_know" -> w.status == "dont_know"
                 "unrated" -> w.status == "unrated" || w.status.isBlank()
@@ -325,6 +327,7 @@ fun SettingsVocabularyTab(
 
             SettingsCompactFilterPill("All", statusFilter == "all") { statusFilter = "all" }
             SettingsCompactFilterPill("Known", statusFilter == "know") { statusFilter = "know" }
+            SettingsCompactFilterPill("Almost", statusFilter == "almost_learned") { statusFilter = "almost_learned" }
             SettingsCompactFilterPill("Confused", statusFilter == "confusion") { statusFilter = "confusion" }
             SettingsCompactFilterPill("Weak", statusFilter == "dont_know") { statusFilter = "dont_know" }
             SettingsCompactFilterPill("New", statusFilter == "unrated") { statusFilter = "unrated" }
@@ -341,6 +344,7 @@ fun SettingsVocabularyTab(
                 val statusLabel = when {
                     w.isReported -> "Flagged"
                     w.status == "know" -> "Known"
+                    w.status == "almost_learned" -> "Almost"
                     w.status == "confusion" -> "Confused"
                     w.status == "dont_know" -> "Weak"
                     else -> "New"
@@ -348,6 +352,7 @@ fun SettingsVocabularyTab(
                 val statusColor = when {
                     w.isReported -> Color(0xFFDC2626)
                     w.status == "know" -> EmeraldSuccess
+                    w.status == "almost_learned" -> TealAlmost
                     w.status == "confusion" -> Color(0xFFD97706)
                     w.status == "dont_know" -> Color(0xFFDC2626)
                     else -> palette.textMuted
@@ -395,6 +400,7 @@ private fun SettingsWordDetailPopup(
     val badgeText = when {
         word.isReported -> "Flagged"
         word.status == "know" -> "Known"
+        word.status == "almost_learned" -> "Almost"
         word.status == "confusion" -> "Confused"
         word.status == "dont_know" -> "Weak"
         else -> "New"
@@ -402,6 +408,7 @@ private fun SettingsWordDetailPopup(
     val badgeColor = when {
         word.isReported -> Color(0xFFDC2626)
         word.status == "know" -> EmeraldSuccess
+        word.status == "almost_learned" -> TealAlmost
         word.status == "confusion" -> Color(0xFFD97706)
         word.status == "dont_know" -> Color(0xFFDC2626)
         else -> IndigoPrimary
@@ -497,11 +504,12 @@ private fun SettingsWordDetailPopup(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(
                         "unrated" to "New",
                         "know" to "Known",
+                        "almost_learned" to "Almost",
                         "confusion" to "Confused",
                         "dont_know" to "Weak"
                     ).forEach { (key, label) ->
@@ -861,12 +869,14 @@ fun SettingsQuestionBankTab(
                 cellsForItem = { q ->
                     val statusLabel = when (q.status) {
                         "know" -> "Known"
+                        "almost_learned" -> "Almost"
                         "confusion" -> "Confused"
                         "dont_know" -> "Weak"
                         else -> "New"
                     }
                     val statusColor = when (q.status) {
                         "know" -> EmeraldSuccess
+                        "almost_learned" -> TealAlmost
                         "confusion" -> Color(0xFFD97706)
                         "dont_know" -> Color(0xFFDC2626)
                         else -> palette.textMuted

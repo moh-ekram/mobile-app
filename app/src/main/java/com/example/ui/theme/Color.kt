@@ -19,6 +19,10 @@ val AmberWarning = Color(0xFFD97706)
 val AmberLight = Color(0xFFFFFBEB)
 val AmberBorder = Color(0xFFFDE68A)
 
+val TealAlmost = Color(0xFF0891B2)
+val TealAlmostLight = Color(0xFFECFEFF)
+val TealAlmostBorder = Color(0xFFA5F3FC)
+
 val SlateText = Color(0xFF0F172A)
 val SlateMuted = Color(0xFF64748B)
 val SlateLight = Color(0xFF8E9BB0)
@@ -37,9 +41,10 @@ val Pink40 = Color(0xFF7D5260)
 fun normalizeWordStatus(rawStatus: String?): String {
     val s = rawStatus?.lowercase()?.trim() ?: return "unrated"
     return when {
-        s == "know" || s == "known" || s == "learned" || s.contains("know") && !s.contains("dont") && !s.contains("not") -> "know"
+        s == "almost_learned" || s == "almostlearned" || s == "almost learned" || s == "almost" || s.contains("almost") -> "almost_learned"
         s == "dont_know" || s == "dontknow" || s == "don't know" || s == "unknown" || s.contains("dont") || s.contains("don't") -> "dont_know"
         s == "confusion" || s == "confused" || s.contains("confus") -> "confusion"
+        s == "know" || s == "known" || s == "learned" || (s.contains("know") && !s.contains("dont") && !s.contains("not")) -> "know"
         else -> "unrated"
     }
 }
@@ -47,6 +52,7 @@ fun normalizeWordStatus(rawStatus: String?): String {
 fun getWordStatusColor(rawStatus: String?, isDark: Boolean = false): Color {
     return when (normalizeWordStatus(rawStatus)) {
         "know" -> EmeraldSuccess
+        "almost_learned" -> if (isDark) Color(0xFF22D3EE) else TealAlmost
         "dont_know" -> RoseError
         "confusion" -> AmberWarning
         else -> if (isDark) Color(0xFFA5B4FC) else IndigoPrimary

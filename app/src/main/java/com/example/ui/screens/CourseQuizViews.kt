@@ -19,13 +19,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -61,10 +64,11 @@ internal fun QuizProgressHeaderCard(
     answeredCount: Int,
     totalCount: Int
 ) {
-    Card(
+    val palette = LocalAppPalette.current
+    Surface(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, SlateBorder),
+        color = palette.surface,
+        shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -137,13 +141,12 @@ internal fun QuizQuestionCardView(
             .filter { it.isNotBlank() }
     }
 
-    val cardBorder = BorderStroke(1.dp, SlateBorder)
-    val cardBg = Color.White
+    val palette = LocalAppPalette.current
 
-    Card(
+    Surface(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = cardBg),
-        border = cardBorder,
+        color = palette.surface,
+        shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("quiz_question_card_$qIdx")
@@ -204,9 +207,8 @@ internal fun QuizQuestionCardView(
                     if (!currentQ.stem.isNullOrBlank()) {
                         Surface(
                             onClick = { onOpenStem(currentQ.stem, currentQ.stemId) },
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFFEEF2FF),
-                            border = BorderStroke(1.dp, Color(0xFFC7D2FE)),
+                            shape = RoundedCornerShape(8.dp),
+                            color = IndigoPrimary.copy(alpha = 0.11f),
                             modifier = Modifier.testTag("read_stem_button_${currentQ.id}")
                         ) {
                             Row(
@@ -284,87 +286,82 @@ internal fun QuizQuestionCardView(
                 }
             }
 
-            // Explanation Card with Customizable Font + Font Size & LaTeX Equation Support
-            if (isAnswered && !currentQ.explanation.isNullOrBlank()) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = IndigoLight),
-                    border = BorderStroke(1.dp, Color(0xFFC7D2FE))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = "EXPLANATION",
-                            fontFamily = PoppinsFontFamily,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = IndigoPrimary,
-                            letterSpacing = 0.8.sp
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        LatexMathText(
-                            text = currentQ.explanation ?: "",
-                            fontFamily = resolveQbFontFamily(qbExplanationFont, currentQ.explanation ?: ""),
-                            fontSize = qbExplanationFontSize.sp,
-                            fontWeight = FontWeight.Normal,
-                            color = SlateText,
-                            lineHeight = (qbExplanationFontSize * 1.4f).sp
-                        )
-                    }
-                }
-            } else if (isAnswered && currentQ.explanation.isNullOrBlank() && onFindBookPassages != null) {
-                var isSearchingBooks by remember(currentQ.id, currentQ.question) { mutableStateOf(true) }
+            // Explanation Section with Toggle between Book Explanation and Excel Explanation
+            if (isAnswered) {
                 var bookPassages by remember(currentQ.id, currentQ.question) {
                     mutableStateOf<List<BookPassageMatch>>(emptyList())
                 }
+                var isSearchingBooks by remember(currentQ.id, currentQ.question) { mutableStateOf(false) }
+                var showBookExplanation by remember(currentQ.id) { mutableStateOf(true) }
 
                 LaunchedEffect(currentQ.id, currentQ.question, isAnswered) {
-                    isSearchingBooks = true
-                    bookPassages = try {
-                        onFindBookPassages(currentQ)
-                    } catch (_: Exception) {
-                        emptyList()
+                    if (onFindBookPassages != null) {
+                        isSearchingBooks = true
+                        bookPassages = try {
+                            onFindBookPassages(currentQ)
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                        isSearchingBooks = false
                     }
-                    isSearchingBooks = false
                 }
 
-                if (isSearchingBooks || bookPassages.isNotEmpty()) {
-                    Card(
+                val hasExcelExplanation = !currentQ.explanation.isNullOrBlank()
+                val hasBookExplanation = bookPassages.isNotEmpty()
+
+                if (hasExcelExplanation || hasBookExplanation || isSearchingBooks) {
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 12.dp)
-                            .testTag("smart_book_explanation_card_${currentQ.id}"),
+                            .testTag("explanation_card_${currentQ.id}"),
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC)),
-                        border = BorderStroke(1.dp, Color(0xFFCBD5E1))
+                        color = if (showBookExplanation && hasBookExplanation) palette.background else IndigoPrimary.copy(alpha = if (palette.isDark) 0.12f else 0.06f)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.MenuBook,
-                                    contentDescription = null,
-                                    tint = IndigoPrimary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "BOOK EXPLANATION",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IndigoPrimary,
-                                    letterSpacing = 0.8.sp
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (showBookExplanation && hasBookExplanation) Icons.Default.MenuBook else Icons.Default.Info,
+                                        contentDescription = null,
+                                        tint = IndigoPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (showBookExplanation && hasBookExplanation) "BOOK EXPLANATION" else "EXPLANATION (EXCEL)",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = IndigoPrimary,
+                                        letterSpacing = 0.8.sp
+                                    )
+                                }
+
+                                if (hasExcelExplanation && hasBookExplanation) {
+                                    TextButton(
+                                        onClick = { showBookExplanation = !showBookExplanation },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text(
+                                            text = if (showBookExplanation) "View Excel Expl." else "View Book Expl.",
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = IndigoPrimary
+                                        )
+                                    }
+                                }
                             }
 
-                            if (isSearchingBooks) {
+                            if (isSearchingBooks && !hasExcelExplanation) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -381,13 +378,12 @@ internal fun QuizQuestionCardView(
                                         color = SlateMuted
                                     )
                                 }
-                            } else {
+                            } else if (showBookExplanation && hasBookExplanation) {
                                 bookPassages.forEach { match ->
                                     Surface(
                                         onClick = { onOpenBookPassage(match) },
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Color.White,
-                                        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                        color = palette.surface,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("book_passage_item_${match.bookId}_${match.pageNumber}")
@@ -427,94 +423,32 @@ internal fun QuizQuestionCardView(
                                                 }
                                             }
 
-                                            val highlightedParagraph = remember(
-                                                match.passageSnippet,
-                                                match.bestLine,
-                                                match.matchedTerms
-                                            ) {
-                                                buildAnnotatedString {
-                                                    val para = match.passageSnippet
-                                                    append(para)
-
-                                                    val candidateLine = match.bestLine.trim().ifBlank {
-                                                        com.example.data.search.BookSearchEngine.findBestMatchingLine(
-                                                            para,
-                                                            match.matchedTerms.joinToString(" ")
-                                                        )
-                                                    }
-
-                                                    if (candidateLine.length >= 3) {
-                                                        val idx = para.indexOf(candidateLine, ignoreCase = true)
-                                                        if (idx >= 0) {
-                                                            val end = (idx + candidateLine.length).coerceAtMost(para.length)
-                                                            addStyle(
-                                                                SpanStyle(
-                                                                    background = IndigoPrimary.copy(alpha = 0.11f),
-                                                                    color = Color(0xFF1E1B4B),
-                                                                    fontWeight = FontWeight.SemiBold
-                                                                ),
-                                                                idx,
-                                                                end
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            // Minimal paragraph highlight container with subtle accent bar
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(IntrinsicSize.Min)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(IndigoPrimary.copy(alpha = 0.04f))
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .width(3.dp)
-                                                        .fillMaxHeight()
-                                                        .background(IndigoPrimary.copy(alpha = 0.72f))
-                                                )
-                                                Text(
-                                                    text = highlightedParagraph,
-                                                    fontFamily = resolveQbFontFamily(qbExplanationFont, match.passageSnippet),
-                                                    fontSize = qbExplanationFontSize.sp,
-                                                    color = SlateText.copy(alpha = 0.80f),
-                                                    lineHeight = (qbExplanationFontSize * 1.48f).sp,
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                                                )
-                                            }
-
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Open in Book Reader",
-                                                    fontFamily = PoppinsFontFamily,
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = IndigoPrimary
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                                    contentDescription = null,
-                                                    tint = IndigoPrimary,
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                            }
+                                            Text(
+                                                text = match.passageSnippet,
+                                                fontFamily = selectFontForText(match.passageSnippet),
+                                                fontSize = 12.sp,
+                                                color = SlateText,
+                                                lineHeight = 17.sp
+                                            )
                                         }
                                     }
                                 }
+                            } else if (hasExcelExplanation) {
+                                LatexMathText(
+                                    text = currentQ.explanation ?: "",
+                                    fontFamily = resolveQbFontFamily(qbExplanationFont, currentQ.explanation ?: ""),
+                                    fontSize = qbExplanationFontSize.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = SlateText,
+                                    lineHeight = (qbExplanationFontSize * 1.4f).sp
+                                )
                             }
+                        }
                     }
                 }
             }
         }
     }
-}
 }
 
 @Composable
@@ -525,15 +459,16 @@ internal fun QuizSummaryView(
     onRetake: () -> Unit,
     onBackToBanks: (() -> Unit)? = null
 ) {
+    val palette = LocalAppPalette.current
     val percent = if (total > 0) (score * 100 / total) else 0
 
-    Card(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 20.dp),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(SlateBorder))
+        shape = RoundedCornerShape(16.dp),
+        color = palette.surface,
+        shadowElevation = if (palette.isDark) 0.dp else 0.5.dp
     ) {
         Column(
             modifier = Modifier
@@ -544,32 +479,32 @@ internal fun QuizSummaryView(
         ) {
             Box(
                 modifier = Modifier
-                    .size(76.dp)
+                    .size(72.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFFEF3C7)),
+                    .background(IndigoPrimary.copy(alpha = 0.11f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.EmojiEvents,
+                    imageVector = Icons.Outlined.EmojiEvents,
                     contentDescription = null,
-                    tint = Color(0xFFD97706),
-                    modifier = Modifier.size(42.dp)
+                    tint = IndigoPrimary,
+                    modifier = Modifier.size(38.dp)
                 )
             }
 
             Text(
                 text = "Practice Complete!",
                 fontFamily = PoppinsFontFamily,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = SlateText
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.textPrimary
             )
 
             Text(
                 text = "Round Score: $score / $total ($percent%)",
                 fontFamily = PoppinsFontFamily,
                 fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 color = if (percent >= 70) EmeraldSuccess else RoseError
             )
 
@@ -577,7 +512,7 @@ internal fun QuizSummaryView(
                 text = if (percent >= 70) "Great score, keep it up!" else "Keep practicing to improve scores",
                 fontFamily = PoppinsFontFamily,
                 fontSize = 13.sp,
-                color = SlateMuted,
+                color = palette.textMuted,
                 textAlign = TextAlign.Center
             )
 
@@ -585,27 +520,33 @@ internal fun QuizSummaryView(
 
             Button(
                 onClick = onRetake,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                contentPadding = PaddingValues(0.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(48.dp)
+                    .clip(CircleShape)
+                    .background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoSecondary)))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null)
-                    Text("Try Another Round", fontWeight = FontWeight.Bold)
+                    Icon(Icons.Outlined.Refresh, contentDescription = null)
+                    Text("Try Another Round", fontWeight = FontWeight.SemiBold)
                 }
             }
 
             if (isQuestionBank && onBackToBanks != null) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onBackToBanks,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = IndigoPrimary),
-                    border = BorderStroke(1.dp, IndigoPrimary),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (palette.isDark) palette.background else Color(0xFFF2F2F7),
+                        contentColor = IndigoPrimary
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -614,8 +555,8 @@ internal fun QuizSummaryView(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = IndigoPrimary)
-                        Text("Back to Question Banks", fontWeight = FontWeight.Bold)
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, tint = IndigoPrimary)
+                        Text("Back to Question Banks", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -676,10 +617,11 @@ internal fun CourseQuizConfigView(
     ) {
         // Filter Options Card - Always Open per user requirement
         item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, SlateBorder),
+            val palette = LocalAppPalette.current
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("quiz_test_filter_grid")
@@ -725,17 +667,16 @@ internal fun CourseQuizConfigView(
 
                         // Eligible count badge
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = IndigoLight,
-                            border = BorderStroke(1.dp, Color(0xFFC7D2FE))
+                            shape = CircleShape,
+                            color = IndigoPrimary.copy(alpha = 0.11f)
                         ) {
                             Text(
                                 text = "${matchingWords.size} Words",
                                 fontFamily = PoppinsFontFamily,
                                 fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = IndigoPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.5.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
@@ -969,8 +910,7 @@ internal fun CourseQuizConfigView(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFFF8FAFC))
-                                    .border(1.dp, SlateBorder, RoundedCornerShape(10.dp))
+                                    .background(Color(0xFFF2F2F7))
                                     .padding(3.dp)
                             ) {
                                 listOf("serial" to "Serial", "random" to "Random").forEach { (ordKey, ordLabel) ->
@@ -988,7 +928,7 @@ internal fun CourseQuizConfigView(
                                             text = ordLabel,
                                             fontFamily = PoppinsFontFamily,
                                             fontSize = 11.5.sp,
-                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                            fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
                                             color = if (isSel) Color.White else SlateText
                                         )
                                     }
@@ -1002,15 +942,14 @@ internal fun CourseQuizConfigView(
                                 text = "View Style",
                                 fontFamily = PoppinsFontFamily,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = SlateText
                             )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFFF8FAFC))
-                                    .border(1.dp, SlateBorder, RoundedCornerShape(10.dp))
+                                    .background(Color(0xFFF2F2F7))
                                     .padding(3.dp)
                             ) {
                                 listOf(
@@ -1032,7 +971,7 @@ internal fun CourseQuizConfigView(
                                             text = vmLabel,
                                             fontFamily = PoppinsFontFamily,
                                             fontSize = 11.sp,
-                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                            fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
                                             color = if (isSel) Color.White else SlateText
                                         )
                                     }
@@ -1046,10 +985,11 @@ internal fun CourseQuizConfigView(
 
         // Question Limit Card
         item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, SlateBorder)
+            val palette = LocalAppPalette.current
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = if (palette.isDark) 0.dp else 0.5.dp
             ) {
                 Column(
                     modifier = Modifier
@@ -1061,8 +1001,8 @@ internal fun CourseQuizConfigView(
                         text = "Question Limit",
                         fontFamily = PoppinsFontFamily,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SlateText
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
                     )
 
                     Row(
@@ -1070,19 +1010,19 @@ internal fun CourseQuizConfigView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val softBg = if (palette.isDark) palette.background else Color(0xFFF2F2F7)
                         // All / Infinite Icon Button
                         Surface(
                             onClick = { onCountChange(0) },
                             shape = CircleShape,
-                            color = if (questionCount == 0) IndigoPrimary else Color(0xFFF8FAFC),
-                            border = BorderStroke(1.5.dp, if (questionCount == 0) IndigoPrimary else SlateBorder),
-                            modifier = Modifier.size(42.dp)
+                            color = if (questionCount == 0) IndigoPrimary else softBg,
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    Icons.Default.AllInclusive,
+                                    Icons.Outlined.AllInclusive,
                                     contentDescription = "All",
-                                    tint = if (questionCount == 0) Color.White else SlateMuted,
+                                    tint = if (questionCount == 0) Color.White else palette.textMuted,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -1094,17 +1034,16 @@ internal fun CourseQuizConfigView(
                             Surface(
                                 onClick = { onCountChange(cnt) },
                                 shape = CircleShape,
-                                color = if (isSel) IndigoPrimary else Color(0xFFF8FAFC),
-                                border = BorderStroke(1.5.dp, if (isSel) IndigoPrimary else SlateBorder),
-                                modifier = Modifier.size(42.dp)
+                                color = if (isSel) IndigoPrimary else softBg,
+                                modifier = Modifier.size(44.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
                                         text = cnt.toString(),
                                         fontFamily = PoppinsFontFamily,
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSel) Color.White else SlateText
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isSel) Color.White else palette.textPrimary
                                     )
                                 }
                             }
@@ -1120,17 +1059,27 @@ internal fun CourseQuizConfigView(
             Button(
                 onClick = onStart,
                 enabled = totalEligible > 0,
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (totalEligible > 0) Color.Transparent else SlateBorder,
+                    contentColor = Color.White
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                contentPadding = PaddingValues(0.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(52.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (totalEligible > 0) Modifier.background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoSecondary)))
+                        else Modifier
+                    )
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Icon(Icons.Outlined.PlayArrow, contentDescription = null)
                     Text(
                         text = if (totalEligible > 0) {
                             val countText = if (questionCount > 0 && questionCount < totalEligible) "$questionCount of $totalEligible" else "$totalEligible"
@@ -1140,7 +1089,7 @@ internal fun CourseQuizConfigView(
                         },
                         fontFamily = PoppinsFontFamily,
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }

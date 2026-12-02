@@ -41,6 +41,7 @@ import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.PoppinsFontFamily
+import com.example.ui.theme.TealAlmost
 import com.example.ui.theme.selectFontForText
 import com.example.ui.viewmodel.MemorizerViewModel
 import java.text.SimpleDateFormat
@@ -931,6 +932,7 @@ fun AdminQuestionDetailPopup(
 
     val statusColor = when (question.status) {
         "know" -> EmeraldSuccess
+        "almost_learned" -> TealAlmost
         "confusion" -> Color(0xFFD97706)
         "dont_know" -> Color(0xFFDC2626)
         else -> palette.textMuted
@@ -1049,11 +1051,12 @@ fun AdminQuestionDetailPopup(
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 listOf(
                     "unrated" to "New",
                     "know" to "Known",
+                    "almost_learned" to "Almost",
                     "confusion" to "Confused",
                     "dont_know" to "Weak"
                 ).forEach { (key, label) ->

@@ -43,6 +43,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+// iOS Accent Color
+private val IOSBlue = Color(0xFF007AFF)
+private val IOSBg = Color(0xFFF2F2F7)
+private val IOSCardBg = Color(0xFFFFFFFF)
+private val IOSTextPrimary = Color(0xFF1C1C1E)
+private val IOSTextSecondary = Color(0xFF48484A)
+private val IOSTextMuted = Color(0xFF8E8E93)
+private val IOSDivider = Color(0xFFE5E5EA)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConfusionSetScreen(
@@ -62,7 +71,6 @@ fun ConfusionSetScreen(
         onDispose { tts.shutdown() }
     }
 
-    // Restore last selected course and config from persistent local storage
     val initialSavedCourseId = remember {
         ConfusionSetCacheManager.getLastCourseId(context)
     }
@@ -70,7 +78,6 @@ fun ConfusionSetScreen(
         ConfusionSetCacheManager.loadConfig(context)
     }
 
-    // Selected Course state: only compare words belonging to this course
     val eligibleCourses = remember(courses, words) {
         val courseIdsWithWords = words.map { it.courseId }.toSet()
         courses.filter { it.id in courseIdsWithWords }.ifEmpty { courses }
@@ -91,15 +98,12 @@ fun ConfusionSetScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isSearchExpanded by remember { mutableStateOf(false) }
 
-    // Configuration state initialized from persistent storage
     var config by remember { mutableStateOf(initialSavedConfig) }
 
-    // Filter words strictly belonging to selected course
     val courseWords = remember(words, selectedCourseId) {
         words.filter { it.courseId == selectedCourseId }
     }
 
-    // Load cached confusion groups immediately from local storage (Zero-reset, instant display)
     val initialCache = remember(selectedCourseId) {
         ConfusionSetCacheManager.loadConfusionGroups(
             context = context,
@@ -109,7 +113,6 @@ fun ConfusionSetScreen(
         )
     }
 
-    // State tracking groups, cache status, and rematching
     var isComputing by remember { mutableStateOf(false) }
     var confusionGroups by remember(selectedCourseId) {
         val initial = initialCache?.groups ?: emptyList()
@@ -123,7 +126,6 @@ fun ConfusionSetScreen(
     }
     var rematchTrigger by remember { mutableIntStateOf(0) }
 
-    // Recompute or load confusion groups asynchronously when course, words, config, or user rematch changes
     LaunchedEffect(courseWords, config, rematchTrigger) {
         if (courseWords.isEmpty()) {
             confusionGroups = emptyList()
@@ -132,7 +134,6 @@ fun ConfusionSetScreen(
             return@LaunchedEffect
         }
 
-        // Try to load cached groups from local storage
         val cached = ConfusionSetCacheManager.loadConfusionGroups(
             context = context,
             courseId = selectedCourseId,
@@ -140,7 +141,6 @@ fun ConfusionSetScreen(
             config = config
         )
 
-        // If rematch was not explicitly triggered and cached groups match exact words + settings:
         if (rematchTrigger == 0 && cached != null && cached.isExactMatch) {
             confusionGroups = if (config.sortBy == SortOption.RANDOM) cached.groups.shuffled() else cached.groups
             isCachedMatch = true
@@ -149,7 +149,6 @@ fun ConfusionSetScreen(
             return@LaunchedEffect
         }
 
-        // Otherwise compute similarity in background and save to local storage
         isComputing = true
         withContext(Dispatchers.Default) {
             val groups = ConfusionSimilarityEngine.findConfusionGroups(
@@ -157,7 +156,6 @@ fun ConfusionSetScreen(
                 config = config,
                 getPlaceValue = getPlaceValue
             )
-            // Persist matched confusion sets to local storage
             ConfusionSetCacheManager.saveConfusionGroups(
                 context = context,
                 courseId = selectedCourseId,
@@ -174,7 +172,6 @@ fun ConfusionSetScreen(
         }
     }
 
-    // Search filtered groups
     val filteredGroups = remember(confusionGroups, searchQuery) {
         val query = searchQuery.trim().lowercase(Locale.ROOT)
         if (query.isBlank()) confusionGroups
@@ -187,7 +184,6 @@ fun ConfusionSetScreen(
         }
     }
 
-    // Unique words count across matching groups
     val uniqueWordsCount = remember(filteredGroups) {
         filteredGroups.flatMap { it.words.map { w -> w.wordEntity.id } }.distinct().size
     }
@@ -195,97 +191,82 @@ fun ConfusionSetScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
+            .background(IOSBg)
     ) {
-        // 1. Compact Header
+        // 1. iOS Header (Translucent, single centered title, back chevron, no 75% badge)
         Surface(
-            color = Color.White,
-            shadowElevation = 1.dp,
+            color = Color.White.copy(alpha = 0.9f),
+            shadowElevation = 0.5.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Row(
+                Box(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    contentAlignment = Alignment.Center
                 ) {
+                    // Back button on left
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         IconButton(
                             onClick = onBack,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(32.dp)
                                 .testTag("confusion_set_back_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back to Games",
-                                tint = SlateText
-                            )
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "Confusion Set",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SlateText
+                                text = "‹",
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Light,
+                                color = IOSBlue
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                color = IndigoLight,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "${config.threshold.toInt()}%",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IndigoPrimary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
+                        }
+
+                        // Settings button on right
+                        IconButton(
+                            onClick = { showAdvancedSettings = true },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("confusion_set_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Advanced Settings",
+                                tint = IOSBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
 
-                    // Advanced Settings button
-                    IconButton(
-                        onClick = { showAdvancedSettings = true },
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(if (showAdvancedSettings) IndigoLight else Color(0xFFF1F5F9))
-                            .testTag("confusion_set_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = "Advanced Settings",
-                            tint = if (showAdvancedSettings) IndigoPrimary else SlateText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    // Centered Title
+                    Text(
+                        text = "Confusion Set",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = IOSTextPrimary,
+                        textAlign = TextAlign.Center
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // 2. Course Selector Bar with Iconized Expandable Search (replaces search field)
+                // 2. Top Controls (No white container box, slim rounded folder dropdown, plain icon buttons)
                 val selectedCourse = courses.find { it.id == selectedCourseId }
 
                 if (isSearchExpanded) {
-                    // Expanded Search Bar taking over the course selector row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
+                            .height(38.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedTextField(
                             value = searchQuery,
@@ -294,15 +275,15 @@ fun ConfusionSetScreen(
                                 Text(
                                     text = "Search in ${selectedCourse?.title ?: "course"}...",
                                     fontSize = 12.sp,
-                                    color = SlateMuted
+                                    color = IOSTextMuted
                                 )
                             },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Default.Search,
                                     contentDescription = null,
-                                    tint = IndigoPrimary,
-                                    modifier = Modifier.size(17.dp)
+                                    tint = IOSBlue,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             },
                             trailingIcon = {
@@ -316,8 +297,8 @@ fun ConfusionSetScreen(
                                     Icon(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "Collapse search",
-                                        tint = SlateMuted,
-                                        modifier = Modifier.size(16.dp)
+                                        tint = IOSTextMuted,
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             },
@@ -325,31 +306,30 @@ fun ConfusionSetScreen(
                             shape = RoundedCornerShape(10.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = Color.White,
-                                unfocusedContainerColor = Color(0xFFF8FAFC),
-                                focusedBorderColor = IndigoPrimary,
-                                unfocusedBorderColor = SlateBorder
+                                unfocusedContainerColor = Color(0xFFE5E5EA).copy(alpha = 0.5f),
+                                focusedBorderColor = IOSBlue,
+                                unfocusedBorderColor = Color.Transparent
                             ),
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
                 } else {
-                    // Normal state: Course Selector with compact Search Icon Button on the right
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        // Slim rounded folder dropdown button
                         Surface(
                             onClick = { showCourseMenu = true },
                             shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFFF1F5F9),
-                            border = BorderStroke(1.dp, SlateBorder),
+                            color = Color(0xFFE5E5EA).copy(alpha = 0.5f),
                             modifier = Modifier.weight(1f)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -361,15 +341,15 @@ fun ConfusionSetScreen(
                                     Icon(
                                         imageVector = Icons.Default.Folder,
                                         contentDescription = null,
-                                        tint = IndigoPrimary,
-                                        modifier = Modifier.size(17.dp)
+                                        tint = IOSBlue,
+                                        modifier = Modifier.size(15.dp)
                                     )
                                     Text(
                                         text = selectedCourse?.title ?: "Select Course",
                                         fontFamily = PoppinsFontFamily,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = SlateText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = IOSTextPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -377,38 +357,33 @@ fun ConfusionSetScreen(
                                         text = "(${courseWords.size})",
                                         fontFamily = PoppinsFontFamily,
                                         fontSize = 11.sp,
-                                        color = SlateMuted
+                                        color = IOSTextMuted
                                     )
                                 }
                                 Icon(
                                     imageVector = Icons.Default.ArrowDropDown,
                                     contentDescription = "Select Course",
-                                    tint = SlateMuted,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = IOSTextMuted,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
 
-                        // Iconized Search Button
+                        // Plain search icon button (no big circular background)
                         IconButton(
                             onClick = { isSearchExpanded = true },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFFF1F5F9))
-                                .border(1.dp, SlateBorder, RoundedCornerShape(8.dp))
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Search,
                                 contentDescription = "Search words",
-                                tint = if (searchQuery.isNotBlank()) IndigoPrimary else SlateText,
+                                tint = if (searchQuery.isNotBlank()) IOSBlue else IOSTextSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
 
-                // Course Selection Dropdown Menu
                 DropdownMenu(
                     expanded = showCourseMenu,
                     onDismissRequest = { showCourseMenu = false }
@@ -425,13 +400,13 @@ fun ConfusionSetScreen(
                                     Text(
                                         text = course.title,
                                         fontWeight = if (course.id == selectedCourseId) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (course.id == selectedCourseId) IndigoPrimary else SlateText
+                                        color = if (course.id == selectedCourseId) IOSBlue else IOSTextPrimary
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Text(
                                         text = "$count words",
                                         fontSize = 11.sp,
-                                        color = SlateMuted
+                                        color = IOSTextMuted
                                     )
                                 }
                             },
@@ -446,61 +421,27 @@ fun ConfusionSetScreen(
             }
         }
 
-        // 4. Minimized Clean Summary Bar (Never overlaps!)
+        // 3. Info Row ("60 groups · 141 words" in small light-gray text, plain shuffle/refresh, clean accent pill quiz button)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "${filteredGroups.size} grps · $uniqueWordsCount wds",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SlateText
-                )
-
-                // Cache indicator badge: Shows results are saved in local storage
-                if (isCachedMatch && confusionGroups.isNotEmpty()) {
-                    Surface(
-                        color = Color(0xFFF0FDF4),
-                        shape = RoundedCornerShape(4.dp),
-                        border = BorderStroke(1.dp, Color(0xFFBBF7D0))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = "Saved in local storage",
-                                tint = EmeraldSuccess,
-                                modifier = Modifier.size(9.dp)
-                            )
-                            Text(
-                                text = "Saved",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = EmeraldSuccess
-                            )
-                        }
-                    }
-                }
-            }
+            Text(
+                text = "${filteredGroups.size} groups · $uniqueWordsCount words",
+                fontFamily = PoppinsFontFamily,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = IOSTextMuted
+            )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // Shuffle Groups Button
+                // Shuffle plain icon button
                 IconButton(
                     onClick = {
                         hapticHelper.subtleTick()
@@ -508,19 +449,17 @@ fun ConfusionSetScreen(
                     },
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFF1F5F9))
                         .testTag("confusion_shuffle_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Shuffle,
                         contentDescription = "Shuffle groups",
-                        tint = IndigoPrimary,
-                        modifier = Modifier.size(14.dp)
+                        tint = IOSTextSecondary,
+                        modifier = Modifier.size(15.dp)
                     )
                 }
 
-                // Re-match / Refresh Button to allow manual recalculation anytime
+                // Refresh plain icon button
                 IconButton(
                     onClick = {
                         hapticHelper.subtleTick()
@@ -528,44 +467,41 @@ fun ConfusionSetScreen(
                     },
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFF1F5F9))
                         .testTag("confusion_rematch_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "Re-match words",
-                        tint = if (isComputing) IndigoPrimary else SlateMuted,
-                        modifier = Modifier.size(14.dp)
+                        tint = if (isComputing) IOSBlue else IOSTextSecondary,
+                        modifier = Modifier.size(15.dp)
                     )
                 }
 
-                // Global Quiz Button: Quizzes all confusion sets together
+                // Quiz clean filled pill button in accent color with white text, no border
                 if (filteredGroups.isNotEmpty()) {
                     Surface(
                         onClick = { showGlobalQuiz = true },
-                        shape = RoundedCornerShape(8.dp),
-                        color = IndigoLight,
-                        border = BorderStroke(1.dp, IndigoPrimary.copy(alpha = 0.3f)),
+                        shape = RoundedCornerShape(16.dp),
+                        color = IOSBlue,
                         modifier = Modifier.testTag("global_confusion_quiz_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Quiz,
                                 contentDescription = "Quiz All Sets",
-                                tint = IndigoPrimary,
+                                tint = Color.White,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = "Quiz (${filteredGroups.size})",
                                 fontFamily = PoppinsFontFamily,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = IndigoPrimary
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
                             )
                         }
                     }
@@ -573,7 +509,7 @@ fun ConfusionSetScreen(
             }
         }
 
-        // 5. Main Content: List of Confusion Groups or Loading / Empty States
+        // 4. Main Content: List of Confusion Groups
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -589,16 +525,16 @@ fun ConfusionSetScreen(
                         verticalArrangement = Arrangement.Center
                     ) {
                         CircularProgressIndicator(
-                            color = IndigoPrimary,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(36.dp)
+                            color = IOSBlue,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(32.dp)
                         )
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = "Analyzing vocabulary similarity...",
                             fontFamily = PoppinsFontFamily,
-                            fontSize = 13.sp,
-                            color = SlateMuted
+                            fontSize = 12.5.sp,
+                            color = IOSTextMuted
                         )
                     }
                 }
@@ -613,8 +549,8 @@ fun ConfusionSetScreen(
                         Icon(
                             imageVector = Icons.Default.MenuBook,
                             contentDescription = null,
-                            tint = SlateBorder,
-                            modifier = Modifier.size(48.dp)
+                            tint = IOSTextMuted,
+                            modifier = Modifier.size(44.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
@@ -622,13 +558,13 @@ fun ConfusionSetScreen(
                             fontFamily = PoppinsFontFamily,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = SlateText
+                            color = IOSTextPrimary
                         )
                         Text(
                             text = "Select another course or add vocabulary words.",
                             fontFamily = PoppinsFontFamily,
-                            fontSize = 12.5.sp,
-                            color = SlateMuted,
+                            fontSize = 12.sp,
+                            color = IOSTextMuted,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -641,61 +577,38 @@ fun ConfusionSetScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(IndigoLight),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SearchOff,
-                                contentDescription = null,
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Icon(
+                            imageVector = Icons.Default.SearchOff,
+                            contentDescription = null,
+                            tint = IOSTextMuted,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = if (searchQuery.isNotBlank()) "No matching confusion groups found" else "No confusion pairs found",
                             fontFamily = PoppinsFontFamily,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SlateText
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = IOSTextPrimary
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = if (searchQuery.isNotBlank()) {
                                 "Try searching for a different word or clearing the query."
                             } else {
-                                "No words meet the current ${config.threshold.toInt()}% threshold in '${getPlaceLabel(config.field.placeNumber, selectedCourseId)}'. Try lowering the threshold or changing the matching mode."
+                                "No words meet the current ${config.threshold.toInt()}% threshold. Try lowering the threshold."
                             },
                             fontFamily = PoppinsFontFamily,
-                            fontSize = 12.5.sp,
-                            color = SlateMuted,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            fontSize = 12.sp,
+                            color = IOSTextMuted,
+                            textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        if (config.threshold > 65.0 && searchQuery.isBlank()) {
-                            Button(
-                                onClick = {
-                                    val newConfig = config.copy(threshold = 65.0)
-                                    config = newConfig
-                                    ConfusionSetCacheManager.saveConfig(context, newConfig)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
-                            ) {
-                                Text("Try 65% Similarity Threshold", fontSize = 12.5.sp)
-                            }
-                        }
                     }
                 }
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 40.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(filteredGroups, key = { it.id }) { group ->
@@ -711,7 +624,6 @@ fun ConfusionSetScreen(
         }
     }
 
-    // Advanced Settings Dialog / Popover (Compact, side-by-side, toggle switches & icons)
     if (showAdvancedSettings) {
         val selectedCourse = courses.find { it.id == selectedCourseId }
         AdvancedSettingsDialog(
@@ -728,7 +640,6 @@ fun ConfusionSetScreen(
         )
     }
 
-    // Global Quiz Dialog encompassing all confusion groups in the course
     if (showGlobalQuiz && filteredGroups.isNotEmpty()) {
         GlobalConfusionQuizDialog(
             groups = filteredGroups,
@@ -740,8 +651,12 @@ fun ConfusionSetScreen(
 }
 
 /**
- * Individual Confusion Set Card displaying clustered words.
- * Clean & minimal: No duplicate reason text, no per-card quiz button.
+ * iOS Group Card:
+ * - One white rounded card (radius 16px) with soft shadow or none.
+ * - No inner boxes or borders.
+ * - Separate words with thin light divider line only.
+ * - Remove "2 Words" text.
+ * - Match percentage as small pill with just "75%".
  */
 @Composable
 private fun ConfusionGroupCard(
@@ -750,11 +665,10 @@ private fun ConfusionGroupCard(
     onSpeak: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, SlateBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = IOSCardBg,
+        shadowElevation = 0.5.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -762,54 +676,37 @@ private fun ConfusionGroupCard(
                 .fillMaxWidth()
                 .padding(14.dp)
         ) {
-            // Card Top Bar: Clean "90% Match" Badge and Word Count (No duplicate reason line, no redundant quiz button)
+            // Match percentage pill (just "75%") in accent color / pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.Start
             ) {
-                val scoreColor = when {
-                    group.maxSimilarity >= 85.0 -> EmeraldSuccess
-                    group.maxSimilarity >= 75.0 -> IndigoPrimary
-                    else -> AmberWarning
-                }
-                val scoreBg = when {
-                    group.maxSimilarity >= 85.0 -> EmeraldLight
-                    group.maxSimilarity >= 75.0 -> IndigoLight
-                    else -> AmberLight
-                }
-
                 Surface(
-                    color = scoreBg,
+                    color = IOSBlue.copy(alpha = 0.1f),
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
-                        text = "%.0f%% Match".format(Locale.US, group.maxSimilarity),
+                        text = "%.0f%%".format(Locale.US, group.maxSimilarity),
                         fontFamily = PoppinsFontFamily,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = scoreColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
+                        color = IOSBlue,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
-
-                Text(
-                    text = "${group.words.size} Words",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SlateMuted
-                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = Color(0xFFF1F5F9), thickness = 1.dp)
-            Spacer(modifier = Modifier.height(8.dp))
 
-            // Word Items inside the confusion group
+            // Word Items inside the confusion group separated by thin divider line only
             group.words.forEachIndexed { index, item ->
                 if (index > 0) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider(
+                        color = IOSDivider,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
                 }
                 ConfusionWordRow(
                     item = item,
@@ -822,9 +719,12 @@ private fun ConfusionGroupCard(
 }
 
 /**
- * Individual Word Row inside a Confusion Group Card.
- * Uses word status color indicator directly without buttons or dropdowns.
- * Omits "Place 3:" prefix text to display extra/synonyms directly.
+ * Individual Word Row:
+ * - English word: near-black, semibold.
+ * - Bengali meaning: medium gray.
+ * - Synonyms: lighter gray.
+ * - Speaker icon: small and gray.
+ * - Removed green/purple/rose status colors.
  */
 @Composable
 private fun ConfusionWordRow(
@@ -832,107 +732,75 @@ private fun ConfusionWordRow(
     config: ConfusionConfig,
     onSpeak: () -> Unit
 ) {
-    // Word colorized directly according to its study status (like Flashcards)
-    val statusColor = when (item.wordEntity.status) {
-        "know" -> EmeraldSuccess
-        "dont_know" -> RoseError
-        "confusion" -> AmberWarning
-        else -> Color(0xFF1E293B) // unrated dark slate
-    }
-
-    Surface(
-        color = Color(0xFFF8FAFC),
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+    Column(
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Word header with colorized word and audio button
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                Text(
+                    text = item.place1,
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = IOSTextPrimary
+                )
+
+                IconButton(
+                    onClick = onSpeak,
+                    modifier = Modifier.size(20.dp)
                 ) {
-                    // Main word styled in status color directly!
-                    Text(
-                        text = item.place1,
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = statusColor
+                    Icon(
+                        imageVector = Icons.Default.VolumeUp,
+                        contentDescription = "Speak word",
+                        tint = IOSTextMuted,
+                        modifier = Modifier.size(14.dp)
                     )
+                }
 
-                    IconButton(
-                        onClick = onSpeak,
-                        modifier = Modifier.size(22.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VolumeUp,
-                            contentDescription = "Speak word",
-                            tint = IndigoPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-
-                    // Optional phonetic representation tag when in phonetic mode
-                    if (config.mode == MatchingMode.PRONUNCIATION && !item.phoneticPrimary.isNullOrBlank()) {
-                        Surface(
-                            color = Color(0xFFEDE9FE),
-                            shape = RoundedCornerShape(4.dp)
-                        ) {
-                            Text(
-                                text = "[${item.phoneticPrimary}]",
-                                fontSize = 10.sp,
-                                fontFamily = PoppinsFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF6D28D9),
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
+                if (config.mode == MatchingMode.PRONUNCIATION && !item.phoneticPrimary.isNullOrBlank()) {
+                    Text(
+                        text = "[${item.phoneticPrimary}]",
+                        fontSize = 10.sp,
+                        fontFamily = PoppinsFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        color = IOSTextMuted
+                    )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(3.dp))
+        Spacer(modifier = Modifier.height(2.dp))
 
-            // Meaning / Place 2 display
+        // Bengali meaning (medium gray)
+        Text(
+            text = item.place2,
+            fontSize = 12.sp,
+            color = IOSTextSecondary,
+            lineHeight = 16.sp
+        )
+
+        // Synonyms / Place 3 (lighter gray)
+        if (!item.place3.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(1.dp))
             Text(
-                text = item.place2,
-                fontSize = 12.5.sp,
-                color = Color(0xFF334155),
-                lineHeight = 17.sp
+                text = item.place3,
+                fontSize = 11.sp,
+                color = IOSTextMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-
-            // Place 3 display directly (without "Place 3:" label)
-            if (!item.place3.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = item.place3,
-                    fontSize = 11.5.sp,
-                    color = SlateMuted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
     }
 }
 
-/**
- * Advanced Settings Modal Dialog:
- * - Matching Mode: Compact 2x2 grid side-by-side with short labels ("Spelling", "Phonetic", "Combined", "Meaning")
- * - Algorithm: Single-row segmented switch toggle (Levenshtein | Jaro-Winkler)
- * - Sort Groups By: Compact side-by-side buttons with icons and short labels
- */
 @Composable
 private fun AdvancedSettingsDialog(
     config: ConfusionConfig,
@@ -965,7 +833,6 @@ private fun AdvancedSettingsDialog(
                     .padding(18.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -976,7 +843,7 @@ private fun AdvancedSettingsDialog(
                         fontFamily = PoppinsFontFamily,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        color = SlateText
+                        color = IOSTextPrimary
                     )
                     IconButton(
                         onClick = onDismiss,
@@ -985,20 +852,19 @@ private fun AdvancedSettingsDialog(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = SlateMuted
+                            tint = IOSTextMuted
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // 1. Comparison Field Selector (Moved inside Settings per user request)
                 Text(
                     text = "Comparison Field",
                     fontFamily = PoppinsFontFamily,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = SlateText
+                    color = IOSTextPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
 
@@ -1022,8 +888,7 @@ private fun AdvancedSettingsDialog(
                                 )
                             },
                             shape = RoundedCornerShape(8.dp),
-                            color = if (isSelected) IndigoLight else Color(0xFFF8FAFC),
-                            border = BorderStroke(1.dp, if (isSelected) IndigoPrimary else SlateBorder),
+                            color = if (isSelected) IOSBlue.copy(alpha = 0.1f) else Color(0xFFF2F2F7),
                             modifier = Modifier.weight(1f)
                         ) {
                             Box(
@@ -1035,7 +900,7 @@ private fun AdvancedSettingsDialog(
                                     fontFamily = PoppinsFontFamily,
                                     fontSize = 11.5.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) IndigoPrimary else SlateText,
+                                    color = if (isSelected) IOSBlue else IOSTextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center
@@ -1047,13 +912,12 @@ private fun AdvancedSettingsDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 2. Matching Mode (Compact 2x2 Grid with Short Labels)
                 Text(
                     text = "Matching Mode",
                     fontFamily = PoppinsFontFamily,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = SlateText
+                    color = IOSTextPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
 
@@ -1065,7 +929,6 @@ private fun AdvancedSettingsDialog(
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // Row 1
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1075,8 +938,7 @@ private fun AdvancedSettingsDialog(
                             Surface(
                                 onClick = { tempConfig = tempConfig.copy(mode = mode) },
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isSel) IndigoLight else Color(0xFFF8FAFC),
-                                border = BorderStroke(1.dp, if (isSel) IndigoPrimary else SlateBorder),
+                                color = if (isSel) IOSBlue.copy(alpha = 0.1f) else Color(0xFFF2F2F7),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Row(
@@ -1087,7 +949,7 @@ private fun AdvancedSettingsDialog(
                                     Icon(
                                         imageVector = icon,
                                         contentDescription = null,
-                                        tint = if (isSel) IndigoPrimary else SlateMuted,
+                                        tint = if (isSel) IOSBlue else IOSTextMuted,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -1095,14 +957,13 @@ private fun AdvancedSettingsDialog(
                                         text = label,
                                         fontSize = 12.sp,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSel) IndigoPrimary else SlateText
+                                        color = if (isSel) IOSBlue else IOSTextPrimary
                                     )
                                 }
                             }
                         }
                     }
 
-                    // Row 2
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1112,8 +973,7 @@ private fun AdvancedSettingsDialog(
                             Surface(
                                 onClick = { tempConfig = tempConfig.copy(mode = mode) },
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isSel) IndigoLight else Color(0xFFF8FAFC),
-                                border = BorderStroke(1.dp, if (isSel) IndigoPrimary else SlateBorder),
+                                color = if (isSel) IOSBlue.copy(alpha = 0.1f) else Color(0xFFF2F2F7),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Row(
@@ -1124,7 +984,7 @@ private fun AdvancedSettingsDialog(
                                     Icon(
                                         imageVector = icon,
                                         contentDescription = null,
-                                        tint = if (isSel) IndigoPrimary else SlateMuted,
+                                        tint = if (isSel) IOSBlue else IOSTextMuted,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -1132,7 +992,7 @@ private fun AdvancedSettingsDialog(
                                         text = label,
                                         fontSize = 12.sp,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSel) IndigoPrimary else SlateText
+                                        color = if (isSel) IOSBlue else IOSTextPrimary
                                     )
                                 }
                             }
@@ -1142,7 +1002,6 @@ private fun AdvancedSettingsDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 3. Similarity Threshold Slider
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1153,14 +1012,14 @@ private fun AdvancedSettingsDialog(
                         fontFamily = PoppinsFontFamily,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = SlateText
+                        color = IOSTextPrimary
                     )
                     Text(
                         text = "${tempConfig.threshold.toInt()}%",
                         fontFamily = PoppinsFontFamily,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = IndigoPrimary
+                        color = IOSBlue
                     )
                 }
                 Slider(
@@ -1169,28 +1028,25 @@ private fun AdvancedSettingsDialog(
                     valueRange = 50f..95f,
                     steps = 8,
                     colors = SliderDefaults.colors(
-                        thumbColor = IndigoPrimary,
-                        activeTrackColor = IndigoPrimary,
-                        inactiveTrackColor = SlateBorder
+                        thumbColor = IOSBlue,
+                        activeTrackColor = IOSBlue
                     )
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // 4. Algorithm: Single-line Segmented Switch
                 Text(
                     text = "Algorithm",
                     fontFamily = PoppinsFontFamily,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = SlateText
+                    color = IOSTextPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Surface(
-                    color = Color(0xFFF1F5F9),
+                    color = Color(0xFFF2F2F7),
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, SlateBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1216,7 +1072,7 @@ private fun AdvancedSettingsDialog(
                                         text = shortName,
                                         fontSize = 11.5.sp,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSel) IndigoPrimary else SlateMuted,
+                                        color = if (isSel) IOSBlue else IOSTextMuted,
                                         textAlign = TextAlign.Center
                                     )
                                 }
@@ -1225,45 +1081,14 @@ private fun AdvancedSettingsDialog(
                     }
                 }
 
-                // Combined Mode Weights (if applicable)
-                if (tempConfig.mode == MatchingMode.COMBINED) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Spelling / Phonetic (%.0f%% / %.0f%%)".format(
-                            Locale.US, tempConfig.spellingWeight * 100, tempConfig.pronunciationWeight * 100
-                        ),
-                        fontFamily = PoppinsFontFamily,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = SlateText
-                    )
-                    Slider(
-                        value = tempConfig.spellingWeight.toFloat(),
-                        onValueChange = {
-                            val sw = it.toDouble()
-                            tempConfig = tempConfig.copy(
-                                spellingWeight = sw,
-                                pronunciationWeight = 1.0 - sw
-                            )
-                        },
-                        valueRange = 0.1f..0.9f,
-                        steps = 7,
-                        colors = SliderDefaults.colors(
-                            thumbColor = IndigoPrimary,
-                            activeTrackColor = IndigoPrimary
-                        )
-                    )
-                }
+                Spacer(modifier = Modifier.height(14.dp))
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // 5. Sort Groups By (Side-by-side with icons)
                 Text(
                     text = "Sort Groups By",
                     fontFamily = PoppinsFontFamily,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = SlateText
+                    color = IOSTextPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
 
@@ -1283,8 +1108,7 @@ private fun AdvancedSettingsDialog(
                         Surface(
                             onClick = { tempConfig = tempConfig.copy(sortBy = sort) },
                             shape = RoundedCornerShape(8.dp),
-                            color = if (isSel) IndigoLight else Color(0xFFF8FAFC),
-                            border = BorderStroke(1.dp, if (isSel) IndigoPrimary else SlateBorder),
+                            color = if (isSel) IOSBlue.copy(alpha = 0.1f) else Color(0xFFF2F2F7),
                             modifier = Modifier.weight(1f)
                         ) {
                             Row(
@@ -1295,7 +1119,7 @@ private fun AdvancedSettingsDialog(
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = null,
-                                    tint = if (isSel) IndigoPrimary else SlateMuted,
+                                    tint = if (isSel) IOSBlue else IOSTextMuted,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -1303,7 +1127,7 @@ private fun AdvancedSettingsDialog(
                                     text = label,
                                     fontSize = 11.5.sp,
                                     fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSel) IndigoPrimary else SlateText,
+                                    color = if (isSel) IOSBlue else IOSTextPrimary,
                                     textAlign = TextAlign.Center
                                 )
                             }
@@ -1311,125 +1135,8 @@ private fun AdvancedSettingsDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
-                HorizontalDivider(color = Color(0xFFF1F5F9))
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // 6. Export & Download (Images .jpg and Combined PDF)
-                Text(
-                    text = "Export Confusion Sets",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SlateText
-                )
-                Text(
-                    text = "Automatically saves each group as a JPG and combines all images into a PDF document.",
-                    fontSize = 11.sp,
-                    color = SlateMuted
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                if (isExporting) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = IndigoPrimary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Exporting & downloading JPGs + PDF...",
-                            fontSize = 11.5.sp,
-                            color = IndigoPrimary,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                } else if (exportResult?.isSuccess == true) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFFF0FDF4),
-                        border = BorderStroke(1.dp, Color(0xFFBBF7D0)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    tint = EmeraldSuccess,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Downloaded ${exportResult?.jpgCount} JPGs & PDF!",
-                                    fontSize = 11.sp,
-                                    color = EmeraldSuccess,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            exportResult?.pdfFile?.let { pdfFile ->
-                                TextButton(
-                                    onClick = { ConfusionExportHelper.openExportedPdf(context, pdfFile) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "Open PDF",
-                                        fontSize = 11.5.sp,
-                                        color = IndigoPrimary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                isExporting = true
-                                val res = ConfusionExportHelper.exportAllGroups(context, courseTitle, groups)
-                                isExporting = false
-                                exportResult = res
-                            }
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4338CA)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(38.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Download Images (.jpg) & PDF",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Actions: Reset to Defaults and Apply
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1448,7 +1155,7 @@ private fun AdvancedSettingsDialog(
                             onDismiss()
                         },
                         shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = IOSBlue),
                         modifier = Modifier.weight(1.5f)
                     ) {
                         Text("Apply Settings", fontSize = 12.sp)
@@ -1459,18 +1166,12 @@ private fun AdvancedSettingsDialog(
     }
 }
 
-/**
- * Data structure representing a question in the Global Confusion Quiz.
- */
 private data class GlobalQuizQuestionItem(
     val targetWord: ConfusionSimilarityEngine.ConfusionWordItem,
     val options: List<ConfusionSimilarityEngine.ConfusionWordItem>,
     val groupIndex: Int
 )
 
-/**
- * Global Quiz Dialog: Tests user across all confusion sets in the selected course.
- */
 @Composable
 private fun GlobalConfusionQuizDialog(
     groups: List<ConfusionGroup>,
@@ -1478,7 +1179,6 @@ private fun GlobalConfusionQuizDialog(
     onRateWord: (String, String) -> Unit,
     onSpeak: (String) -> Unit
 ) {
-    // Generate questions across all confusion groups
     val questions = remember(groups) {
         val qList = mutableListOf<GlobalQuizQuestionItem>()
         groups.forEachIndexed { gIdx, grp ->
@@ -1492,7 +1192,6 @@ private fun GlobalConfusionQuizDialog(
                 )
             }
         }
-        // Shuffle questions and limit to up to 20 for an engaging session
         qList.shuffled().take(20)
     }
 
@@ -1517,7 +1216,6 @@ private fun GlobalConfusionQuizDialog(
                     .fillMaxWidth()
                     .padding(18.dp)
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1528,7 +1226,7 @@ private fun GlobalConfusionQuizDialog(
                         fontFamily = PoppinsFontFamily,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        color = SlateText
+                        color = IOSTextPrimary
                     )
                     IconButton(
                         onClick = onDismiss,
@@ -1537,13 +1235,12 @@ private fun GlobalConfusionQuizDialog(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = SlateMuted
+                            tint = IOSTextMuted
                         )
                     }
                 }
 
                 if (currentQ == null || currentIndex >= questions.size) {
-                    // Quiz finished summary
                     Spacer(modifier = Modifier.height(16.dp))
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1554,26 +1251,26 @@ private fun GlobalConfusionQuizDialog(
                             fontFamily = PoppinsFontFamily,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = EmeraldSuccess
+                            color = IOSBlue
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "$correctCount of ${questions.size} Correct",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = SlateText
+                            color = IOSTextPrimary
                         )
                         val accuracy = if (questions.isNotEmpty()) (correctCount * 100 / questions.size) else 0
                         Text(
                             text = "Accuracy: $accuracy%",
                             fontSize = 12.5.sp,
-                            color = SlateMuted
+                            color = IOSTextMuted
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(
                             onClick = onDismiss,
                             shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                            colors = ButtonDefaults.buttonColors(containerColor = IOSBlue)
                         ) {
                             Text("Done")
                         }
@@ -1589,43 +1286,40 @@ private fun GlobalConfusionQuizDialog(
                             text = "Question ${currentIndex + 1} of ${questions.size}",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = IndigoPrimary
+                            color = IOSBlue
                         )
                         Text(
                             text = "Set #${currentQ.groupIndex}",
                             fontSize = 11.sp,
-                            color = SlateMuted
+                            color = IOSTextMuted
                         )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Question prompt: Show Meaning (Place 2) and ask which confused word it matches
                     Surface(
-                        color = Color(0xFFF8FAFC),
+                        color = Color(0xFFF2F2F7),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, SlateBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
                                 text = "Which word matches this meaning?",
                                 fontSize = 11.sp,
-                                color = SlateMuted
+                                color = IOSTextMuted
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = currentQ.targetWord.place2,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = SlateText
+                                color = IOSTextPrimary
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Confused word options to choose from
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         currentQ.options.forEach { opt ->
                             val isCorrect = opt.wordEntity.id == currentQ.targetWord.wordEntity.id
@@ -1633,15 +1327,15 @@ private fun GlobalConfusionQuizDialog(
 
                             val containerBg = when {
                                 !isAnswered -> Color.White
-                                isCorrect -> EmeraldLight
-                                isChosen -> RoseLight
+                                isCorrect -> IOSBlue.copy(alpha = 0.15f)
+                                isChosen -> Color(0xFFFF3B30).copy(alpha = 0.15f)
                                 else -> Color.White
                             }
                             val borderCol = when {
-                                !isAnswered -> SlateBorder
-                                isCorrect -> EmeraldSuccess
-                                isChosen -> RoseError
-                                else -> SlateBorder
+                                !isAnswered -> IOSDivider
+                                isCorrect -> IOSBlue
+                                isChosen -> Color(0xFFFF3B30)
+                                else -> IOSDivider
                             }
 
                             Surface(
@@ -1659,7 +1353,7 @@ private fun GlobalConfusionQuizDialog(
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 color = containerBg,
-                                border = BorderStroke(1.5.dp, borderCol),
+                                border = BorderStroke(1.dp, borderCol),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -1677,8 +1371,8 @@ private fun GlobalConfusionQuizDialog(
                                             text = opt.place1,
                                             fontFamily = PoppinsFontFamily,
                                             fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SlateText
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = IOSTextPrimary
                                         )
                                         IconButton(
                                             onClick = { onSpeak(opt.place1) },
@@ -1687,7 +1381,7 @@ private fun GlobalConfusionQuizDialog(
                                             Icon(
                                                 imageVector = Icons.Default.VolumeUp,
                                                 contentDescription = "Speak",
-                                                tint = IndigoPrimary,
+                                                tint = IOSBlue,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                         }
@@ -1698,14 +1392,14 @@ private fun GlobalConfusionQuizDialog(
                                             Icon(
                                                 imageVector = Icons.Default.CheckCircle,
                                                 contentDescription = "Correct",
-                                                tint = EmeraldSuccess,
+                                                tint = IOSBlue,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         } else if (isChosen) {
                                             Icon(
                                                 imageVector = Icons.Default.Cancel,
                                                 contentDescription = "Wrong",
-                                                tint = RoseError,
+                                                tint = Color(0xFFFF3B30),
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
@@ -1724,7 +1418,7 @@ private fun GlobalConfusionQuizDialog(
                                 currentIndex++
                             },
                             shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                            colors = ButtonDefaults.buttonColors(containerColor = IOSBlue),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(if (currentIndex + 1 < questions.size) "Next Word" else "See Results")

@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,16 +10,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.FactCheck
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.LibraryBooks
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -40,6 +40,7 @@ import com.example.data.model.ExamEntity
 import com.example.data.model.ExamLeaderboardEntry
 import com.example.data.model.ExamQuestionEntity
 import com.example.ui.theme.IndigoPrimary
+import com.example.ui.theme.IndigoSecondary
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.PoppinsFontFamily
 import com.example.ui.theme.selectFontForText
@@ -256,10 +257,9 @@ fun ExamScreen(
                     enabled = !isRefreshingCatalog && isUserSignedIn,
                     shape = CircleShape,
                     color = palette.surface,
-                    border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.5f)),
+                    shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
                     modifier = Modifier
-                        .size(42.dp)
-                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
                         .testTag("exam_refresh_catalog_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -271,10 +271,10 @@ fun ExamScreen(
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Default.Sync,
+                                imageVector = Icons.Outlined.Sync,
                                 contentDescription = "Refresh exam catalog",
                                 tint = IndigoPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -294,15 +294,15 @@ fun ExamScreen(
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 if (enrolledCourses.isEmpty()) {
                     item {
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = palette.surface,
-                            border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
+                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -311,7 +311,7 @@ fun ExamScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 IosIconSquircle(
-                                    icon = Icons.Default.School,
+                                    icon = Icons.Outlined.School,
                                     tint = IndigoPrimary,
                                     size = 56.dp,
                                     iconSize = 26.dp,
@@ -348,7 +348,7 @@ fun ExamScreen(
                     }
                 }
 
-                // Minimal iPhone-style Inset Row CTA for Catalog Enrollment
+                // Minimal iOS-style Inset Row CTA for Catalog Enrollment
                 item {
                     val links = remember(examCourses, catalogExamCourses) {
                         AdminVisibilityPrefsStore.loadLinksForModule(context, "exam_course")
@@ -364,7 +364,7 @@ fun ExamScreen(
                         onClick = { showEnrollCoursesScreen = true },
                         shape = RoundedCornerShape(16.dp),
                         color = palette.surface,
-                        border = BorderStroke(0.6.dp, IndigoPrimary.copy(alpha = 0.28f)),
+                        shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 58.dp)
@@ -378,7 +378,7 @@ fun ExamScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             IosIconSquircle(
-                                icon = Icons.Default.AddCircleOutline,
+                                icon = Icons.Outlined.AddCircleOutline,
                                 tint = IndigoPrimary,
                                 size = 36.dp,
                                 iconSize = 19.dp,
@@ -406,20 +406,20 @@ fun ExamScreen(
                             if (availableCatalogCount > 0) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = IndigoPrimary.copy(alpha = 0.12f)
+                                    color = IndigoPrimary.copy(alpha = 0.11f)
                                 ) {
                                     Text(
                                         text = "$availableCatalogCount",
                                         fontFamily = PoppinsFontFamily,
                                         fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = IndigoPrimary,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                     )
                                 }
                             }
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                                 contentDescription = null,
                                 tint = palette.textMuted,
                                 modifier = Modifier.size(20.dp)
@@ -465,14 +465,14 @@ private fun ExamCourseCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.surface,
-        border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
+        shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("exam_course_card_${course.id}")
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -480,11 +480,11 @@ private fun ExamCourseCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IosIconSquircle(
-                    icon = Icons.Default.School,
+                    icon = Icons.Outlined.School,
                     tint = IndigoPrimary,
                     size = 34.dp,
                     iconSize = 17.dp,
-                    cornerRadius = 9.dp,
+                    cornerRadius = 10.dp,
                     contentDescription = null
                 )
 
@@ -495,7 +495,7 @@ private fun ExamCourseCard(
                     Text(
                         text = course.title,
                         fontFamily = selectFontForText(course.title),
-                        fontSize = 14.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary,
                         maxLines = 1,
@@ -503,7 +503,7 @@ private fun ExamCourseCard(
                     )
                     Text(
                         text = "${courseExams.size} ${if (courseExams.size == 1) "exam" else "exams"}",
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         color = palette.textMuted
                     )
                 }
@@ -511,12 +511,10 @@ private fun ExamCourseCard(
                 Box {
                     IconButton(
                         onClick = { showMenu = true },
-                        modifier = Modifier
-                            .size(32.dp)
-                            .minimumInteractiveComponentSize()
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.MoreHoriz,
+                            imageVector = Icons.Outlined.MoreHoriz,
                             contentDescription = "Course options",
                             tint = palette.textMuted,
                             modifier = Modifier.size(18.dp)
@@ -528,7 +526,7 @@ private fun ExamCourseCard(
                     ) {
                         DropdownMenuItem(
                             text = { Text("Unenroll Course", fontSize = 13.sp) },
-                            leadingIcon = { Icon(Icons.Default.RemoveCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             onClick = {
                                 showMenu = false
                                 onUnenroll()
@@ -541,14 +539,14 @@ private fun ExamCourseCard(
             // Single horizontal row for all 5 Action Buttons (all visible without clipping)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IosExamActionPill(
                     label = "Running",
                     count = runningCount,
-                    icon = Icons.Default.PlayCircle,
-                    iconColor = ExamAccent.Running,
+                    icon = Icons.Outlined.PlayCircle,
+                    iconColor = IndigoPrimary,
                     onClick = { onSelectSection(ExamCourseSection.RUNNING) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_running_${course.id}"
@@ -556,8 +554,8 @@ private fun ExamCourseCard(
                 IosExamActionPill(
                     label = "Archive",
                     count = archiveCount,
-                    icon = Icons.Default.Inventory2,
-                    iconColor = ExamAccent.Archive,
+                    icon = Icons.Outlined.Inventory2,
+                    iconColor = IndigoPrimary,
                     onClick = { onSelectSection(ExamCourseSection.ARCHIVE) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_archive_${course.id}"
@@ -565,8 +563,8 @@ private fun ExamCourseCard(
                 IosExamActionPill(
                     label = "Participated",
                     count = participatedCount,
-                    icon = Icons.AutoMirrored.Filled.FactCheck,
-                    iconColor = ExamAccent.Participated,
+                    icon = Icons.AutoMirrored.Outlined.FactCheck,
+                    iconColor = IndigoPrimary,
                     onClick = { onSelectSection(ExamCourseSection.PARTICIPATED) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_participated_${course.id}"
@@ -574,8 +572,8 @@ private fun ExamCourseCard(
                 IosExamActionPill(
                     label = "Routine",
                     count = routineCount,
-                    icon = Icons.Default.CalendarMonth,
-                    iconColor = ExamAccent.Routine,
+                    icon = Icons.Outlined.CalendarMonth,
+                    iconColor = IndigoPrimary,
                     onClick = { onSelectSection(ExamCourseSection.ROUTINE) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_routine_${course.id}"
@@ -583,8 +581,8 @@ private fun ExamCourseCard(
                 IosExamActionPill(
                     label = "Leaderboard",
                     count = 0,
-                    icon = Icons.Default.EmojiEvents,
-                    iconColor = ExamAccent.Leaderboard,
+                    icon = Icons.Outlined.EmojiEvents,
+                    iconColor = IndigoPrimary,
                     onClick = { onSelectSection(ExamCourseSection.LEADERBOARD) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_leaderboard_${course.id}"
@@ -628,23 +626,17 @@ private fun EnrollCoursesScreen(
             backTestTag = "enroll_back_button",
             applyStatusBarPadding = false,
             trailingContent = {
-                Surface(
+                IconButton(
                     onClick = onRefreshCatalog,
                     enabled = !isRefreshing && isUserSignedIn,
-                    shape = CircleShape,
-                    color = palette.background,
-                    border = BorderStroke(0.5.dp, palette.border.copy(alpha = 0.45f)),
                     modifier = Modifier
-                        .size(40.dp)
-                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
                         .testTag("enroll_refresh_catalog_button")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isRefreshing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = IndigoPrimary)
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Catalog", tint = IndigoPrimary, modifier = Modifier.size(18.dp))
-                        }
+                    if (isRefreshing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = IndigoPrimary)
+                    } else {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Catalog", tint = IndigoPrimary, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -661,15 +653,15 @@ private fun EnrollCoursesScreen(
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when {
                 !isUserSignedIn -> {
                     item {
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = palette.surface,
-                            border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
+                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -677,7 +669,7 @@ private fun EnrollCoursesScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                IosIconSquircle(Icons.Default.Lock, palette.textMuted, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
+                                IosIconSquircle(Icons.Outlined.Lock, palette.textMuted, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
                                 Text("Sign In Required", fontFamily = PoppinsFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                                 Text(
                                     text = "Sign in with your account to view active Admin exam batches.",
@@ -692,9 +684,9 @@ private fun EnrollCoursesScreen(
                 catalogLoadError != null && catalogExamCourses.isEmpty() -> {
                     item {
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = palette.surface,
-                            border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
+                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -702,11 +694,18 @@ private fun EnrollCoursesScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                IosIconSquircle(Icons.Default.ErrorOutline, ExamAccent.Wrong, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
+                                IosIconSquircle(Icons.Outlined.ErrorOutline, ExamAccent.Wrong, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
                                 Text("Catalog Unavailable", fontFamily = PoppinsFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                                 Text(catalogLoadError, fontSize = 12.sp, color = palette.textMuted, textAlign = TextAlign.Center)
-                                OutlinedButton(onClick = onRefreshCatalog, shape = CircleShape) {
-                                    Text("Retry", fontSize = 12.sp, color = IndigoPrimary)
+                                FilledTonalButton(
+                                    onClick = onRefreshCatalog,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = IndigoPrimary.copy(alpha = 0.11f),
+                                        contentColor = IndigoPrimary
+                                    )
+                                ) {
+                                    Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -727,9 +726,9 @@ private fun EnrollCoursesScreen(
                 catalogExamCourses.isEmpty() -> {
                     item {
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = palette.surface,
-                            border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
+                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -737,7 +736,7 @@ private fun EnrollCoursesScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                IosIconSquircle(Icons.AutoMirrored.Filled.LibraryBooks, IndigoPrimary, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
+                                IosIconSquircle(Icons.AutoMirrored.Outlined.LibraryBooks, IndigoPrimary, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
                                 Text("No Active Batches Yet", fontFamily = PoppinsFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                                 Text(
                                     text = "Active exam batches published by Admin will appear here.",
@@ -765,9 +764,9 @@ private fun EnrollCoursesScreen(
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = palette.surface,
-                            border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.45f)),
+                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("catalog_exam_course_${remoteCourse.id}")
@@ -780,8 +779,8 @@ private fun EnrollCoursesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 IosIconSquircle(
-                                    icon = if (isEnrolled) Icons.Default.CheckCircle else Icons.Default.MenuBook,
-                                    tint = if (isEnrolled) ExamAccent.Running else IndigoPrimary,
+                                    icon = if (isEnrolled) Icons.Outlined.CheckCircle else Icons.Outlined.MenuBook,
+                                    tint = IndigoPrimary,
                                     size = 38.dp,
                                     iconSize = 19.dp,
                                     cornerRadius = 11.dp
@@ -816,28 +815,41 @@ private fun EnrollCoursesScreen(
                                     enabled = !isEnrolling,
                                     shape = CircleShape,
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isEnrolled) ExamAccent.Running.copy(alpha = 0.14f) else IndigoPrimary,
-                                        contentColor = if (isEnrolled) ExamAccent.Running else Color.White
+                                        containerColor = if (isEnrolled) IndigoPrimary.copy(alpha = 0.11f) else Color.Transparent,
+                                        contentColor = if (isEnrolled) IndigoPrimary else Color.White
                                     ),
                                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                    contentPadding = PaddingValues(0.dp),
                                     modifier = Modifier
                                         .height(38.dp)
+                                        .clip(CircleShape)
+                                        .then(
+                                            if (!isEnrolled) {
+                                                Modifier.background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoSecondary)))
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .testTag("toggle_enroll_${remoteCourse.id}")
                                 ) {
-                                    if (isEnrolling) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(15.dp),
-                                            strokeWidth = 2.dp,
-                                            color = if (isEnrolled) ExamAccent.Running else Color.White
-                                        )
-                                    } else {
-                                        Text(
-                                            text = if (isEnrolled) "Enrolled" else "Enroll",
-                                            fontFamily = PoppinsFontFamily,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isEnrolling) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(15.dp),
+                                                strokeWidth = 2.dp,
+                                                color = if (isEnrolled) IndigoPrimary else Color.White
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (isEnrolled) "Enrolled" else "Enroll",
+                                                fontFamily = PoppinsFontFamily,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -871,7 +883,7 @@ private fun ExamDetailPopup(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 IosIconSquircle(
-                    icon = Icons.Default.Assignment,
+                    icon = Icons.Outlined.Assignment,
                     tint = IndigoPrimary,
                     size = 36.dp,
                     iconSize = 18.dp,
@@ -907,11 +919,11 @@ private fun ExamDetailPopup(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ExamDetailChip("${exam.questionCount} Qs", "Questions", IndigoPrimary, Modifier.weight(1f))
-                    ExamDetailChip("${exam.durationMinutes}m", "Duration", ExamAccent.Participated, Modifier.weight(1f))
+                    ExamDetailChip("${exam.durationMinutes}m", "Duration", IndigoPrimary, Modifier.weight(1f))
                     ExamDetailChip(
                         value = "+${formatExamMark(exam.marksPerQuestion)}",
                         label = if (exam.negativeMarkPerWrong > 0.0) "-${formatExamMark(exam.negativeMarkPerWrong)}" else "No Neg",
-                        accent = ExamAccent.Running,
+                        accent = IndigoPrimary,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -926,7 +938,7 @@ private fun ExamDetailPopup(
                 }
 
                 if (attempts.isNotEmpty()) {
-                    HorizontalDivider(thickness = 0.5.dp, color = palette.border.copy(alpha = 0.45f))
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.border)
                     Text("Recent Attempts (${attempts.size})", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                     attempts.take(3).forEach { att ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -945,8 +957,15 @@ private fun ExamDetailPopup(
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (attempts.isNotEmpty()) {
-                    OutlinedButton(onClick = onOpenMarksheet, shape = CircleShape) {
-                        Text("Marksheet", fontSize = 12.sp, color = IndigoPrimary)
+                    FilledTonalButton(
+                        onClick = onOpenMarksheet,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = IndigoPrimary.copy(alpha = 0.11f),
+                            contentColor = IndigoPrimary
+                        )
+                    ) {
+                        Text("Marksheet", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 val canStart = exam.questionCount > 0 && category != "Upcoming"
@@ -963,7 +982,8 @@ private fun ExamDetailPopup(
                             else -> "Start"
                         },
                         color = Color.White,
-                        fontSize = 12.5.sp
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -986,7 +1006,7 @@ private fun ExamDetailChip(
     val palette = LocalAppPalette.current
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = palette.background,
+        color = if (palette.isDark) palette.background else Color(0xFFF2F2F7),
         modifier = modifier
     ) {
         Column(
@@ -997,7 +1017,7 @@ private fun ExamDetailChip(
                 text = value,
                 fontFamily = PoppinsFontFamily,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 color = accent,
                 maxLines = 1
             )

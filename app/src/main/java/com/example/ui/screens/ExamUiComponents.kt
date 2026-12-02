@@ -1,13 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,11 +31,11 @@ import com.example.ui.theme.RoseError
 import com.example.ui.theme.selectFontForText
 
 object ExamAccent {
-    val Running = Color(0xFF10B981)
+    val Running = IndigoPrimary
     val Archive = IndigoPrimary
-    val Participated = Color(0xFF0EA5E9)
-    val Routine = Color(0xFFF59E0B)
-    val Leaderboard = Color(0xFF8B5CF6)
+    val Participated = IndigoPrimary
+    val Routine = IndigoPrimary
+    val Leaderboard = IndigoPrimary
     val Wrong = RoseError
     val Skipped = Color(0xFFF59E0B)
     val Correct = EmeraldSuccess
@@ -58,8 +57,8 @@ fun IosIconSquircle(
     val bgBrush = if (enabled) {
         Brush.linearGradient(
             colors = listOf(
-                effectiveTint.copy(alpha = if (palette.isDark) 0.26f else 0.17f),
-                effectiveTint.copy(alpha = if (palette.isDark) 0.14f else 0.08f)
+                effectiveTint.copy(alpha = if (palette.isDark) 0.22f else 0.13f),
+                effectiveTint.copy(alpha = if (palette.isDark) 0.12f else 0.07f)
             )
         )
     } else {
@@ -101,36 +100,32 @@ fun IosExamNavBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(palette.surface)
+            .background(palette.surface.copy(alpha = 0.96f))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (onBack != null) {
-                Surface(
+                IconButton(
                     onClick = onBack,
-                    shape = CircleShape,
-                    color = palette.background,
-                    border = BorderStroke(0.5.dp, palette.border.copy(alpha = 0.45f)),
                     modifier = Modifier
-                        .size(40.dp)
-                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
                         .then(if (backTestTag.isNotBlank()) Modifier.testTag(backTestTag) else Modifier)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = backDescription,
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = backDescription,
+                        tint = IndigoPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
+            } else {
+                Spacer(modifier = Modifier.width(8.dp))
             }
 
             Column(
@@ -165,7 +160,7 @@ fun IosExamNavBar(
                 )
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = palette.border.copy(alpha = 0.4f))
+        HorizontalDivider(thickness = 0.5.dp, color = palette.border)
     }
 }
 
@@ -192,13 +187,13 @@ fun IosSegmentedPill(
         onClick = onClick,
         shape = CircleShape,
         color = containerColor,
-        border = if (selected) null else BorderStroke(0.6.dp, palette.border.copy(alpha = 0.45f)),
+        shadowElevation = if (selected || palette.isDark) 0.dp else 0.5.dp,
         modifier = modifier
             .height(36.dp)
             .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 13.dp),
+            modifier = Modifier.padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -225,12 +220,12 @@ fun IosCompactHorizontalTile(
     testTag: String = ""
 ) {
     val palette = LocalAppPalette.current
+    val tileBg = if (palette.isDark) palette.background else Color(0xFFF2F2F7)
     Surface(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(14.dp),
-        color = palette.background,
-        border = BorderStroke(0.55.dp, palette.border.copy(alpha = 0.42f)),
+        color = tileBg,
         modifier = modifier
             .heightIn(min = 52.dp)
             .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
@@ -290,15 +285,15 @@ fun IosActionPillButton(
     testTag: String = ""
 ) {
     val palette = LocalAppPalette.current
-    val bgColor = if (emphasized && enabled) {
-        iconColor.copy(alpha = if (palette.isDark) 0.16f else 0.09f)
-    } else {
-        palette.background
+    val bgColor = when {
+        emphasized && enabled -> iconColor.copy(alpha = if (palette.isDark) 0.20f else 0.11f)
+        palette.isDark -> palette.background
+        else -> Color(0xFFF2F2F7)
     }
-    val borderColor = if (emphasized && enabled) {
-        iconColor.copy(alpha = 0.32f)
-    } else {
-        palette.border.copy(alpha = 0.42f)
+    val fgColor = when {
+        !enabled -> palette.textMuted.copy(alpha = 0.55f)
+        emphasized -> iconColor
+        else -> palette.textPrimary
     }
 
     Surface(
@@ -306,7 +301,6 @@ fun IosActionPillButton(
         enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         color = bgColor,
-        border = BorderStroke(0.6.dp, borderColor),
         modifier = modifier
             .heightIn(min = 48.dp)
             .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
@@ -314,27 +308,25 @@ fun IosActionPillButton(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 9.dp),
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            IosIconSquircle(
-                icon = icon,
-                tint = iconColor,
-                size = 24.dp,
-                iconSize = 14.dp,
-                cornerRadius = 7.dp,
-                enabled = enabled,
-                contentDescription = null
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) iconColor else palette.textMuted.copy(alpha = 0.55f),
+                modifier = Modifier.size(15.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = label,
                 fontFamily = PoppinsFontFamily,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (enabled) palette.textPrimary else palette.textMuted.copy(alpha = 0.6f),
+                color = fgColor,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -354,15 +346,10 @@ fun ColoredGridOptionTile(
     testTag: String = ""
 ) {
     val palette = LocalAppPalette.current
-    val bgColor = if (emphasized && enabled) {
-        iconColor.copy(alpha = if (palette.isDark) 0.14f else 0.08f)
-    } else {
-        palette.background
-    }
-    val borderColor = if (emphasized && enabled) {
-        iconColor.copy(alpha = 0.30f)
-    } else {
-        palette.border.copy(alpha = 0.42f)
+    val bgColor = when {
+        emphasized && enabled -> iconColor.copy(alpha = if (palette.isDark) 0.18f else 0.09f)
+        palette.isDark -> palette.background
+        else -> Color(0xFFF2F2F7)
     }
 
     Surface(
@@ -370,7 +357,6 @@ fun ColoredGridOptionTile(
         enabled = enabled,
         shape = RoundedCornerShape(14.dp),
         color = bgColor,
-        border = BorderStroke(0.55.dp, borderColor),
         modifier = modifier
             .heightIn(min = 68.dp)
             .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
@@ -428,19 +414,20 @@ fun IosExamActionPill(
     testTag: String = ""
 ) {
     val palette = LocalAppPalette.current
+    val pillBg = if (palette.isDark) palette.background else Color(0xFFF2F2F7)
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
-        color = palette.background,
-        border = BorderStroke(0.5.dp, palette.border.copy(alpha = 0.4f)),
+        shape = RoundedCornerShape(12.dp),
+        color = pillBg,
         modifier = modifier
+            .heightIn(min = 56.dp)
             .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 3.dp, vertical = 7.dp),
+                .padding(horizontal = 3.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -448,25 +435,22 @@ fun IosExamActionPill(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                IosIconSquircle(
-                    icon = icon,
-                    tint = iconColor,
-                    size = 22.dp,
-                    iconSize = 12.dp,
-                    cornerRadius = 6.dp,
-                    enabled = enabled,
-                    contentDescription = null
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (enabled) iconColor else palette.textMuted.copy(alpha = 0.55f),
+                    modifier = Modifier.size(16.dp)
                 )
                 if (count > 0) {
                     Surface(
                         shape = CircleShape,
-                        color = iconColor.copy(alpha = if (palette.isDark) 0.22f else 0.13f)
+                        color = iconColor.copy(alpha = if (palette.isDark) 0.22f else 0.12f)
                     ) {
                         Text(
                             text = "$count",
                             fontFamily = PoppinsFontFamily,
                             fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             color = iconColor,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
                         )
@@ -488,4 +472,5 @@ fun IosExamActionPill(
         }
     }
 }
+
 

@@ -474,7 +474,7 @@ class BackupManager(private val context: Context, private val database: AppDatab
 
         val jsonRoot = JSONObject()
         jsonRoot.put("app", "Memorizer")
-        jsonRoot.put("version", "2.0")
+        jsonRoot.put("version", "2.1-id-only")
         jsonRoot.put("userId", userId)
         jsonRoot.put("timestamp", System.currentTimeMillis())
 
@@ -482,10 +482,6 @@ class BackupManager(private val context: Context, private val database: AppDatab
         courses.forEach { c ->
             val cObj = JSONObject()
             cObj.put("id", c.id)
-            cObj.put("title", c.title)
-            cObj.put("description", c.description ?: "")
-            cObj.put("createdAt", c.createdAt)
-            cObj.put("columnHeadersJson", c.columnHeadersJson ?: "")
             coursesArray.put(cObj)
         }
         jsonRoot.put("courses", coursesArray)
@@ -530,18 +526,10 @@ class BackupManager(private val context: Context, private val database: AppDatab
         words.forEach { w ->
             val wObj = JSONObject()
             wObj.put("id", w.id)
-            wObj.put("word", w.word)
-            wObj.put("meaning", w.meaning)
-            wObj.put("group", w.group)
-            wObj.put("synonyms", w.synonyms ?: "")
-            wObj.put("extraWord", w.extraWord ?: "")
-            wObj.put("extraMeaning", w.extraMeaning ?: "")
-            wObj.put("example", w.example ?: "")
-            wObj.put("mnemonic", w.mnemonic ?: "")
-            wObj.put("status", w.status)
             wObj.put("courseId", w.courseId)
-            wObj.put("courseTitle", courseMap[w.courseId]?.title ?: "General Course")
-            wObj.put("customPlacesJson", w.customPlacesJson ?: "")
+            wObj.put("status", w.status)
+            wObj.put("timesReviewed", w.timesReviewed)
+            wObj.put("lastReviewedAt", w.lastReviewedAt)
             wObj.put("lastQuizStatus", w.lastQuizStatus ?: "not_studied")
             wObj.put("quizCorrectCount", w.quizCorrectCount)
             wObj.put("quizIncorrectCount", w.quizIncorrectCount)
@@ -1758,6 +1746,7 @@ class BackupManager(private val context: Context, private val database: AppDatab
             fun calculateWordProgressScore(w: VocabularyWordEntity): Int {
                 var score = when (w.status.lowercase().trim()) {
                     "know" -> 100
+                    "almost_learned" -> 75
                     "confusion" -> 50
                     "dont_know" -> 25
                     else -> 0

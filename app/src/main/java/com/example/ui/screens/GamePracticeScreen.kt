@@ -21,13 +21,17 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -428,6 +432,7 @@ fun GamePracticeScreen(
                         qbStatusFilter.any { filterSt ->
                             when (filterSt.lowercase()) {
                                 "know" -> qSt == "know"
+                                "almost_learned" -> qSt == "almost_learned"
                                 "confusion", "review" -> qSt == "confusion" || qSt == "review"
                                 "dont_know" -> qSt == "dont_know"
                                 "unrated" -> qSt.isBlank() || qSt == "unrated"
@@ -454,11 +459,12 @@ fun GamePracticeScreen(
         }
     }
 
+    val palette = LocalAppPalette.current
     val isReadingActiveArticle = selectedSection == "read_article" && activeArticle != null
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(SlateBg)
+            .background(palette.background)
             .padding(
                 horizontal = if (isReadingActiveArticle) 0.dp else 16.dp,
                 vertical = if (isReadingActiveArticle) 0.dp else 8.dp
@@ -554,9 +560,9 @@ fun GamePracticeScreen(
                             }
                         ) {
                             Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
+                                Icons.AutoMirrored.Outlined.ArrowBack,
                                 contentDescription = "Back",
-                                tint = SlateText
+                                tint = IndigoPrimary
                             )
                         }
                         Spacer(modifier = Modifier.width(4.dp))
@@ -570,8 +576,8 @@ fun GamePracticeScreen(
                             },
                             fontFamily = PoppinsFontFamily,
                             fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SlateText
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
                         )
                     }
                 }
@@ -879,29 +885,28 @@ fun GamePracticeScreen(
 
                                     val bg = when {
                                         isCur -> IndigoPrimary
-                                        !isAns -> Color(0xFFF1F5F9)
+                                        !isAns -> if (palette.isDark) palette.surface else Color(0xFFF2F2F7)
                                         isCor -> EmeraldLight
                                         else -> RoseLight
                                     }
                                     val textColor = when {
                                         isCur -> Color.White
-                                        !isAns -> SlateMuted
+                                        !isAns -> palette.textMuted
                                         isCor -> EmeraldSuccess
                                         else -> RoseError
                                     }
 
                                     Surface(
                                         onClick = { oneByOneIndex = idx },
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         color = bg,
-                                        border = if (isCur) BorderStroke(1.5.dp, IndigoPrimary) else null,
                                         modifier = Modifier.size(width = 38.dp, height = 34.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Text(
                                                 text = "${idx + 1}",
                                                 fontSize = 12.sp,
-                                                fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+                                                fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Medium,
                                                 color = textColor
                                             )
                                         }
@@ -960,19 +965,22 @@ fun GamePracticeScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { if (clampedOneByOneIdx > 0) oneByOneIndex = clampedOneByOneIdx - 1 },
                                     enabled = clampedOneByOneIdx > 0,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, if (clampedOneByOneIdx > 0) IndigoPrimary else SlateBorder)
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (palette.isDark) palette.surface else Color(0xFFF2F2F7),
+                                        contentColor = if (clampedOneByOneIdx > 0) IndigoPrimary else palette.textMuted
+                                    )
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                                         contentDescription = "Previous",
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Previous", fontSize = 13.sp)
+                                    Text("Previous", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
 
                                 Text(
@@ -980,7 +988,7 @@ fun GamePracticeScreen(
                                     fontFamily = PoppinsFontFamily,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = SlateText
+                                    color = palette.textPrimary
                                 )
 
                                 Button(
@@ -990,13 +998,13 @@ fun GamePracticeScreen(
                                         }
                                     },
                                     enabled = clampedOneByOneIdx < activeQuestions.size - 1,
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
                                 ) {
-                                    Text("Next", fontSize = 13.sp)
+                                    Text("Next", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
                                         contentDescription = "Next",
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -1005,7 +1013,7 @@ fun GamePracticeScreen(
                         }
                     }
 
-                    // Fixed Minimal Submit Button at bottom of Question Page (minimal and small in size per user request)
+                    // Floating Minimal Submit Button (IndigoPrimary gradient)
                     Surface(
                         onClick = {
                             isQuizCompleted = true
@@ -1033,21 +1041,23 @@ fun GamePracticeScreen(
                             }
                             onCompleteQuiz(currentScore, activeQuestions.size)
                         },
-                        shape = RoundedCornerShape(20.dp),
-                        color = EmeraldSuccess,
-                        shadowElevation = 4.dp,
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        shadowElevation = 2.dp,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 12.dp)
+                            .clip(CircleShape)
+                            .background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoSecondary)))
                             .testTag("finish_quiz_button")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Check,
+                                imageVector = Icons.Outlined.Check,
                                 contentDescription = null,
                                 tint = Color.White,
                                 modifier = Modifier.size(15.dp)
@@ -1055,8 +1065,8 @@ fun GamePracticeScreen(
                             Text(
                                 text = "Submit",
                                 fontFamily = PoppinsFontFamily,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 color = Color.White
                             )
                         }
@@ -1337,16 +1347,15 @@ fun GamePracticeScreen(
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFF8FAFC),
-                    border = BorderStroke(1.dp, SlateBorder),
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.background,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     LatexMathText(
                         text = stemText,
                         fontFamily = resolveQbFontFamily(qbQuestionFont, stemText),
                         fontSize = qbQuestionFontSize.sp,
-                        color = SlateText,
+                        color = palette.textPrimary,
                         lineHeight = (qbQuestionFontSize * 1.45f).sp,
                         modifier = Modifier.padding(16.dp)
                     )

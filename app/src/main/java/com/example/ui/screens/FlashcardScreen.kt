@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -519,6 +520,7 @@ private fun FlashcardFilterDialog(
                     val statusFilterIcons = listOf(
                         Triple("all", Icons.Default.DoneAll, IndigoPrimary),
                         Triple("know", Icons.Default.CheckCircle, EmeraldSuccess),
+                        Triple("almost_learned", Icons.AutoMirrored.Filled.TrendingUp, TealAlmost),
                         Triple("confusion", Icons.Default.Psychology, AmberWarning),
                         Triple("dont_know", Icons.Default.Cancel, RoseError),
                         Triple("unrated", Icons.Default.HelpOutline, palette.textPrimary)
@@ -526,7 +528,7 @@ private fun FlashcardFilterDialog(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         statusFilterIcons.forEach { (stKey, icon, brandColor) ->
                             val isSelected = if (stKey == "all") selectedStatuses.isEmpty() else selectedStatuses.contains(stKey)
@@ -546,7 +548,7 @@ private fun FlashcardFilterDialog(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(44.dp)
+                                    .height(48.dp)
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -555,7 +557,7 @@ private fun FlashcardFilterDialog(
                                     Icon(
                                         imageVector = icon,
                                         contentDescription = stKey,
-                                        modifier = Modifier.size(20.dp),
+                                        modifier = Modifier.size(19.dp),
                                         tint = if (isSelected) Color.White else brandColor
                                     )
                                 }

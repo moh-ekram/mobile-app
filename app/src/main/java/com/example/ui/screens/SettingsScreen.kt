@@ -221,10 +221,9 @@ fun SettingsScreen(
         }
     }
 
-    // Settings tabs definition: General, Library (Courses, Vocabulary, Q. Bank, Articles, Books), Widgets & Alerts, Backup
+    // Settings tabs definition: General, Widgets & Alerts, Backup
     val tabs = listOf(
         SettingsTabItem("General", Icons.Default.Tune),
-        SettingsTabItem("Library", Icons.Default.FolderCopy),
         SettingsTabItem("Widgets & Alerts", Icons.Default.Widgets),
         SettingsTabItem("Backup", Icons.Default.CloudSync)
     )
@@ -243,43 +242,45 @@ fun SettingsScreen(
             .background(palette.background)
     ) {
         // Minimal Borderless Tab Row
-        ScrollableTabRow(
-            selectedTabIndex = pagerState.currentPage,
-            containerColor = palette.background,
-            contentColor = IndigoPrimary,
-            edgePadding = 12.dp,
-            indicator = { tabPositions ->
-                TabRowDefaults.SecondaryIndicator(
-                    modifier = Modifier.tabIndicatorOffset(tabPositions[pagerState.currentPage]),
-                    color = IndigoPrimary,
-                    height = 1.5.dp
-                )
-            },
-            divider = { HorizontalDivider(thickness = 0.5.dp, color = palette.border.copy(alpha = 0.45f)) }
-        ) {
-            tabs.forEachIndexed { index, tab ->
-                val selected = pagerState.currentPage == index
-                Tab(
-                    selected = selected,
-                    onClick = {
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(index)
+        Surface(color = palette.surface) {
+            ScrollableTabRow(
+                selectedTabIndex = pagerState.currentPage,
+                containerColor = palette.surface,
+                contentColor = IndigoPrimary,
+                edgePadding = 16.dp,
+                indicator = { tabPositions ->
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(tabPositions[pagerState.currentPage]),
+                        color = IndigoPrimary,
+                        height = 2.dp
+                    )
+                },
+                divider = { HorizontalDivider(thickness = 0.5.dp, color = palette.border) }
+            ) {
+                tabs.forEachIndexed { index, tab ->
+                    val selected = pagerState.currentPage == index
+                    Tab(
+                        selected = selected,
+                        onClick = {
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(index)
+                            }
+                        },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("settings_tab_${tab.title.lowercase().replace(" ", "_").replace(".", "")}"),
+                        text = {
+                            Text(
+                                text = tab.title,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontFamily = PoppinsFontFamily,
+                                color = if (selected) IndigoPrimary else palette.textMuted,
+                                maxLines = 1
+                            )
                         }
-                    },
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("settings_tab_${tab.title.lowercase().replace(" ", "_").replace(".", "")}"),
-                    text = {
-                        Text(
-                            text = tab.title,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            fontFamily = PoppinsFontFamily,
-                            color = if (selected) IndigoPrimary else palette.textMuted,
-                            maxLines = 1
-                        )
-                    }
-                )
+                    )
+                }
             }
         }
 
@@ -303,34 +304,12 @@ fun SettingsScreen(
                     onUpdateProfile = onUpdateProfile,
                     onLogout = onLogout
                 )
-                1 -> SettingsContentLibraryTab(
-                    initialSection = initialLibrarySection,
-                    courses = courses,
-                    activeCourseId = activeCourseId,
-                    words = words,
-                    questions = questions,
-                    articles = articles,
-                    books = books,
-                    onSelectCourse = onSelectCourse,
-                    onDeleteCourse = onDeleteCourse,
-                    onUpdateStatusForWords = onUpdateStatusForWords,
-                    onReportWord = onReportWord,
-                    onUpdateQuestionStatus = onUpdateQuestionStatus,
-                    onDeleteQuestion = onDeleteQuestion,
-                    onDeleteQuestionBank = onDeleteQuestionBank,
-                    onClearAllQB = onClearAllQB,
-                    onOpenArticle = onOpenArticle,
-                    onDeleteArticle = onDeleteArticle,
-                    onOpenBook = onOpenBook,
-                    onReindexBook = onReindexBook,
-                    onDeleteBook = onDeleteBook
-                )
-                2 -> WidgetsAndAlertsTab(
+                1 -> WidgetsAndAlertsTab(
                     courses = courses,
                     words = words,
                     onRefreshWidget = onRefreshWidget
                 )
-                3 -> BackupSettingsTab(
+                2 -> BackupSettingsTab(
                     user = user,
                     progress = progress,
                     backupDirectoryPath = backupDirectoryPath,
@@ -462,143 +441,158 @@ private fun GeneralSettingsTab(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
-            .padding(horizontal = 20.dp),
-        contentPadding = PaddingValues(vertical = 16.dp)
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Minimal borderless Profile header
+        // Grouped Profile + Stats Card
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 18.dp)
-                    .testTag("centered_profile_section"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = 0.5.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!user?.avatarUri.isNullOrBlank()) {
-                        AsyncImage(
-                            model = user.avatarUri,
-                            contentDescription = "Profile photo",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 14.dp)
+                            .testTag("centered_profile_section"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(palette.textMuted.copy(alpha = 0.12f)),
+                                .size(60.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
                             contentAlignment = Alignment.Center
                         ) {
+                            if (!user?.avatarUri.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = user.avatarUri,
+                                    contentDescription = "Profile photo",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(IndigoPrimary.copy(alpha = 0.12f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = (user?.displayName?.take(1) ?: "U").uppercase(),
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 22.sp,
+                                        color = IndigoPrimary
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = (user?.displayName?.take(1) ?: "U").uppercase(),
+                                text = user?.displayName ?: "Guest",
+                                fontFamily = PoppinsFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 24.sp,
-                                color = palette.textPrimary
+                                fontSize = 17.sp,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = accountSubtitle,
+                                fontSize = 12.sp,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        FilledTonalButton(
+                            onClick = onEditProfile,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                                contentColor = IndigoPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Edit",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
-                }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = user?.displayName ?: "Guest",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 18.sp,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = accountSubtitle,
-                        fontSize = 12.5.sp,
-                        color = palette.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
-                FilledTonalButton(
-                    onClick = onEditProfile,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = IndigoPrimary.copy(alpha = 0.12f),
-                        contentColor = IndigoPrimary
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
-                ) {
-                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Edit",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        MinimalStatColumn(
+                            value = "${progress?.streakDays ?: 1}d",
+                            label = "Streak",
+                            modifier = Modifier.weight(1f)
+                        )
+                        MinimalStatColumn(
+                            value = "${progress?.knowCount ?: 0}",
+                            label = "Mastered",
+                            modifier = Modifier.weight(1f)
+                        )
+                        MinimalStatColumn(
+                            value = "${progress?.quizTotalScore ?: 0}",
+                            label = "Score",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
 
-        // Clean borderless stats row
+        // Appearance card
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = 0.5.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                MinimalStatColumn(
-                    value = "${progress?.streakDays ?: 1}d",
-                    label = "Streak",
-                    modifier = Modifier.weight(1f)
-                )
-                MinimalStatColumn(
-                    value = "${progress?.knowCount ?: 0}",
-                    label = "Mastered",
-                    modifier = Modifier.weight(1f)
-                )
-                MinimalStatColumn(
-                    value = "${progress?.quizTotalScore ?: 0}",
-                    label = "Score",
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text(
+                        text = "APPEARANCE",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                        color = palette.textMuted,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    SettingSwitchRow(
+                        icon = Icons.Default.DarkMode,
+                        title = "Dark Theme",
+                        checked = isDarkTheme,
+                        onCheckedChange = onToggleDarkTheme
+                    )
+                }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
 
-        // Appearance section
-        item {
-            Spacer(modifier = Modifier.height(22.dp))
-            Text(
-                text = "APPEARANCE",
-                fontFamily = PoppinsFontFamily,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.8.sp,
-                color = palette.textMuted,
-                modifier = Modifier.padding(bottom = 6.dp)
-            )
-            SettingSwitchRow(
-                icon = Icons.Default.DarkMode,
-                title = "Dark Theme",
-                checked = isDarkTheme,
-                onCheckedChange = onToggleDarkTheme
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-        }
-
-        // Flashcard Auto Pronunciation (Active course available Place labels multi-selectable grid)
+        // Flashcard Auto Pronunciation Card
         item {
             val ctx = LocalContext.current
             val activeCourse = remember(courses, activeCourseId) {
@@ -651,175 +645,201 @@ private fun GeneralSettingsTab(
                 }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = 0.5.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "FLASHCARD AUDIO",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                    color = palette.textMuted
-                )
-                if (activeCourse != null) {
-                    Text(
-                        text = activeCourse.title,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 12.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .clickable {
-                        val next = !autoPronounceEnabled
-                        if (next && selectedPlaces.none { it in labelByPlace.keys }) {
-                            val defaultPlace = availablePlaces.firstOrNull()?.placeNumber ?: 1
-                            AutoPronunciationPrefs.setSelectedPlaces(ctx, selectedPlaces + defaultPlace)
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "FLASHCARD AUDIO",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.8.sp,
+                            color = palette.textMuted
+                        )
+                        if (activeCourse != null) {
+                            Text(
+                                text = activeCourse.title,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 12.dp)
+                            )
                         }
-                        AutoPronunciationPrefs.setEnabled(ctx, next)
-                        autoPronounceEnabled = AutoPronunciationPrefs.isEnabled(ctx)
-                        selectedPlaces = AutoPronunciationPrefs.getSelectedPlaces(ctx)
                     }
-                    .padding(vertical = 8.dp)
-                    .testTag("settings_auto_pronunciation_row"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = "Auto Pronunciation",
-                    tint = if (autoPronounceEnabled) IndigoPrimary else palette.textMuted,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Auto Pronunciation",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = activeSummary,
-                        fontSize = 11.5.sp,
-                        color = if (autoPronounceEnabled) IndigoPrimary else palette.textMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Switch(
-                    checked = autoPronounceEnabled,
-                    onCheckedChange = { next ->
-                        if (next && selectedPlaces.none { it in labelByPlace.keys }) {
-                            val defaultPlace = availablePlaces.firstOrNull()?.placeNumber ?: 1
-                            AutoPronunciationPrefs.setSelectedPlaces(ctx, selectedPlaces + defaultPlace)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clickable {
+                                val next = !autoPronounceEnabled
+                                if (next && selectedPlaces.none { it in labelByPlace.keys }) {
+                                    val defaultPlace = availablePlaces.firstOrNull()?.placeNumber ?: 1
+                                    AutoPronunciationPrefs.setSelectedPlaces(ctx, selectedPlaces + defaultPlace)
+                                }
+                                AutoPronunciationPrefs.setEnabled(ctx, next)
+                                autoPronounceEnabled = AutoPronunciationPrefs.isEnabled(ctx)
+                                selectedPlaces = AutoPronunciationPrefs.getSelectedPlaces(ctx)
+                            }
+                            .padding(vertical = 8.dp)
+                            .testTag("settings_auto_pronunciation_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "Auto Pronunciation",
+                            tint = if (autoPronounceEnabled) IndigoPrimary else palette.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto Pronunciation",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = activeSummary,
+                                fontSize = 11.5.sp,
+                                color = if (autoPronounceEnabled) IndigoPrimary else palette.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        AutoPronunciationPrefs.setEnabled(ctx, next)
-                        autoPronounceEnabled = AutoPronunciationPrefs.isEnabled(ctx)
-                        selectedPlaces = AutoPronunciationPrefs.getSelectedPlaces(ctx)
-                    },
-                    modifier = Modifier.testTag("settings_auto_pronunciation_switch")
-                )
+                        Switch(
+                            checked = autoPronounceEnabled,
+                            onCheckedChange = { next ->
+                                if (next && selectedPlaces.none { it in labelByPlace.keys }) {
+                                    val defaultPlace = availablePlaces.firstOrNull()?.placeNumber ?: 1
+                                    AutoPronunciationPrefs.setSelectedPlaces(ctx, selectedPlaces + defaultPlace)
+                                }
+                                AutoPronunciationPrefs.setEnabled(ctx, next)
+                                autoPronounceEnabled = AutoPronunciationPrefs.isEnabled(ctx)
+                                selectedPlaces = AutoPronunciationPrefs.getSelectedPlaces(ctx)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = IndigoPrimary
+                            ),
+                            modifier = Modifier.testTag("settings_auto_pronunciation_switch")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val adaptiveColumns = when {
+                            availablePlaces.size <= 1 -> 1
+                            availablePlaces.size == 2 || availablePlaces.size == 4 -> 2
+                            maxWidth < 340.dp -> 2
+                            else -> 3
+                        }
+                        MinimalOptionGrid(
+                            items = availablePlaces,
+                            columns = adaptiveColumns,
+                            itemLabel = { option -> option.label },
+                            itemSubtitle = { option -> if (option.placeNumber == 1) "Front" else "Back" },
+                            isItemSelected = { option -> autoPronounceEnabled && option.placeNumber in selectedPlaces },
+                            onItemClick = { option ->
+                                val (nextEnabled, nextPlaces) = AutoPronunciationPrefs.togglePlace(ctx, option.placeNumber)
+                                autoPronounceEnabled = nextEnabled
+                                selectedPlaces = nextPlaces
+                            },
+                            showCheckWhenSelected = true,
+                            spacing = 8.dp,
+                            minTileHeight = 50.dp,
+                            modifier = Modifier.testTag("settings_auto_pronunciation_places_grid")
+                        )
+                    }
+                }
             }
+        }
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 14.dp)
+        // Share App (APK File) Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = 0.5.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                val adaptiveColumns = when {
-                    availablePlaces.size <= 1 -> 1
-                    availablePlaces.size == 2 || availablePlaces.size == 4 -> 2
-                    maxWidth < 340.dp -> 2
-                    else -> 3
+                Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 2.dp)) {
+                    ShareAppApkCard(palette = palette, accountEmail = user?.email)
                 }
-                MinimalOptionGrid(
-                    items = availablePlaces,
-                    columns = adaptiveColumns,
-                    itemLabel = { option -> option.label },
-                    itemSubtitle = { option -> if (option.placeNumber == 1) "Front" else "Back" },
-                    isItemSelected = { option -> autoPronounceEnabled && option.placeNumber in selectedPlaces },
-                    onItemClick = { option ->
-                        val (nextEnabled, nextPlaces) = AutoPronunciationPrefs.togglePlace(ctx, option.placeNumber)
-                        autoPronounceEnabled = nextEnabled
-                        selectedPlaces = nextPlaces
-                    },
-                    showCheckWhenSelected = true,
-                    spacing = 8.dp,
-                    minTileHeight = 50.dp,
-                    modifier = Modifier.testTag("settings_auto_pronunciation_places_grid")
-                )
             }
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
 
-        // Share App (APK File) - borderless flat rows
+        // Account / Sign Out Card
         item {
-            Spacer(modifier = Modifier.height(22.dp))
-            ShareAppApkCard(palette = palette, accountEmail = user?.email)
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-        }
-
-        // Account / Sign Out
-        item {
-            Spacer(modifier = Modifier.height(22.dp))
-            Text(
-                text = "ACCOUNT",
-                fontFamily = PoppinsFontFamily,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.8.sp,
-                color = palette.textMuted,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-            if (user?.isGuest == true) {
-                Button(
-                    onClick = onLogout,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("settings_logout_button")
-                ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = 0.5.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Sign In or Switch Account",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = "ACCOUNT",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                        color = palette.textMuted,
+                        modifier = Modifier.padding(bottom = 10.dp)
                     )
-                }
-            } else {
-                OutlinedButton(
-                    onClick = onLogout,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("settings_logout_button")
-                ) {
-                    Icon(Icons.Default.Logout, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Sign Out",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFFDC2626)
-                    )
+                    if (user?.isGuest == true) {
+                        Button(
+                            onClick = onLogout,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_logout_button")
+                        ) {
+                            Text(
+                                text = "Sign In or Switch Account",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = onLogout,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = RoseError.copy(alpha = 0.10f),
+                                contentColor = RoseError
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_logout_button")
+                        ) {
+                            Icon(Icons.Default.Logout, contentDescription = null, tint = RoseError, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Sign Out",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = RoseError
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1198,6 +1218,7 @@ private fun DailyWidgetSettingsPanel(
         ?: "The morning mist was ephemeral."
     val previewDotColor = when (com.example.ui.theme.normalizeWordStatus(activePreviewWord?.status)) {
         "know" -> Color(0xFF34C759)
+        "almost_learned" -> Color(0xFF0EA5E9)
         "confusion" -> Color(0xFFFF9F0A)
         "dont_know" -> Color(0xFFFF453A)
         else -> Color(0xFF8E8E93)
@@ -2527,10 +2548,14 @@ private fun BackupSettingsTab(
                     }
                 }
 
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onCheckRestoreFromGoogleDrive,
                     enabled = !isAnyBackupBusy,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                        contentColor = IndigoPrimary
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -2552,7 +2577,7 @@ private fun BackupSettingsTab(
                     } else {
                         Icon(Icons.Default.CloudDownload, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Restore Drive", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
+                        Text("Restore Drive", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -2664,26 +2689,34 @@ private fun BackupSettingsTab(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = {
                                 onBackupToDriveDirect()
                                 Toast.makeText(context, "Saving to linked folder...", Toast.LENGTH_SHORT).show()
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                                contentColor = IndigoPrimary
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                         ) {
-                            Text("Save Folder", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
+                            Text("Save Folder", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
                         }
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = onRestoreFromDriveDirect,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                                contentColor = IndigoPrimary
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                         ) {
-                            Text("Load Folder", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
+                            Text("Load Folder", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -2941,7 +2974,7 @@ private fun BackupSettingsTab(
                             }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = {
                                 if (filteredWords.isEmpty()) {
                                     Toast.makeText(context, "No words matched to share", Toast.LENGTH_SHORT).show()
@@ -2960,14 +2993,18 @@ private fun BackupSettingsTab(
                                     }
                                 }
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                                contentColor = IndigoPrimary
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.Share, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Share Filtered List (CSV)", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
+                            Text("Share Filtered List (CSV)", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -3265,18 +3302,22 @@ private fun ShareAppApkCard(
                 Text(if (isSharing) "Preparing..." else "Share APK", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
 
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = { docLauncher.launch("Memorizer_v${appVersion}.apk") },
                 enabled = !isSaving,
                 shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                    contentColor = IndigoPrimary
+                ),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .testTag("save_apk_button")
             ) {
-                Icon(Icons.Default.Download, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (isSaving) "Saving..." else "Save APK", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
+                Text(if (isSaving) "Saving..." else "Save APK", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
 
@@ -3310,21 +3351,24 @@ private fun ShareAppApkCard(
                 )
             }
 
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = { driveFilePickerLauncher.launch(arrayOf("*/*")) },
                 enabled = !isUploadingToDrive,
                 shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                    contentColor = IndigoPrimary
+                ),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .testTag("upload_file_to_drive_button")
             ) {
-                Icon(Icons.Default.UploadFile, contentDescription = "Upload file to Drive", tint = IndigoPrimary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.UploadFile, contentDescription = "Upload file to Drive", modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isUploadingToDrive && pendingDriveTarget is PendingDriveUploadTarget.SelectedFile) "Uploading…" else "File to Drive",
                     fontSize = 13.sp,
-                    color = IndigoPrimary,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -3471,28 +3515,32 @@ private fun MinimalActionButtonRow(
         }
         Spacer(modifier = Modifier.width(12.dp))
         if (isOutlined) {
-            OutlinedButton(
-                onClick = onClick,
-                enabled = enabled,
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                modifier = Modifier.heightIn(min = 42.dp)
-            ) {
-                Text(buttonLabel, fontSize = 12.5.sp, color = IndigoPrimary, fontWeight = FontWeight.Medium)
-            }
-        } else {
             FilledTonalButton(
                 onClick = onClick,
                 enabled = enabled,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                    containerColor = if (palette.isDark) palette.surface else Color(0xFFF2F2F7),
                     contentColor = IndigoPrimary
                 ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 modifier = Modifier.heightIn(min = 42.dp)
             ) {
-                Text(buttonLabel, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Text(buttonLabel, fontSize = 12.5.sp, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
+            }
+        } else {
+            FilledTonalButton(
+                onClick = onClick,
+                enabled = enabled,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                    contentColor = IndigoPrimary
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 42.dp)
+            ) {
+                Text(buttonLabel, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -3508,7 +3556,7 @@ private fun SettingsToggleButton(
     if (selected) {
         Button(
             onClick = onClick,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = IndigoPrimary,
                 contentColor = Color.White
@@ -3519,9 +3567,13 @@ private fun SettingsToggleButton(
             Text(text = label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
         }
     } else {
-        OutlinedButton(
+        FilledTonalButton(
             onClick = onClick,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = if (palette.isDark) palette.surface else Color(0xFFF2F2F7),
+                contentColor = palette.textSecondary
+            ),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             modifier = Modifier.heightIn(min = 40.dp)
         ) {

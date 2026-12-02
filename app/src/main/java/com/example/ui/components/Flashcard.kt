@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1286,20 +1286,20 @@ private fun RatingFooter(
                     .testTag("flashcard_rate_confusion")
             )
 
-            // Skip Button
+            // Almost Learned Button
             MinimalStatusIconButton(
-                icon = Icons.Default.SkipNext,
-                contentDescription = "Skip",
-                brandColor = palette.textMuted,
-                isSelected = false,
-                onClick = onNext,
+                icon = Icons.AutoMirrored.Filled.TrendingUp,
+                contentDescription = "Almost learned",
+                brandColor = TealAlmost,
+                isSelected = normStatus == "almost_learned",
+                onClick = { onRate("almost_learned") },
                 height = 48.dp,
                 iconSize = 22.dp,
                 unselectedContainerColor = palette.surface,
                 unselectedBorderColor = inactiveBorder,
                 modifier = Modifier
                     .weight(1f)
-                    .testTag("flashcard_rate_skip")
+                    .testTag("flashcard_rate_almost_learned")
             )
 
             // Know Button

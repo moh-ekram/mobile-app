@@ -162,14 +162,12 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         _loginInfo.value = null
     }
 
-    private fun resolveInitialUserSession(): UserSession? {
+    private fun resolveInitialUserSession(): UserSession {
         val fbUser = firebaseAuthManager.currentUser
         if (fbUser != null) {
             return buildSessionFromFirebaseUser(fbUser)
         }
-        val isGuestSaved = profilePrefs.getBoolean("auth_has_entered", false) &&
-            profilePrefs.getString("auth_method", "") == "guest"
-        return if (isGuestSaved) loadSavedUserSession() else null
+        return loadSavedUserSession()
     }
 
     private fun loadManagedUsersFromPrefs(): List<ManagedUserRecord> {
@@ -1382,7 +1380,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // Home Widget State
-    val widgetCategory = MutableStateFlow("all") // "all", "know", "confusion", "dont_know", "unrated"
+    val widgetCategory = MutableStateFlow("all") // "all", "know", "almost_learned", "confusion", "dont_know", "unrated"
     val currentWidgetWord = MutableStateFlow<VocabularyWordEntity?>(null)
 
     fun setWidgetCategory(category: String) {
@@ -1396,6 +1394,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         val filtered = when (cat) {
             "all" -> all
             "know" -> all.filter { it.status.equals("know", ignoreCase = true) }
+            "almost_learned" -> all.filter { it.status.equals("almost_learned", ignoreCase = true) }
             "confusion" -> all.filter { it.status.equals("confusion", ignoreCase = true) }
             "dont_know" -> all.filter { it.status.equals("dont_know", ignoreCase = true) }
             "unrated" -> all.filter { it.status.equals("unrated", ignoreCase = true) }
@@ -1641,8 +1640,9 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
         val hasDontKnow = pool.any { it.status.equals("dont_know", ignoreCase = true) }
         val hasConfusion = pool.any { it.status.equals("confusion", ignoreCase = true) }
-        if (hasDontKnow || hasConfusion) {
-            return setOf("dont_know", "confusion")
+        val hasAlmostLearned = pool.any { it.status.equals("almost_learned", ignoreCase = true) }
+        if (hasDontKnow || hasConfusion || hasAlmostLearned) {
+            return setOf("dont_know", "confusion", "almost_learned")
         }
 
         return setOf("know")
@@ -2479,7 +2479,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             _phoneVerificationId.value = null
             phoneResendToken = null
             _isAdminEmailVerified.value = false
-            _currentUser.value = null
+            _currentUser.value = loadSavedUserSession()
             startAdminCatalogObservers()
             _statusMessage.value = "Signed out"
         }

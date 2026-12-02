@@ -37,7 +37,7 @@ class HapticHelper(context: Context) {
     }
 
     /**
-     * Distinct tactile pulse for rating selections (Know, Confusion, Don't Know, Skip).
+     * Distinct tactile pulse for rating selections (Know, Almost Learned, Confusion, Don't Know).
      */
     fun ratingSelected() {
         vibrate(clickEffect, fallbackDurationMs = 20, fallbackAmplitude = 110)

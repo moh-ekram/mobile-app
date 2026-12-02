@@ -5,7 +5,6 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,14 +18,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.outlined.CompareArrows
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Quiz
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -62,12 +71,10 @@ fun HomeScreen(
     onRefreshWidget: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // Cycle word every time home screen appears
     LaunchedEffect(Unit) {
         onRefreshWidget()
     }
 
-    // Filter data specifically for the currently selected active course
     val selectedCourse = courses.find { it.id == activeCourseId } ?: courses.firstOrNull()
     val activeWords = if (selectedCourse != null) {
         words.filter { it.courseId == selectedCourse.id }
@@ -77,12 +84,14 @@ fun HomeScreen(
 
     val totalWords = activeWords.size
     val knowCount = activeWords.count { it.status == "know" }
+    val almostLearnedCount = activeWords.count { normalizeWordStatus(it.status) == "almost_learned" }
     val confusionCount = activeWords.count { it.status == "confusion" }
     val dontKnowCount = activeWords.count { it.status == "dont_know" }
-    val unratedCount = activeWords.count { it.status == "unrated" }
+    val unratedCount = activeWords.count { normalizeWordStatus(it.status) == "unrated" }
     val flaggedCount = activeWords.count { it.isReported }
     val masteryPercent = if (totalWords > 0) ((knowCount.toFloat() / totalWords) * 100).toInt() else 0
     val knowPercent = if (totalWords > 0) ((knowCount.toFloat() / totalWords) * 100).toInt() else 0
+    val almostLearnedPercent = if (totalWords > 0) ((almostLearnedCount.toFloat() / totalWords) * 100).toInt() else 0
     val confusionPercent = if (totalWords > 0) ((confusionCount.toFloat() / totalWords) * 100).toInt() else 0
     val dontKnowPercent = if (totalWords > 0) ((dontKnowCount.toFloat() / totalWords) * 100).toInt() else 0
     val unratedPercent = if (totalWords > 0) ((unratedCount.toFloat() / totalWords) * 100).toInt() else 0
@@ -98,6 +107,11 @@ fun HomeScreen(
         targetValue = if (startAnimation) knowCount else 0,
         animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
         label = "know_count_anim"
+    )
+    val animatedAlmostLearnedCount by animateIntAsState(
+        targetValue = if (startAnimation) almostLearnedCount else 0,
+        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
+        label = "almost_learned_count_anim"
     )
     val animatedConfusionCount by animateIntAsState(
         targetValue = if (startAnimation) confusionCount else 0,
@@ -120,6 +134,11 @@ fun HomeScreen(
         animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
         label = "know_percent_anim"
     )
+    val animatedAlmostLearnedPercent by animateIntAsState(
+        targetValue = if (startAnimation) almostLearnedPercent else 0,
+        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
+        label = "almost_learned_percent_anim"
+    )
     val animatedConfusionPercent by animateIntAsState(
         targetValue = if (startAnimation) confusionPercent else 0,
         animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
@@ -141,6 +160,11 @@ fun HomeScreen(
         animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
         label = "know_progress_anim"
     )
+    val animatedAlmostLearnedProgress by animateFloatAsState(
+        targetValue = if (startAnimation && totalWords > 0) almostLearnedCount.toFloat() / totalWords else 0f,
+        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
+        label = "almost_learned_progress_anim"
+    )
     val animatedConfusionProgress by animateFloatAsState(
         targetValue = if (startAnimation && totalWords > 0) confusionCount.toFloat() / totalWords else 0f,
         animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
@@ -157,26 +181,13 @@ fun HomeScreen(
         label = "unrated_progress_anim"
     )
 
-    val animatedMasteryPercent by animateIntAsState(
-        targetValue = if (startAnimation) masteryPercent else 0,
-        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
-        label = "mastery_percent_anim"
-    )
-    val animatedProgress by animateFloatAsState(
-        targetValue = if (startAnimation && totalWords > 0) knowCount.toFloat() / totalWords else 0f,
-        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
-        label = "progress_anim"
-    )
-
     val palette = LocalAppPalette.current
-
     var showCourseDialog by remember { mutableStateOf(false) }
 
-    // Course Selection Dialog Popup
     if (showCourseDialog) {
         AlertDialog(
             onDismissRequest = { showCourseDialog = false },
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(20.dp),
             containerColor = Color.White,
             title = {
                 Row(
@@ -187,15 +198,15 @@ fun HomeScreen(
                     Text(
                         text = "Select Course",
                         fontFamily = PoppinsFontFamily,
-                        fontSize = 18.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        color = SlateText
+                        color = Color(0xFF1C1C1E)
                     )
                     IconButton(
                         onClick = { showCourseDialog = false },
                         modifier = Modifier.size(28.dp)
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = SlateLight)
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color(0xFF8E8E93))
                     }
                 }
             },
@@ -211,11 +222,11 @@ fun HomeScreen(
                             text = "No courses enrolled yet. Browse active Admin courses below.",
                             fontFamily = PoppinsFontFamily,
                             fontSize = 13.sp,
-                            color = SlateMuted
+                            color = Color(0xFF8E8E93)
                         )
                     } else {
                         LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             items(courses.distinctBy { it.id }, key = { "course_${it.id}" }) { course ->
@@ -225,26 +236,19 @@ fun HomeScreen(
                                 val courseKnown = courseWords.count { it.status == "know" }
                                 val coursePercent = if (courseTotal > 0) ((courseKnown.toFloat() / courseTotal) * 100).toInt() else 0
 
-                                Card(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onSelectCourse(course.id)
-                                            showCourseDialog = false
-                                        },
+                                Surface(
+                                    onClick = {
+                                        onSelectCourse(course.id)
+                                        showCourseDialog = false
+                                    },
                                     shape = RoundedCornerShape(12.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (isSelected) Color(0xFFEEF2FF) else Color(0xFFF8FAFC)
-                                    ),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) IndigoPrimary else Color(0xFFE2E8F0)
-                                    )
+                                    color = if (isSelected) IndigoPrimary.copy(alpha = 0.1f) else Color(0xFFF2F2F7),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -252,27 +256,24 @@ fun HomeScreen(
                                             Text(
                                                 text = course.title,
                                                 fontFamily = PoppinsFontFamily,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isSelected) IndigoPrimary else SlateText
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isSelected) IndigoPrimary else Color(0xFF1C1C1E)
                                             )
                                             Text(
                                                 text = "$courseKnown / $courseTotal words ($coursePercent%)",
                                                 fontFamily = PoppinsFontFamily,
                                                 fontSize = 11.sp,
-                                                color = SlateMuted
+                                                color = Color(0xFF8E8E93)
                                             )
                                         }
-
                                         RadioButton(
                                             selected = isSelected,
                                             onClick = {
                                                 onSelectCourse(course.id)
                                                 showCourseDialog = false
                                             },
-                                            colors = RadioButtonDefaults.colors(
-                                                selectedColor = IndigoPrimary
-                                            )
+                                            colors = RadioButtonDefaults.colors(selectedColor = IndigoPrimary)
                                         )
                                     }
                                 }
@@ -282,22 +283,25 @@ fun HomeScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             showCourseDialog = false
                             onCreateCourseClick()
                         },
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(1.dp, IndigoPrimary)
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                            contentColor = IndigoPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp), tint = IndigoPrimary)
+                        Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp), tint = IndigoPrimary)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Browse Courses",
                             fontFamily = PoppinsFontFamily,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             color = IndigoPrimary
                         )
                     }
@@ -315,96 +319,117 @@ fun HomeScreen(
         contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Course Selection Section with 'Select course' button
+        // Course Card with clear layout (no text/button collision)
         item {
-            Card(
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = 0.5.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { showCourseDialog = true },
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = CardDefaults.outlinedCardBorder().copy(
-                    brush = androidx.compose.ui.graphics.SolidColor(SlateBorder)
-                )
+                    .clickable { showCourseDialog = true }
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(IndigoLight),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.School,
-                                contentDescription = null,
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = selectedCourse?.title ?: "No Course Selected",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SlateText,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = if (selectedCourse != null) "${activeWords.size} words" else "Tap to browse active Admin courses",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 11.sp,
-                                color = SlateMuted
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(IndigoPrimary.copy(alpha = 0.10f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.School,
+                                    contentDescription = null,
+                                    tint = IndigoPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = selectedCourse?.title ?: "No Course Selected",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (selectedCourse != null) "${activeWords.size} words" else "Tap to browse active courses",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = palette.textMuted
+                                )
+                            }
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            if (courses.isEmpty()) {
-                                onNavigate("courses")
-                            } else {
-                                showCourseDialog = true
+                    // Subtle gradient primary CTA button on its own clean line to prevent collision
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(IndigoPrimary, IndigoSecondary)
+                                )
+                            )
+                            .clickable {
+                                if (courses.isEmpty()) {
+                                    onNavigate("courses")
+                                } else {
+                                    showCourseDialog = true
+                                }
                             }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Text(
-                            text = if (courses.isEmpty()) "Browse Courses" else "Select course",
-                            fontFamily = PoppinsFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            if (courses.isEmpty()) Icons.Default.CloudDownload else Icons.Default.KeyboardArrowDown,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                if (courses.isEmpty()) Icons.Outlined.CloudDownload else Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (courses.isEmpty()) "Browse Courses" else "Select Course",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }
         }
 
+        // 5 Progress Rings (Thinner rings, smaller labels)
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -417,6 +442,16 @@ fun HomeScreen(
                     textColor = EmeraldSuccess,
                     modifier = Modifier.weight(1f),
                     onClick = { onSelectStatus("know") }
+                )
+                StatCircle(
+                    title = "Almost",
+                    count = animatedAlmostLearnedCount,
+                    percentage = animatedAlmostLearnedPercent,
+                    progress = animatedAlmostLearnedProgress,
+                    strokeColor = TealAlmost,
+                    textColor = TealAlmost,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectStatus("almost_learned") }
                 )
                 StatCircle(
                     title = "Confusion",
@@ -443,169 +478,195 @@ fun HomeScreen(
                     count = animatedUnratedCount,
                     percentage = animatedUnratedPercent,
                     progress = animatedUnratedProgress,
-                    strokeColor = if (palette.isDark) Color(0xFFA5B4FC) else IndigoPrimary,
-                    textColor = palette.textPrimary,
+                    strokeColor = IndigoPrimary,
+                    textColor = Color(0xFF1C1C1E),
                     modifier = Modifier.weight(1f),
                     onClick = { onSelectStatus("unrated") }
                 )
             }
         }
 
-        // Quick Actions Section
+        // Quick Practice Section (Unified soft accent tint #4F46E5 with low alpha)
         item {
             Text(
                 text = "Quick Practice",
                 fontFamily = PoppinsFontFamily,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = SlateText,
-                modifier = Modifier.padding(top = 2.dp)
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFF1C1C1E),
+                modifier = Modifier.padding(top = 4.dp)
             )
         }
 
         item {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                QuickPracticeTile(
-                    title = "Quiz test",
-                    icon = Icons.Default.Checklist,
-                    accent = IndigoPrimary,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_practice_quiz_test"),
-                    onClick = { onNavigate("course_quiz") }
-                )
-                QuickPracticeTile(
-                    title = "Question Bank",
-                    icon = Icons.Default.Quiz,
-                    accent = AmberWarning,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_practice_question_bank"),
-                    onClick = { onNavigate("question_bank") }
-                )
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                QuickPracticeTile(
-                    title = "Read Article",
-                    icon = Icons.Default.MenuBook,
-                    accent = RoseError,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_practice_read_article"),
-                    onClick = { onNavigate("article_reader") }
-                )
-                QuickPracticeTile(
-                    title = "Confusion Set",
-                    icon = Icons.Default.CompareArrows,
-                    accent = Color(0xFF8B5CF6),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_practice_confusion_set"),
-                    onClick = { onNavigate("confusion_set") }
-                )
-            }
-        }
-
-        item {
-            QuickPracticeTile(
-                title = "Courses (${courses.size})",
-                icon = Icons.Default.School,
-                accent = EmeraldSuccess,
-                modifier = Modifier.testTag("quick_practice_courses"),
-                onClick = { onNavigate("courses") }
-            )
-        }
-
-        // Word Groups Breakdown
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${selectedCourse?.title ?: "Course"} Groups",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SlateText
-                )
-                TextButton(
-                    onClick = { onNavigate("manage_words") },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.height(26.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(13.dp), tint = IndigoPrimary)
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text("Words", fontSize = 11.sp, color = IndigoPrimary, fontWeight = FontWeight.Bold)
+                    QuickPracticeFlatItem(
+                        title = "Quiz test",
+                        icon = Icons.Outlined.Checklist,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_practice_quiz_test"),
+                        onClick = { onNavigate("course_quiz") }
+                    )
+                    QuickPracticeFlatItem(
+                        title = "Question Bank",
+                        icon = Icons.Outlined.Quiz,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_practice_question_bank"),
+                        onClick = { onNavigate("question_bank") }
+                    )
+                    QuickPracticeFlatItem(
+                        title = "Read Article",
+                        icon = Icons.AutoMirrored.Outlined.MenuBook,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_practice_read_article"),
+                        onClick = { onNavigate("article_reader") }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickPracticeFlatItem(
+                        title = "Confusion Set",
+                        icon = Icons.AutoMirrored.Outlined.CompareArrows,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_practice_confusion_set"),
+                        onClick = { onNavigate("confusion_set") }
+                    )
+                    QuickPracticeFlatItem(
+                        title = "Courses",
+                        icon = Icons.Outlined.School,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_practice_courses"),
+                        onClick = { onNavigate("courses") }
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }
 
-        val groups = activeWords.mapNotNull { it.group?.takeIf { g -> g.isNotBlank() } }.distinct()
-            .sortedWith(compareBy({ it.toIntOrNull() ?: Int.MAX_VALUE }, { it }))
-        if (groups.isNotEmpty()) {
-            val groupChunks = groups.chunked(5)
-            item {
+        // Course Groups Row (Plain list row with thin divider and chevron, collapsible)
+        item {
+            var isGroupsExpanded by remember { mutableStateOf(false) }
+            val groups = activeWords.mapNotNull { it.group?.takeIf { g -> g.isNotBlank() } }.distinct()
+                .sortedWith(compareBy({ it.toIntOrNull() ?: Int.MAX_VALUE }, { it }))
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = 0.5.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("home_groups_circles_container")
+                        .padding(14.dp)
                 ) {
-                    groupChunks.forEach { rowGroups ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isGroupsExpanded = !isGroupsExpanded },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            rowGroups.forEach { grp ->
-                                val grpWords = activeWords.filter { it.group == grp }
-                                val grpKnow = grpWords.count { it.status == "know" }
-                                val grpPercent = if (grpWords.isNotEmpty()) (grpKnow * 100 / grpWords.size) else 0
-                                val displayGrpName = if (grp.isNotBlank() && grp.all { it.isDigit() }) "Group $grp" else grp
-
-                                val circleStrokeColor = when {
-                                    grpPercent == 100 -> EmeraldSuccess
-                                    grpPercent >= 50 -> IndigoPrimary
-                                    grpPercent > 0 -> AmberWarning
-                                    else -> if (palette.isDark) Color(0xFF64748B) else Color(0xFFCBD5E1)
-                                }
-                                val circleTextColor = when {
-                                    grpPercent == 100 -> EmeraldSuccess
-                                    grpPercent >= 50 -> IndigoPrimary
-                                    grpPercent > 0 -> AmberWarning
-                                    else -> palette.textMuted
-                                }
-
-                                GroupCircle(
-                                    title = displayGrpName,
-                                    percentage = grpPercent,
-                                    progress = if (grpWords.isNotEmpty()) grpKnow.toFloat() / grpWords.size else 0f,
-                                    strokeColor = circleStrokeColor,
-                                    textColor = circleTextColor,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        onSelectGroup(grp)
-                                        onNavigate("flashcard")
-                                    }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(IndigoPrimary.copy(alpha = 0.1f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FolderOpen,
+                                    contentDescription = null,
+                                    tint = IndigoPrimary,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
-                            // Fill remaining slots in 5-column row
-                            repeat(5 - rowGroups.size) {
-                                Spacer(modifier = Modifier.weight(1f))
+                            Text(
+                                text = "Course Groups (${groups.size})",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary
+                            )
+                        }
+
+                        Icon(
+                            imageVector = if (isGroupsExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = if (isGroupsExpanded) "Collapse" else "Expand",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    if (isGroupsExpanded) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = palette.border, thickness = 0.5.dp)
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        if (groups.isNotEmpty()) {
+                            val groupChunks = groups.chunked(5)
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("home_groups_circles_container")
+                            ) {
+                                groupChunks.forEach { rowGroups ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        rowGroups.forEach { grp ->
+                                            val grpWords = activeWords.filter { it.group == grp }
+                                            val grpKnow = grpWords.count { it.status == "know" }
+                                            val grpPercent = if (grpWords.isNotEmpty()) (grpKnow * 100 / grpWords.size) else 0
+                                            val displayGrpName = if (grp.isNotBlank() && grp.all { it.isDigit() }) "Grp $grp" else grp
+
+                                            GroupCircle(
+                                                title = displayGrpName,
+                                                percentage = grpPercent,
+                                                progress = if (grpWords.isNotEmpty()) grpKnow.toFloat() / grpWords.size else 0f,
+                                                strokeColor = IndigoPrimary,
+                                                textColor = Color(0xFF1C1C1E),
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    onSelectGroup(grp)
+                                                    onNavigate("flashcard")
+                                                }
+                                            )
+                                        }
+                                        repeat(5 - rowGroups.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
                             }
+                        } else {
+                            Text(
+                                text = "No groups available for this course.",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 12.sp,
+                                color = Color(0xFF8E8E93)
+                            )
                         }
                     }
                 }
@@ -625,24 +686,22 @@ private fun StatCircle(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
-    val palette = LocalAppPalette.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 4.dp, horizontal = 2.dp),
+            .padding(vertical = 4.dp, horizontal = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.size(66.dp),
+            modifier = Modifier.size(52.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokeWidthPx = 4.5.dp.toPx()
+                val strokeWidthPx = 3.dp.toPx()
                 val radius = (size.minDimension - strokeWidthPx) / 2f
                 val centerOffset = center
 
-                // 1. Completely solid white filled center circle as requested
                 val innerRadius = radius - (strokeWidthPx / 2f) + 0.5f
                 drawCircle(
                     color = Color.White,
@@ -650,7 +709,6 @@ private fun StatCircle(
                     center = centerOffset
                 )
 
-                // 2. Inactive background track ring
                 drawCircle(
                     color = strokeColor.copy(alpha = 0.15f),
                     radius = radius,
@@ -658,7 +716,6 @@ private fun StatCircle(
                     style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
                 )
 
-                // 3. Active circular percentage arc
                 if (progress > 0f) {
                     val sweepAngle = (progress.coerceIn(0f, 1f)) * 360f
                     drawArc(
@@ -671,7 +728,6 @@ private fun StatCircle(
                 }
             }
 
-            // In the center: count number and percentage
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -679,81 +735,74 @@ private fun StatCircle(
                 Text(
                     text = count.toString(),
                     fontFamily = PoppinsFontFamily,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Black,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
                     color = textColor
                 )
                 Text(
                     text = "$percentage%",
                     fontFamily = PoppinsFontFamily,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = strokeColor.copy(alpha = 0.85f)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
         Text(
             text = title,
             fontFamily = PoppinsFontFamily,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.textPrimary,
-            maxLines = 1
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color(0xFF48484A),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-private fun QuickPracticeTile(
+private fun QuickPracticeFlatItem(
     title: String,
     icon: ImageVector,
-    accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Card(
+    Column(
         modifier = modifier
-            .fillMaxWidth()
-            .clickable { onClick() },
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(SlateBorder))
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .size(46.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(IndigoPrimary.copy(alpha = 0.1f)),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Text(
-                text = title,
-                fontFamily = PoppinsFontFamily,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = SlateText,
-                modifier = Modifier.weight(1f),
-                maxLines = 1
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = IndigoPrimary,
+                modifier = Modifier.size(22.dp)
             )
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = title,
+            fontFamily = PoppinsFontFamily,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color(0xFF48484A),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -767,32 +816,29 @@ private fun GroupCircle(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
-    val palette = LocalAppPalette.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 3.dp, horizontal = 1.dp),
+            .padding(vertical = 2.dp, horizontal = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.size(54.dp),
+            modifier = Modifier.size(48.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokeWidthPx = 3.6.dp.toPx()
+                val strokeWidthPx = 3.dp.toPx()
                 val radius = (size.minDimension - strokeWidthPx) / 2f
                 val centerOffset = center
 
-                // 1. Solid surface filled center circle
                 val innerRadius = radius - (strokeWidthPx / 2f) + 0.5f
                 drawCircle(
-                    color = if (palette.isDark) palette.surface else Color.White,
+                    color = Color.White,
                     radius = maxOf(0f, innerRadius),
                     center = centerOffset
                 )
 
-                // 2. Inactive background track ring
                 drawCircle(
                     color = strokeColor.copy(alpha = 0.15f),
                     radius = radius,
@@ -800,7 +846,6 @@ private fun GroupCircle(
                     style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
                 )
 
-                // 3. Active circular percentage arc
                 if (progress > 0f) {
                     val sweepAngle = (progress.coerceIn(0f, 1f)) * 360f
                     drawArc(
@@ -813,29 +858,26 @@ private fun GroupCircle(
                 }
             }
 
-            // In the center: data percentage
             Text(
                 text = "$percentage%",
                 fontFamily = PoppinsFontFamily,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.ExtraBold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
                 color = textColor
             )
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(3.dp))
 
         Text(
             text = title,
             fontFamily = PoppinsFontFamily,
             fontSize = 9.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.textPrimary,
+            fontWeight = FontWeight.Medium,
+            color = Color(0xFF48484A),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
     }
 }
-
-
