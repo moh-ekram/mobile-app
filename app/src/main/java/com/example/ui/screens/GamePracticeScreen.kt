@@ -76,25 +76,35 @@ fun GamePracticeScreen(
     onRateWord: (wordId: String, status: String) -> Unit = { _, _ -> },
     onSaveBookGroup: (title: String, subtitle: String, articleIds: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
     onDeleteBookGroup: (String) -> Unit = {},
+    onImportArticleFromLink: suspend (url: String, title: String, author: String) -> Result<List<ArticleEntity>> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Link import unavailable"))
+    },
+    onSavePastedArticle: suspend (rawText: String, title: String, author: String) -> Result<List<ArticleEntity>> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Text import unavailable"))
+    },
     onBack: () -> Unit = {},
     onSectionChange: (String?) -> Unit = {},
     initialSection: String? = null,
     onUpdateQuestionStatus: (questionId: String, status: String) -> Unit = { _, _ -> },
-    onDeleteQuestionsByBank: (bankName: String) -> Unit = {},
+    onDeleteQuestionsByBank: (bankName: String, keepProgress: Boolean) -> Unit = { _, _ -> },
     catalogQBFiles: List<RemoteCatalogItem> = emptyList(),
     catalogArticles: List<RemoteCatalogItem> = emptyList(),
+    packageAds: List<com.example.data.firebase.RemotePackageAdItem> = emptyList(),
+    packageEntitlements: com.example.data.firebase.PackageEntitlements = com.example.data.firebase.PackageEntitlements(),
     isRefreshingCatalog: Boolean = false,
     catalogLoadError: String? = null,
     isUserSignedIn: Boolean = false,
     downloadingCourseFileIds: Set<String> = emptySet(),
     downloadingArticleIds: Set<String> = emptySet(),
     onRefreshCatalog: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
     onDownloadCatalogQB: (RemoteCatalogItem) -> Unit = {},
     onDownloadCatalogArticle: (RemoteCatalogItem) -> Unit = {},
     onBackupQBProgress: () -> Unit = {},
     onRestoreQBProgress: (bytes: ByteArray) -> Unit = {},
     onFindBookPassages: (suspend (QuizQuestionItem) -> List<BookPassageMatch>)? = null,
     onOpenBookPassage: (BookPassageMatch) -> Unit = {},
+    onQuizSessionActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -110,11 +120,20 @@ fun GamePracticeScreen(
     // Active Quiz State (Vertical Single-Page Quiz List or One-by-One)
     var activeQuestions by remember { mutableStateOf<List<QuizQuestionItem>>(emptyList()) }
     var userAnswers by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var sessionAnswersById by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var currentScore by remember { mutableIntStateOf(0) }
     var isQuizCompleted by remember { mutableStateOf(false) }
     var quizViewMode by remember { mutableStateOf("continuous") } // "continuous" or "one_by_one"
     var oneByOneIndex by remember { mutableIntStateOf(0) }
     var activeStemBottomSheet by remember { mutableStateOf<Pair<String, String?>?>(null) } // Pair(stemText, stemId)
+
+    val isQuizSessionActive = activeQuestions.isNotEmpty() && !isQuizCompleted
+    LaunchedEffect(isQuizSessionActive) {
+        onQuizSessionActiveChange(isQuizSessionActive)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onQuizSessionActiveChange(false) }
+    }
 
     // Question Bank Active Bank & Filter Selection
     var activeBankName by remember { mutableStateOf<String?>(null) }
@@ -339,6 +358,9 @@ fun GamePracticeScreen(
             onSelectArticle(null)
         } else if (activeQuestions.isNotEmpty()) {
             activeQuestions = emptyList()
+            userAnswers = emptyMap()
+            sessionAnswersById = emptyMap()
+            currentScore = 0
             isQuizCompleted = false
         } else if (selectedSection != null) {
             if (initialSection != null && selectedSection == initialSection) {
@@ -351,7 +373,39 @@ fun GamePracticeScreen(
         }
     }
 
-    fun startQuizForCategory(section: String) {
+    fun questionKey(q: QuizQuestionItem): String =
+        q.id.ifBlank { "${q.question}_${q.opt1}" }
+
+    fun rebuildIndexedAnswersAndScore(
+        questionsList: List<QuizQuestionItem>,
+        answersById: Map<String, String>
+    ): Pair<Map<Int, String>, Int> {
+        val indexed = mutableMapOf<Int, String>()
+        var score = 0
+        questionsList.forEachIndexed { idx, q ->
+            val chosen = answersById[questionKey(q)]
+            if (chosen != null) {
+                indexed[idx] = chosen
+                val optList = listOf(q.opt1, q.opt2, q.opt3, q.opt4, q.opt5).filter { it.isNotBlank() }
+                val optIdx = optList.indexOf(chosen)
+                if (optIdx >= 0 && isOptionTheAnswer(chosen, optIdx, q.answer)) {
+                    score += 1
+                }
+            }
+        }
+        return indexed to score
+    }
+
+    fun startQuizForCategory(section: String, preserveSessionAnswers: Boolean = false) {
+        if (section == "question_bank" && !preserveSessionAnswers) {
+            qbQuestionFontSize = qbPrefs.getFloat("qb_q_font_size", 16f)
+            qbAnswerFontSize = qbPrefs.getFloat("qb_a_font_size", 14f)
+            qbExplanationFontSize = qbPrefs.getFloat("qb_e_font_size", 12f)
+            qbQuestionFont = qbPrefs.getString("qb_q_font", "auto") ?: "auto"
+            qbAnswerFont = qbPrefs.getString("qb_a_font", "auto") ?: "auto"
+            qbExplanationFont = qbPrefs.getString("qb_e_font", "auto") ?: "auto"
+        }
+
         val list = when (section) {
             "course_quiz" -> {
                 val targetCourseIds = if (courseQuizCourseIds.isNotEmpty() && "all" !in courseQuizCourseIds) {
@@ -422,7 +476,7 @@ fun GamePracticeScreen(
                         lastAttemptStatus = word.lastQuizStatus,
                         wordStatus = word.status ?: "unrated"
                     )
-                }
+                }.distinctBy { questionKey(it) }
             }
             "question_bank" -> {
                 val filtered = questions.filter { q ->
@@ -444,15 +498,39 @@ fun GamePracticeScreen(
                     (qbFilters2.isEmpty() || (q.filter2 != null && q.filter2 in qbFilters2)) &&
                     (qbFilters3.isEmpty() || (q.filter3 != null && q.filter3 in qbFilters3))
                 }
-                val ordered = if (qbQuestionOrder == "random") filtered.shuffled() else filtered
+                val ordered = if (qbQuestionOrder == "random") {
+                    filtered.shuffled()
+                } else {
+                    filtered.sortedWith { a, b -> NaturalOrderComparator.compare(a.id, b.id) }
+                }
                 val selected = if (qbQuestionCount > 0) ordered.take(qbQuestionCount) else ordered
-                selected.map { it.toQuizItem() }
+                val selectedItems = selected.map { it.toQuizItem() }
+                val merged = if (preserveSessionAnswers && sessionAnswersById.isNotEmpty()) {
+                    val doneItems = activeQuestions.filter { questionKey(it) in sessionAnswersById.keys }
+                    val combined = (doneItems + selectedItems).distinctBy { questionKey(it) }
+                    if (qbQuestionOrder != "random") {
+                        combined.sortedWith { a, b -> NaturalOrderComparator.compare(a.id, b.id) }
+                    } else {
+                        combined
+                    }
+                } else {
+                    selectedItems.distinctBy { questionKey(it) }
+                }
+                merged
             }
             else -> emptyList()
         }
         activeQuestions = list
-        userAnswers = emptyMap()
-        currentScore = 0
+        if (preserveSessionAnswers) {
+            val (rebuiltAnswers, rebuiltScore) = rebuildIndexedAnswersAndScore(list, sessionAnswersById)
+            userAnswers = rebuiltAnswers
+            currentScore = rebuiltScore
+        } else {
+            sessionAnswersById = emptyMap()
+            userAnswers = emptyMap()
+            currentScore = 0
+        }
+        oneByOneIndex = 0
         isQuizCompleted = false
         if (section == "course_quiz") {
             quizViewMode = courseQuizViewMode
@@ -461,13 +539,14 @@ fun GamePracticeScreen(
 
     val palette = LocalAppPalette.current
     val isReadingActiveArticle = selectedSection == "read_article" && activeArticle != null
+    val isEdgeToEdgeContent = isReadingActiveArticle || isQuizSessionActive
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(palette.background)
             .padding(
-                horizontal = if (isReadingActiveArticle) 0.dp else 16.dp,
-                vertical = if (isReadingActiveArticle) 0.dp else 8.dp
+                horizontal = if (isEdgeToEdgeContent) 0.dp else 16.dp,
+                vertical = if (isEdgeToEdgeContent) 0.dp else 8.dp
             )
     ) {
         if (selectedSection == null) {
@@ -539,7 +618,12 @@ fun GamePracticeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 10.dp),
+                        .padding(
+                            start = if (isQuizSessionActive) 4.dp else 0.dp,
+                            end = if (isQuizSessionActive) 16.dp else 0.dp,
+                            top = if (isQuizSessionActive) 4.dp else 0.dp,
+                            bottom = if (isQuizSessionActive) 6.dp else 10.dp
+                        ),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -548,12 +632,18 @@ fun GamePracticeScreen(
                             onClick = {
                                 if (activeQuestions.isNotEmpty()) {
                                     activeQuestions = emptyList()
+                                    userAnswers = emptyMap()
+                                    sessionAnswersById = emptyMap()
+                                    currentScore = 0
                                     isQuizCompleted = false
                                 } else if (initialSection != null && selectedSection == initialSection) {
                                     onBack()
                                 } else {
                                     selectedSection = null
                                     activeQuestions = emptyList()
+                                    userAnswers = emptyMap()
+                                    sessionAnswersById = emptyMap()
+                                    currentScore = 0
                                     isQuizCompleted = false
                                     onSelectArticle(null)
                                 }
@@ -614,12 +704,15 @@ fun GamePracticeScreen(
                     catalogLoadError = catalogLoadError,
                     isUserSignedIn = isUserSignedIn,
                     onRefreshCatalog = onRefreshCatalog,
+                    onOpenLogin = onOpenLogin,
                     onDownloadCatalogArticle = onDownloadCatalogArticle,
                     onSelectArticle = onSelectArticle,
                     onDeleteArticle = onDeleteArticle,
                     onRateWord = onRateWord,
                     onSaveBookGroup = onSaveBookGroup,
                     onDeleteBookGroup = onDeleteBookGroup,
+                    onImportArticleFromLink = onImportArticleFromLink,
+                    onSavePastedArticle = onSavePastedArticle,
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (selectedSection == "course_quiz" && activeQuestions.isEmpty() && !isQuizCompleted) {
@@ -667,11 +760,14 @@ fun GamePracticeScreen(
                 QuestionBankDashboardView(
                     questions = questions,
                     catalogQBFiles = catalogQBFiles,
+                    packageAds = packageAds,
+                    packageEntitlements = packageEntitlements,
                     isRefreshingCatalog = isRefreshingCatalog,
                     catalogLoadError = catalogLoadError,
                     isUserSignedIn = isUserSignedIn,
                     downloadingCourseFileIds = downloadingCourseFileIds,
                     onRefreshCatalog = onRefreshCatalog,
+                    onOpenLogin = onOpenLogin,
                     onDownloadCatalogQB = onDownloadCatalogQB,
                     onStartQuiz = { bName: String, status: String, f1: Set<String>, f2: Set<String>, f3: Set<String>, count: Int, order: String, viewMode: String ->
                         activeBankName = bName
@@ -708,6 +804,9 @@ fun GamePracticeScreen(
                     onRetake = { startQuizForCategory(selectedSection ?: "course_quiz") },
                     onBackToBanks = {
                         activeQuestions = emptyList()
+                        userAnswers = emptyMap()
+                        sessionAnswersById = emptyMap()
+                        currentScore = 0
                         isQuizCompleted = false
                     }
                 )
@@ -715,7 +814,12 @@ fun GamePracticeScreen(
                 val clampedOneByOneIdx = oneByOneIndex.coerceIn(0, (activeQuestions.size - 1).coerceAtLeast(0))
                 val currentOneByOneQ = activeQuestions.getOrNull(clampedOneByOneIdx)
 
-                Box(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
                     if (quizViewMode == "continuous") {
                         // Continuous Scrolling Mode: all questions in a vertical LazyColumn
                         LazyColumn(
@@ -723,7 +827,7 @@ fun GamePracticeScreen(
                                 .fillMaxSize()
                                 .testTag("quiz_vertical_list"),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp)
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp)
                         ) {
                             // Header progress
                             item {
@@ -734,7 +838,10 @@ fun GamePracticeScreen(
                             }
 
                             // Continuous list of questions
-                            itemsIndexed(activeQuestions) { qIdx, currentQ ->
+                            itemsIndexed(
+                                items = activeQuestions,
+                                key = { _, q -> questionKey(q) }
+                            ) { qIdx, currentQ ->
                                 QuizQuestionCardView(
                                     qIdx = qIdx,
                                     currentQ = currentQ,
@@ -748,11 +855,14 @@ fun GamePracticeScreen(
                                             val wasCorrect = optIdx >= 0 && isOptionTheAnswer(prevOpt, optIdx, currentQ.answer)
                                             if (wasCorrect && currentScore > 0) currentScore -= 1
                                             userAnswers = userAnswers - qIdx
+                                            sessionAnswersById = sessionAnswersById - questionKey(currentQ)
                                         }
                                     },
                                     onOptionSelect = { opt, isCorrect ->
+                                        val prevOpt = userAnswers[qIdx]
                                         userAnswers = userAnswers + (qIdx to opt)
-                                        if (isCorrect) currentScore += 1
+                                        sessionAnswersById = sessionAnswersById + (questionKey(currentQ) to opt)
+                                        if (prevOpt == null && isCorrect) currentScore += 1
                                         if (currentQ.id.isNotBlank()) {
                                             if (currentQ.sheetType == "course_quiz" || words.any { it.id == currentQ.id }) {
                                                 onRecordWordQuizAnswer(currentQ.id, isCorrect)
@@ -787,7 +897,7 @@ fun GamePracticeScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(bottom = 75.dp),
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             QuizProgressHeaderCard(
@@ -821,11 +931,14 @@ fun GamePracticeScreen(
                                                     val wasCorrect = optIdx >= 0 && isOptionTheAnswer(prevOpt, optIdx, pageQ.answer)
                                                     if (wasCorrect && currentScore > 0) currentScore -= 1
                                                     userAnswers = userAnswers - page
+                                                    sessionAnswersById = sessionAnswersById - questionKey(pageQ)
                                                 }
                                             },
                                             onOptionSelect = { opt, isCorrect ->
+                                                val prevOpt = userAnswers[page]
                                                 userAnswers = userAnswers + (page to opt)
-                                                if (isCorrect) currentScore += 1
+                                                sessionAnswersById = sessionAnswersById + (questionKey(pageQ) to opt)
+                                                if (prevOpt == null && isCorrect) currentScore += 1
                                                 if (pageQ.id.isNotBlank()) {
                                                     if (pageQ.sheetType == "course_quiz" || words.any { it.id == pageQ.id }) {
                                                         onRecordWordQuizAnswer(pageQ.id, isCorrect)
@@ -859,7 +972,7 @@ fun GamePracticeScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(bottom = 80.dp),
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             // Header progress
@@ -929,11 +1042,14 @@ fun GamePracticeScreen(
                                             val wasCorrect = optIdx >= 0 && isOptionTheAnswer(prevOpt, optIdx, currentOneByOneQ.answer)
                                             if (wasCorrect && currentScore > 0) currentScore -= 1
                                             userAnswers = userAnswers - clampedOneByOneIdx
+                                            sessionAnswersById = sessionAnswersById - questionKey(currentOneByOneQ)
                                         }
                                     },
                                     onOptionSelect = { opt, isCorrect ->
+                                        val prevOpt = userAnswers[clampedOneByOneIdx]
                                         userAnswers = userAnswers + (clampedOneByOneIdx to opt)
-                                        if (isCorrect) currentScore += 1
+                                        sessionAnswersById = sessionAnswersById + (questionKey(currentOneByOneQ) to opt)
+                                        if (prevOpt == null && isCorrect) currentScore += 1
                                         if (currentOneByOneQ.id.isNotBlank()) {
                                             if (currentOneByOneQ.sheetType == "course_quiz" || words.any { it.id == currentOneByOneQ.id }) {
                                                 onRecordWordQuizAnswer(currentOneByOneQ.id, isCorrect)
@@ -1012,99 +1128,146 @@ fun GamePracticeScreen(
                             }
                         }
                     }
+                }
 
-                    // Floating Minimal Submit Button (IndigoPrimary gradient)
-                    Surface(
-                        onClick = {
-                            isQuizCompleted = true
-                            // Question Bank Submit Status Logic per user specification:
-                            // 1. Unclicked / unanswered questions remain unrated.
-                            // 2. Answered questions: if correct -> "know", if incorrect -> "dont_know".
-                            // 3. If question was previously "dont_know" and now correct -> goes to "review".
-                            if (selectedSection == "question_bank") {
-                                activeQuestions.forEachIndexed { qIdx, q ->
-                                    val chosenOpt = userAnswers[qIdx]
-                                    if (chosenOpt != null) {
-                                        val optList = listOf(q.opt1, q.opt2, q.opt3, q.opt4, q.opt5).filter { it.isNotBlank() }
-                                        val optIdx = optList.indexOf(chosenOpt)
-                                        val isCorrect = optIdx >= 0 && isOptionTheAnswer(chosenOpt, optIdx, q.answer)
-
-                                        val prevStatus = (q.wordStatus ?: "unrated").trim().lowercase()
-                                        val newStatus = if (isCorrect) {
-                                            if (prevStatus == "dont_know") "review" else "know"
-                                        } else {
-                                            "dont_know"
-                                        }
-                                        onUpdateQuestionStatus(q.id, newStatus)
-                                    }
+                // Docked Bottom Bar: Filter (and optional Stem) + Green Submit button (matching Exam page)
+                HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                Surface(
+                    color = palette.surface.copy(alpha = 0.96f),
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val softChipBg = if (palette.isDark) palette.background else Color(0xFFF2F2F7)
+                    val hasActiveQbFilters = selectedSection == "question_bank" && (
+                        qbStatusFilter.isNotEmpty() || qbFilters1.isNotEmpty() || qbFilters2.isNotEmpty() || qbFilters3.isNotEmpty()
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (quizViewMode == "one_by_one" && currentOneByOneQ != null && !currentOneByOneQ.stem.isNullOrBlank()) {
+                            Surface(
+                                onClick = { activeStemBottomSheet = Pair(currentOneByOneQ.stem, currentOneByOneQ.stemId) },
+                                shape = CircleShape,
+                                color = softChipBg,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("floating_stem_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MenuBook,
+                                        contentDescription = "Read Stem",
+                                        tint = IndigoPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (!currentOneByOneQ.stemId.isNullOrBlank()) currentOneByOneQ.stemId else "Stem",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textPrimary
+                                    )
                                 }
                             }
-                            onCompleteQuiz(currentScore, activeQuestions.size)
-                        },
-                        shape = CircleShape,
-                        color = Color.Transparent,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp)
-                            .clip(CircleShape)
-                            .background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoSecondary)))
-                            .testTag("finish_quiz_button")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Check,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "Submit",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
                         }
-                    }
 
-                    // Floating Stem Button (ONLY if current question in one-by-one mode has a stem!)
-                    if (quizViewMode == "one_by_one" && currentOneByOneQ != null && !currentOneByOneQ.stem.isNullOrBlank()) {
                         Surface(
-                            onClick = { activeStemBottomSheet = Pair(currentOneByOneQ.stem, currentOneByOneQ.stemId) },
-                            shape = RoundedCornerShape(20.dp),
-                            color = IndigoPrimary,
-                            shadowElevation = 4.dp,
+                            onClick = { showQbTypographyDialog = true },
+                            shape = CircleShape,
+                            color = if (hasActiveQbFilters) IndigoPrimary.copy(alpha = 0.12f) else softChipBg,
                             modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(start = 14.dp, bottom = 12.dp)
-                                .testTag("floating_stem_button")
+                                .height(48.dp)
+                                .testTag("quiz_filter_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = "Filter",
+                                    tint = IndigoPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Filter",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (hasActiveQbFilters) IndigoPrimary else palette.textPrimary
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                isQuizCompleted = true
+                                // Question Bank Submit Status Logic per user specification:
+                                // 1. Unclicked / unanswered questions remain unrated.
+                                // 2. Answered questions: if correct -> "know", if incorrect -> "dont_know".
+                                // 3. If question was previously "dont_know" and now correct -> goes to "review".
+                                if (selectedSection == "question_bank") {
+                                    activeQuestions.forEachIndexed { qIdx, q ->
+                                        val chosenOpt = userAnswers[qIdx]
+                                        if (chosenOpt != null) {
+                                            val optList = listOf(q.opt1, q.opt2, q.opt3, q.opt4, q.opt5).filter { it.isNotBlank() }
+                                            val optIdx = optList.indexOf(chosenOpt)
+                                            val isCorrect = optIdx >= 0 && isOptionTheAnswer(chosenOpt, optIdx, q.answer)
+
+                                            val prevStatus = (q.wordStatus ?: "unrated").trim().lowercase()
+                                            val newStatus = if (isCorrect) {
+                                                if (prevStatus == "dont_know") "review" else "know"
+                                            } else {
+                                                "dont_know"
+                                            }
+                                            onUpdateQuestionStatus(q.id, newStatus)
+                                        }
+                                    }
+                                }
+                                onCompleteQuiz(currentScore, activeQuestions.size)
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldSuccess,
+                                contentColor = Color.White
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("finish_quiz_button")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                horizontalArrangement = Arrangement.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.MenuBook,
-                                    contentDescription = "Read Stem",
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = "Submit",
                                     tint = Color.White,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (!currentOneByOneQ.stemId.isNullOrBlank()) "Stem: ${currentOneByOneQ.stemId}" else "Stem",
+                                    text = "Submit",
                                     fontFamily = PoppinsFontFamily,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = Color.White
                                 )
                             }
                         }
                     }
+                }
                 }
             } else {
                 // Empty State
@@ -1159,11 +1322,16 @@ fun GamePracticeScreen(
                 qbQuestionOrder = newOrder
                 qbPrefs.edit().putString("qb_question_order", newOrder).apply()
                 if (activeQuestions.isNotEmpty()) {
-                    activeQuestions = if (newOrder == "random") {
+                    val reordered = if (newOrder == "random") {
                         activeQuestions.shuffled()
                     } else {
-                        activeQuestions.sortedBy { it.id }
+                        activeQuestions.sortedWith { a, b -> NaturalOrderComparator.compare(a.id, b.id) }
                     }
+                    activeQuestions = reordered
+                    val (rebuiltAnswers, rebuiltScore) = rebuildIndexedAnswersAndScore(reordered, sessionAnswersById)
+                    userAnswers = rebuiltAnswers
+                    currentScore = rebuiltScore
+                    oneByOneIndex = 0
                 }
             },
             quizViewMode = quizViewMode,
@@ -1176,21 +1344,23 @@ fun GamePracticeScreen(
                 qbQuestionCount = newCount
                 qbPrefs.edit().putInt("qb_question_count", newCount).apply()
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             totalAvailableQuestions = currentBankQuestions.size,
             selectedStatuses = qbStatusFilter,
             onStatusToggle = { st ->
                 qbStatusFilter = if (st in qbStatusFilter) qbStatusFilter - st else qbStatusFilter + st
+                qbPrefs.edit().putStringSet("qb_status_filter", qbStatusFilter).apply()
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             onStatusClear = {
                 qbStatusFilter = emptySet()
+                qbPrefs.edit().putStringSet("qb_status_filter", emptySet()).apply()
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             f1Label = sheetF1Label,
@@ -1199,19 +1369,19 @@ fun GamePracticeScreen(
             onFilter1Toggle = { opt ->
                 qbFilters1 = if (opt in qbFilters1) qbFilters1 - opt else qbFilters1 + opt
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             onFilter1SelectAll = {
                 qbFilters1 = sheetF1Values.toSet()
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             onFilter1Clear = {
                 qbFilters1 = emptySet()
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             f2Label = sheetF2Label,
@@ -1220,19 +1390,19 @@ fun GamePracticeScreen(
             onFilter2Toggle = { opt ->
                 qbFilters2 = if (opt in qbFilters2) qbFilters2 - opt else qbFilters2 + opt
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             onFilter2SelectAll = {
                 qbFilters2 = sheetF2Values.toSet()
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             onFilter2Clear = {
                 qbFilters2 = emptySet()
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             f3Label = sheetF3Label,
@@ -1241,21 +1411,22 @@ fun GamePracticeScreen(
             onFilter3Toggle = { opt ->
                 qbFilters3 = if (opt in qbFilters3) qbFilters3 - opt else qbFilters3 + opt
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             onFilter3SelectAll = {
                 qbFilters3 = sheetF3Values.toSet()
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
             onFilter3Clear = {
                 qbFilters3 = emptySet()
                 if (selectedSection == "question_bank") {
-                    startQuizForCategory("question_bank")
+                    startQuizForCategory("question_bank", preserveSessionAnswers = true)
                 }
             },
+            showQuestionFilters = (selectedSection == "question_bank"),
             onApplySettings = { qSize, aSize, eSize, qFont, aFont, eFont ->
                 qbQuestionFontSize = qSize
                 qbAnswerFontSize = aSize

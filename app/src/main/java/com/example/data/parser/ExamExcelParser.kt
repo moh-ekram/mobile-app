@@ -27,22 +27,17 @@ data class ExamExcelImportResult(
  * Parses Excel (.xlsx) and CSV (.csv) workbooks into Exam Courses, Ordered Serial Exams,
  * Routines/Schedules, and Questions.
  *
- * Standard 3-Tier Exam Workbook Schema:
- * 1) Sheet 1 (Courses):
- *    `CourseId | CourseTitle | Description`
- * 2) Sheet 2 (Exam Schedule / Meta):
- *    `CourseID | ExamTitle | Subject | RunningDate | Duration | MarksPerQuestion | NegativeMark | Syllabus | SheetName`
- * 3) Sheet 3+ (Question Sheets matching `SheetName`):
+ * Self-Contained Exam Workbook Schema (no separate Courses sheet):
+ * 1) Sheet 1 (`Exams` or first meta sheet):
+ *    `CourseID | ExamTitle | Subject | RunningDate | Duration | MarksPerQuestion | NegativeMark | SheetName | Syllabus | instruction`
+ *    (`CourseID` may contain comma-separated course IDs, e.g. `bcs_47, bank_prep`.)
+ * 2) Sheet 2+ (Question Sheets matching `SheetName`):
  *    `Id | Question | Opt1 | Opt2 | Opt3 | Opt4 | Opt5 | Ans | Explanation | Stem`
  *    (`Id` uniquely identifies each question for progress tracking & backup; `Opt5` is optional.)
  *
  * Also remains backward-compatible with legacy multi-column or single-sheet CSV exam layouts.
  */
 object ExamExcelParser {
-
-    private val courseSheetNames = setOf(
-        "courses", "examcourses", "exam_courses", "batches", "course", "courselist"
-    )
 
     private val indexSheetNames = setOf(
         "exams", "exam", "examlist", "exam_list", "exam list",
@@ -55,7 +50,8 @@ object ExamExcelParser {
         val examId: String,
         val title: String,
         val subject: String,
-        val courseId: String,
+        val courseIds: List<String>,
+        val courseTitlesById: Map<String, String>,
         val courseTitle: String,
         val serialNumber: Int,
         val sheetName: String,
@@ -70,6 +66,7 @@ object ExamExcelParser {
         val endTime: String,
         val syllabus: String,
         val description: String,
+        val instruction: String,
         val status: String
     )
 
@@ -252,15 +249,49 @@ object ExamExcelParser {
             val eTitle = eObj.optString("examTitle", eObj.optString("title", eObj.optString("name", ""))).trim()
             if (eTitle.isBlank()) continue
 
-            val rawCourseId = ImportNormalization.normalizeId(eObj.optString("courseId", eObj.optString("courseID", "")))
-            val normalizedExamCourseId = if (rawCourseId.isNotBlank()) toExamCourseId(rawCourseId) else ""
-            val matchedCourse = when {
-                rawCourseId.isNotBlank() && coursesMap.containsKey(rawCourseId) -> coursesMap[rawCourseId]
-                normalizedExamCourseId.isNotBlank() && coursesMap.containsKey(normalizedExamCourseId) -> coursesMap[normalizedExamCourseId]
-                else -> coursesMap[defaultCid]
+            val rawCourseTokens = mutableListOf<String>()
+            eObj.optJSONArray("courseIds")?.let { arr ->
+                for (cIdx in 0 until arr.length()) {
+                    ImportNormalization.normalizeId(arr.optString(cIdx, ""))
+                        .trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { rawCourseTokens.add(it) }
+                }
             }
-            val finalCid = matchedCourse?.id ?: defaultCid
-            val finalCTitle = matchedCourse?.title ?: defaultCTitle
+            val rawCourseIdField = eObj.optString("courseId", eObj.optString("courseID", ""))
+            if (rawCourseIdField.isNotBlank()) {
+                rawCourseIdField.split(",")
+                    .map { ImportNormalization.normalizeId(it).trim() }
+                    .filter { it.isNotEmpty() }
+                    .forEach { rawCourseTokens.add(it) }
+            }
+
+            val resolvedCourseIds = rawCourseTokens.map { token ->
+                val norm = toExamCourseId(token)
+                when {
+                    coursesMap.containsKey(token) -> token
+                    coursesMap.containsKey(norm) -> norm
+                    else -> norm.also { newCid ->
+                        coursesMap.putIfAbsent(
+                            newCid,
+                            ExamCourseEntity(
+                                id = newCid,
+                                title = fallbackCourseTitle.takeIf { rawCourseTokens.size == 1 && it.isNotBlank() } ?: token,
+                                subtitle = fallbackSubtitle,
+                                description = fallbackDescription,
+                                isEnrolled = false,
+                                sourceUrl = fallbackSourceUrl,
+                                sourceFileName = fallbackFileName,
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                        )
+                    }
+                }
+            }.distinct().ifEmpty { listOf(defaultCid) }
+
+            val finalCid = resolvedCourseIds.first()
+            val finalCTitle = coursesMap[finalCid]?.title ?: defaultCTitle
 
             val rawExamId = ImportNormalization.normalizeId(eObj.optString("examId", eObj.optString("id", "")))
             val courseSlug = slugId(finalCid.removePrefix("exam_course_"))
@@ -275,6 +306,7 @@ object ExamExcelParser {
             val examDate = eObj.optString("runningDate", eObj.optString("examDate", "")).trim()
             val syllabus = eObj.optString("syllabus", "").trim()
             val description = eObj.optString("description", "").trim()
+            val instruction = eObj.optString("instruction", eObj.optString("instructions", "")).trim()
             val startTime = eObj.optString("startTime", "").trim()
             val endTime = eObj.optString("endTime", "").trim()
             val serial = eObj.optInt("serialNumber", eObj.optInt("serial", i + 1)).coerceAtLeast(1)
@@ -357,7 +389,9 @@ object ExamExcelParser {
                         serialNumber = serial,
                         syllabus = syllabus,
                         startTime = startTime,
-                        endTime = endTime
+                        endTime = endTime,
+                        courseIds = resolvedCourseIds.joinToString(","),
+                        instruction = instruction
                     ),
                     questions = qEntities
                 )
@@ -393,59 +427,38 @@ object ExamExcelParser {
         var skippedRows = 0
 
         val defaultCourseTitle = if (isGenericWorkbookTitle(baseFileTitle)) "General Exams" else baseFileTitle
-        val rawCourseSheets = mutableListOf<Pair<ParsedSheetData, Int>>()
         val rawIndexSheets = mutableListOf<Pair<ParsedSheetData, Int>>()
         val questionSheets = mutableListOf<ParsedSheetData>()
         var nextAutoSerial = 1
 
-        // Pass 1A: Classify all visible sheets first (Courses vs Exam Index/Schedule vs Question sheets)
+        // Pass 1A: Classify sheets directly into Exam Schedule / Meta sheet (Sheet 1) and Question sheets (Sheet 2+)
         for (sheet in sheets) {
             val nonEmptyRows = sheet.rows.filter { row -> row.cells.any { it.isNotBlank() } }
             if (nonEmptyRows.isEmpty()) continue
 
             val questionHeaderIdx = findQuestionHeaderRowIndex(nonEmptyRows)
             val metaHeaderIdx = findExamMetaHeaderRowIndex(nonEmptyRows)
-            val courseHeaderIdx = findCourseHeaderRowIndex(nonEmptyRows)
             val sheetNameNorm = normalizeKey(sheet.sheetName)
 
-            val isCourseSheet = when {
-                questionHeaderIdx < 0 && sheetNameNorm in courseSheetNames && courseHeaderIdx >= 0 -> true
-                questionHeaderIdx < 0 && metaHeaderIdx < 0 && courseHeaderIdx >= 0 -> true
-                else -> false
-            }
-
             val isIndexSheet = when {
-                isCourseSheet -> false
                 questionHeaderIdx < 0 && metaHeaderIdx >= 0 -> true
                 sheetNameNorm in indexSheetNames && metaHeaderIdx >= 0 && questionHeaderIdx < 0 -> true
                 else -> false
             }
 
             when {
-                isCourseSheet -> rawCourseSheets.add(ParsedSheetData(sheet.sheetName, nonEmptyRows) to courseHeaderIdx)
                 isIndexSheet -> rawIndexSheets.add(ParsedSheetData(sheet.sheetName, nonEmptyRows) to metaHeaderIdx)
                 questionHeaderIdx >= 0 -> questionSheets.add(ParsedSheetData(sheet.sheetName, nonEmptyRows))
-                else -> warnings.add("Sheet \"${sheet.sheetName}\" skipped (no Question, Routine, or Course header found).")
+                else -> warnings.add("Sheet \"${sheet.sheetName}\" skipped (no Exam Meta or Question header found).")
             }
         }
 
-        // Pass 1B: Parse Courses sheets before Exam Schedule sheets regardless of tab order
-        for ((courseSheet, courseHeaderIdx) in rawCourseSheets) {
-            val parsedCourses = parseCoursesSheet(courseSheet.rows, courseHeaderIdx, fileName)
-            for (c in parsedCourses) {
-                coursesById[c.id] = c
-                coursesByTitleNorm[normalizeKey(c.title)] = c
-            }
-        }
-
-        // Pass 1C: Parse Exam Schedule / Meta sheets
+        // Pass 1B: Parse Exam Schedule / Meta sheets (no separate Courses sheet required)
         for ((indexSheet, metaHeaderIdx) in rawIndexSheets) {
             val parsedMetas = parseExamMetaSheet(
                 rows = indexSheet.rows,
                 headerIdx = metaHeaderIdx,
-                defaultCourseTitle = defaultCourseTitle,
-                coursesById = coursesById,
-                coursesByTitleNorm = coursesByTitleNorm
+                defaultCourseTitle = defaultCourseTitle
             )
             for (meta in parsedMetas) {
                 metaByKey[meta.key] = meta
@@ -491,16 +504,28 @@ object ExamExcelParser {
                 val targetKey = matchedMeta?.key ?: slugId(q.examRef.ifBlank { defaultSheetTitle })
                 if (!metaByKey.containsKey(targetKey)) {
                     val title = q.examRef.ifBlank { defaultSheetTitle }
-                    val courseTitle = q.courseRef.ifBlank { defaultCourseTitle }
-                    val resolvedCourseId = coursesByTitleNorm[normalizeKey(courseTitle)]?.id
-                        ?: "exam_course_${slugId(courseTitle)}"
+                    val rawCourseParts = q.courseRef.split(",")
+                        .map { ImportNormalization.normalizeId(it).trim() }
+                        .filter { it.isNotEmpty() }
+                    val courseTitle = if (rawCourseParts.size == 1) rawCourseParts.first() else defaultCourseTitle
+                    val resolvedCourseIds = if (rawCourseParts.isNotEmpty()) {
+                        rawCourseParts.map { part ->
+                            coursesByTitleNorm[normalizeKey(part)]?.id ?: toExamCourseId(part)
+                        }.distinct()
+                    } else {
+                        listOf(coursesByTitleNorm[normalizeKey(courseTitle)]?.id ?: toExamCourseId(courseTitle))
+                    }
+                    val titlesMap = resolvedCourseIds.mapIndexed { idx, cid ->
+                        cid to (rawCourseParts.getOrNull(idx) ?: courseTitle)
+                    }.toMap()
 
                     val autoMeta = ExamMetaRow(
                         key = targetKey,
                         examId = "exam_$targetKey",
                         title = title,
                         subject = q.subject.ifBlank { "General" },
-                        courseId = resolvedCourseId,
+                        courseIds = resolvedCourseIds,
+                        courseTitlesById = titlesMap,
                         courseTitle = courseTitle,
                         serialNumber = q.serialHint ?: nextAutoSerial++,
                         sheetName = sheet.sheetName,
@@ -515,6 +540,7 @@ object ExamExcelParser {
                         endTime = "",
                         syllabus = q.syllabusHint,
                         description = "",
+                        instruction = "",
                         status = q.statusHint
                     )
                     metaByKey[targetKey] = autoMeta
@@ -533,26 +559,35 @@ object ExamExcelParser {
             val rawQuestions = questionsByExamKey[key].orEmpty()
             val examId = meta.examId.ifBlank { "exam_$key" }
 
-            val matchedCourse = coursesById[meta.courseId]
-                ?: coursesByTitleNorm[normalizeKey(meta.courseTitle)]
-            val finalCourseTitle = matchedCourse?.title ?: meta.courseTitle.ifBlank { defaultCourseTitle }
-            val finalCourseId = matchedCourse?.id ?: meta.courseId.ifBlank { "exam_course_${slugId(finalCourseTitle)}" }
+            val resolvedIdsForExam = meta.courseIds
+                .filter { it.isNotBlank() }
+                .distinct()
+                .ifEmpty { listOf(toExamCourseId(meta.courseTitle.ifBlank { defaultCourseTitle })) }
 
-            if (!coursesById.containsKey(finalCourseId)) {
-                val derivedCourse = ExamCourseEntity(
-                    id = finalCourseId,
-                    title = finalCourseTitle,
-                    subtitle = "",
-                    description = "Exam course series imported from $fileName",
-                    isEnrolled = true,
-                    sourceUrl = "",
-                    sourceFileName = fileName,
-                    createdAt = now,
-                    updatedAt = now
-                )
-                coursesById[finalCourseId] = derivedCourse
-                coursesByTitleNorm[normalizeKey(finalCourseTitle)] = derivedCourse
+            resolvedIdsForExam.forEach { cid ->
+                if (!coursesById.containsKey(cid)) {
+                    val cTitle = meta.courseTitlesById[cid]
+                        ?.takeIf { it.isNotBlank() }
+                        ?: meta.courseTitle.takeIf { resolvedIdsForExam.size == 1 && it.isNotBlank() }
+                        ?: cid.removePrefix("exam_course_")
+                    val derivedCourse = ExamCourseEntity(
+                        id = cid,
+                        title = cTitle,
+                        subtitle = "",
+                        description = "Exam course series imported from $fileName",
+                        isEnrolled = true,
+                        sourceUrl = "",
+                        sourceFileName = fileName,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                    coursesById[cid] = derivedCourse
+                    coursesByTitleNorm[normalizeKey(cTitle)] = derivedCourse
+                }
             }
+            val primaryCourseId = resolvedIdsForExam.first()
+            val finalCourseTitle = coursesById[primaryCourseId]?.title
+                ?: meta.courseTitle.ifBlank { defaultCourseTitle }
 
             val seenQuestionIds = hashSetOf<String>()
             val questionEntities = rawQuestions.mapIndexed { idx, rq ->
@@ -631,12 +666,14 @@ object ExamExcelParser {
                 questionCount = questionEntities.size,
                 createdAt = now,
                 updatedAt = now,
-                courseId = finalCourseId,
+                courseId = primaryCourseId,
                 courseTitle = finalCourseTitle,
                 serialNumber = meta.serialNumber.coerceAtLeast(1),
                 syllabus = meta.syllabus,
                 startTime = meta.startTime,
-                endTime = meta.endTime
+                endTime = meta.endTime,
+                courseIds = resolvedIdsForExam.joinToString(","),
+                instruction = meta.instruction
             )
 
             bundles.add(ParsedExamBundle(entity, questionEntities))
@@ -682,76 +719,6 @@ object ExamExcelParser {
         return null
     }
 
-    private fun findCourseHeaderRowIndex(rows: List<TabularRow>): Int {
-        val limit = minOf(rows.size, 10)
-        for (i in 0 until limit) {
-            val normHeaders = rows[i].cells.map { normalizeHeader(it) }
-            val hasCourseTitle = normHeaders.any {
-                it in setOf("coursetitle", "coursename", "course", "batch", "batchname")
-            }
-            val hasExamTitle = normHeaders.any {
-                it in setOf("examtitle", "examname", "testname", "modeltest")
-            }
-            val hasCourseMeta = normHeaders.any {
-                it in setOf("courseid", "subtitle", "sourceurl", "fileurl", "enrolled", "description")
-            }
-            if (hasCourseTitle && !hasExamTitle && hasCourseMeta) return i
-        }
-        return -1
-    }
-
-    private fun parseCoursesSheet(
-        rows: List<TabularRow>,
-        headerIdx: Int,
-        fileName: String
-    ): List<ExamCourseEntity> {
-        val headers = rows[headerIdx].cells.map { normalizeHeader(it) }
-        fun col(vararg aliases: String): Int {
-            for (a in aliases) {
-                val idx = headers.indexOf(a)
-                if (idx >= 0) return idx
-            }
-            return -1
-        }
-
-        val idCol = col("courseid", "id", "code")
-        val titleCol = col("coursetitle", "coursename", "course", "batch", "batchname", "title", "name")
-        val subtitleCol = col("subtitle", "tagline", "level")
-        val descCol = col("description", "details", "note", "notes")
-        val urlCol = col("sourceurl", "fileurl", "driveurl", "link", "url")
-        val enrolledCol = col("enrolled", "isenrolled", "active")
-
-        val now = System.currentTimeMillis()
-        val list = mutableListOf<ExamCourseEntity>()
-        for (i in (headerIdx + 1) until rows.size) {
-            val cells = rows[i].cells
-            if (cells.all { it.isBlank() }) continue
-            fun get(idx: Int): String = if (idx in cells.indices) ImportNormalization.cleanInvisibleChars(cells[idx]).trim() else ""
-
-            val title = get(titleCol)
-            if (title.isBlank()) continue
-            val rawId = ImportNormalization.normalizeId(get(idCol))
-            val id = if (rawId.isNotBlank()) toExamCourseId(rawId) else toExamCourseId(title)
-            val enrolledText = get(enrolledCol).lowercase(Locale.US)
-            val isEnrolled = enrolledText in setOf("yes", "true", "1", "enrolled")
-
-            list.add(
-                ExamCourseEntity(
-                    id = id,
-                    title = title,
-                    subtitle = get(subtitleCol),
-                    description = get(descCol),
-                    isEnrolled = isEnrolled,
-                    sourceUrl = get(urlCol),
-                    sourceFileName = fileName,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            )
-        }
-        return list
-    }
-
     private fun findExamMetaHeaderRowIndex(rows: List<TabularRow>): Int {
         val limit = minOf(rows.size, 10)
         for (i in 0 until limit) {
@@ -761,11 +728,13 @@ object ExamExcelParser {
             }
             val hasMetaExtra = normHeaders.any {
                 it in setOf(
+                    "courseid", "batchid",
                     "duration", "durationminutes", "time", "timeminutes",
-                    "totalmarks", "marks", "passmarks", "passmark",
+                    "totalmarks", "marks", "marksperquestion", "markperq", "markperquestion",
+                    "passmarks", "passmark",
                     "negativemark", "negativemarking", "penalty",
                     "sheet", "sheetname", "examdate", "runningdate", "livedate", "activedate", "date", "subject", "status",
-                    "serial", "serialno", "syllabus", "starttime", "endtime"
+                    "serial", "serialno", "syllabus", "starttime", "endtime", "instruction", "instructions"
                 )
             }
             if (hasTitle && hasMetaExtra) return i
@@ -790,9 +759,7 @@ object ExamExcelParser {
     private fun parseExamMetaSheet(
         rows: List<TabularRow>,
         headerIdx: Int,
-        defaultCourseTitle: String,
-        coursesById: Map<String, ExamCourseEntity>,
-        coursesByTitleNorm: Map<String, ExamCourseEntity>
+        defaultCourseTitle: String
     ): List<ExamMetaRow> {
         val headers = rows[headerIdx].cells.map { normalizeHeader(it) }
         fun col(vararg aliases: String): Int {
@@ -820,7 +787,8 @@ object ExamExcelParser {
         val startTimeCol = col("starttime", "start", "from", "opensat")
         val endTimeCol = col("endtime", "end", "until", "closesat")
         val syllabusCol = col("syllabus", "topics", "portion", "chapters")
-        val descCol = col("description", "instructions", "note", "notes")
+        val instructionCol = col("instruction", "instructions", "examinstruction", "examinstructions", "notice", "guidelines")
+        val descCol = col("description", "details", "note", "notes")
         val statusCol = col("status", "state", "type", "phase")
 
         val results = mutableListOf<ExamMetaRow>()
@@ -835,31 +803,41 @@ object ExamExcelParser {
             if (title.isBlank()) continue
 
             val rawId = ImportNormalization.normalizeId(get(idCol))
-            val rawCourseId = ImportNormalization.normalizeId(get(courseIdCol))
+            val courseIdRaw = get(courseIdCol)
+            val rawCourseIdList = courseIdRaw
+                .split(",")
+                .map { ImportNormalization.normalizeId(it).trim() }
+                .filter { it.isNotEmpty() }
             val explicitCourseColTitle = get(courseCol)
-            val normalizedCandidateId = if (rawCourseId.isNotBlank()) toExamCourseId(rawCourseId) else ""
-            val rawCourseTitle = explicitCourseColTitle.ifBlank {
-                coursesById[rawCourseId]?.title
-                    ?: coursesById[normalizedCandidateId]?.title
-                    ?: coursesByTitleNorm[normalizeKey(rawCourseId)]?.title
-                    ?: defaultCourseTitle
-            }
-            val resolvedCourseId = when {
-                rawCourseId.isNotBlank() && coursesById.containsKey(rawCourseId) -> rawCourseId
-                normalizedCandidateId.isNotBlank() && coursesById.containsKey(normalizedCandidateId) -> normalizedCandidateId
-                rawCourseId.isNotBlank() && coursesByTitleNorm.containsKey(normalizeKey(rawCourseId)) ->
-                    coursesByTitleNorm[normalizeKey(rawCourseId)]!!.id
-                rawCourseId.isNotBlank() -> normalizedCandidateId
-                coursesByTitleNorm.containsKey(normalizeKey(rawCourseTitle)) ->
-                    coursesByTitleNorm[normalizeKey(rawCourseTitle)]!!.id
-                else -> toExamCourseId(rawCourseTitle)
+
+            val resolvedCourseIds: List<String>
+            val courseTitlesById = linkedMapOf<String, String>()
+            val primaryCourseTitle: String
+
+            if (rawCourseIdList.isNotEmpty()) {
+                resolvedCourseIds = rawCourseIdList.map { token ->
+                    val cid = toExamCourseId(token)
+                    val titleForToken = explicitCourseColTitle.takeIf { rawCourseIdList.size == 1 && it.isNotBlank() }
+                        ?: token
+                    courseTitlesById.putIfAbsent(cid, titleForToken)
+                    cid
+                }.distinct()
+                primaryCourseTitle = explicitCourseColTitle.ifBlank {
+                    courseTitlesById[resolvedCourseIds.first()] ?: defaultCourseTitle
+                }
+            } else {
+                primaryCourseTitle = explicitCourseColTitle.ifBlank { defaultCourseTitle }
+                val fallbackCid = toExamCourseId(primaryCourseTitle)
+                resolvedCourseIds = listOf(fallbackCid)
+                courseTitlesById[fallbackCid] = primaryCourseTitle
             }
 
+            val primaryCourseId = resolvedCourseIds.first()
             val sheetVal = get(sheetCol)
-            val courseSlug = slugId(resolvedCourseId.removePrefix("exam_course_"))
+            val courseSlug = slugId(primaryCourseId.removePrefix("exam_course_"))
             val baseKey = when {
                 rawId.isNotBlank() -> slugId(rawId)
-                rawCourseId.isNotBlank() || explicitCourseColTitle.isNotBlank() -> "${courseSlug}_${slugId(title)}"
+                rawCourseIdList.isNotEmpty() || explicitCourseColTitle.isNotBlank() -> "${courseSlug}_${slugId(title)}"
                 else -> slugId(title)
             }
             val key = if (usedKeys.add(baseKey)) {
@@ -887,8 +865,9 @@ object ExamExcelParser {
                     examId = examId,
                     title = title,
                     subject = get(subjectCol).ifBlank { "General" },
-                    courseId = resolvedCourseId,
-                    courseTitle = rawCourseTitle,
+                    courseIds = resolvedCourseIds,
+                    courseTitlesById = courseTitlesById,
+                    courseTitle = primaryCourseTitle,
                     serialNumber = serial,
                     sheetName = sheetVal,
                     durationMinutes = duration,
@@ -902,6 +881,7 @@ object ExamExcelParser {
                     endTime = get(endTimeCol),
                     syllabus = get(syllabusCol),
                     description = get(descCol),
+                    instruction = get(instructionCol),
                     status = get(statusCol)
                 )
             )

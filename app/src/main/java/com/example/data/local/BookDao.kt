@@ -99,6 +99,15 @@ interface BookDao {
     @Query("DELETE FROM book_bookmarks")
     suspend fun clearAllBookmarks()
 
+    @Query("DELETE FROM book_bookmarks WHERE bookId = :sourceBookId AND pageNumber IN (SELECT pageNumber FROM book_bookmarks WHERE bookId = :targetBookId)")
+    suspend fun deleteOverlappingBookmarks(sourceBookId: String, targetBookId: String)
+
+    @Query("UPDATE book_bookmarks SET bookId = :targetBookId WHERE bookId = :sourceBookId")
+    suspend fun reassignBookmarks(sourceBookId: String, targetBookId: String)
+
+    @Query("SELECT COUNT(*) FROM book_bookmarks WHERE bookId = :bookId")
+    suspend fun getBookmarkCount(bookId: String): Int
+
     // Highlights
     @Query("SELECT * FROM book_highlights WHERE bookId = :bookId ORDER BY pageNumber ASC, createdAt DESC")
     fun getHighlightsForBook(bookId: String): Flow<List<BookHighlightEntity>>
@@ -115,6 +124,12 @@ interface BookDao {
     @Query("DELETE FROM book_highlights")
     suspend fun clearAllHighlights()
 
+    @Query("UPDATE book_highlights SET bookId = :targetBookId WHERE bookId = :sourceBookId")
+    suspend fun reassignHighlights(sourceBookId: String, targetBookId: String)
+
+    @Query("SELECT COUNT(*) FROM book_highlights WHERE bookId = :bookId")
+    suspend fun getHighlightCount(bookId: String): Int
+
     // Notes
     @Query("SELECT * FROM book_notes WHERE bookId = :bookId ORDER BY pageNumber ASC, updatedAt DESC")
     fun getNotesForBook(bookId: String): Flow<List<BookNoteEntity>>
@@ -130,4 +145,10 @@ interface BookDao {
 
     @Query("DELETE FROM book_notes")
     suspend fun clearAllNotes()
+
+    @Query("UPDATE book_notes SET bookId = :targetBookId WHERE bookId = :sourceBookId")
+    suspend fun reassignNotes(sourceBookId: String, targetBookId: String)
+
+    @Query("SELECT COUNT(*) FROM book_notes WHERE bookId = :bookId")
+    suspend fun getNoteCount(bookId: String): Int
 }

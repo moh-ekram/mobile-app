@@ -700,8 +700,9 @@ object LegacyDocParser {
             val alignCss = if (state.align != "left") "text-align:${state.align};" else ""
             val isHeading = state.fontSizePt >= 14f && p.length in 2..90
             val block = if (isHeading) {
+                val cleanHeadingHtml = h.replaceFirst(Regex("""^(?:\s|&nbsp;|&#160;)+""", RegexOption.IGNORE_CASE), "")
                 DocxRichHtmlConverter.RichBlock(
-                    html = """<h2 class="word-h2" style="$alignCss">$h</h2>""",
+                    html = """<h2 class="word-h2" style="$alignCss">$cleanHeadingHtml</h2>""",
                     plainText = p,
                     headingLevel = 2,
                     headingTitle = p,

@@ -36,9 +36,18 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        startFrequentTicker(context)
-        for (appWidgetId in appWidgetIds) {
-            updateAppWidget(context, appWidgetManager, appWidgetId)
+        if (appWidgetIds.isEmpty()) return
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        widgetScope.launch {
+            try {
+                startFrequentTickerSuspend(appContext)
+                for (appWidgetId in appWidgetIds) {
+                    updateAppWidgetSuspend(appContext, appWidgetManager, appWidgetId)
+                }
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 
@@ -49,7 +58,15 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
         newOptions: Bundle
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        updateAppWidget(context, appWidgetManager, appWidgetId)
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        widgetScope.launch {
+            try {
+                updateAppWidgetSuspend(appContext, appWidgetManager, appWidgetId)
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 
     override fun onEnabled(context: Context) {
@@ -64,21 +81,43 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        when (intent.action) {
-            ACTION_NEXT_WORD -> {
-                updateAllWidgets(context, direction = 1)
+        val action = intent.action
+        val isStandardWidgetBroadcast = action == AppWidgetManager.ACTION_APPWIDGET_UPDATE ||
+            action == AppWidgetManager.ACTION_APPWIDGET_ENABLED ||
+            action == AppWidgetManager.ACTION_APPWIDGET_DISABLED ||
+            action == AppWidgetManager.ACTION_APPWIDGET_DELETED ||
+            action == AppWidgetManager.ACTION_APPWIDGET_OPTIONS_CHANGED
+        if (isStandardWidgetBroadcast) {
+            if (action == AppWidgetManager.ACTION_APPWIDGET_ENABLED ||
+                action == AppWidgetManager.ACTION_APPWIDGET_UPDATE
+            ) {
+                startFrequentTicker(context)
             }
-            ACTION_PREV_WORD -> {
-                updateAllWidgets(context, direction = -1)
-            }
-            ACTION_REVEAL_MEANING -> {
-                updateAllWidgets(context, direction = 0, forceRevealMeaning = true)
-            }
-            else -> {
-                updateAllWidgets(context)
+            return
+        }
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        widgetScope.launch {
+            try {
+                when (action) {
+                    ACTION_NEXT_WORD -> {
+                        updateAllWidgetsSuspend(appContext, direction = 1)
+                    }
+                    ACTION_PREV_WORD -> {
+                        updateAllWidgetsSuspend(appContext, direction = -1)
+                    }
+                    ACTION_REVEAL_MEANING -> {
+                        updateAllWidgetsSuspend(appContext, direction = 0, forceRevealMeaning = true)
+                    }
+                    else -> {
+                        updateAllWidgetsSuspend(appContext)
+                    }
+                }
+                startFrequentTickerSuspend(appContext)
+            } finally {
+                pendingResult.finish()
             }
         }
-        startFrequentTicker(context)
     }
 
     companion object {
@@ -197,20 +236,45 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
             prefs.edit().putString(KEY_WIDGET_TAG_FILTER, value).apply()
         }
 
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private var tickerJob: Job? = null
 
-        @Synchronized
+        private fun hasPinnedWidgets(appContext: Context): Boolean {
+            return try {
+                val mgr = AppWidgetManager.getInstance(appContext) ?: return false
+                val thisWidget = ComponentName(appContext, DailyVocabWidgetProvider::class.java)
+                val ids = mgr.getAppWidgetIds(thisWidget)
+                ids != null && ids.isNotEmpty()
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         fun startFrequentTicker(context: Context) {
-            if (tickerJob?.isActive == true) return
             val appContext = context.applicationContext
-            tickerJob = CoroutineScope(Dispatchers.Default).launch {
+            widgetScope.launch {
+                startFrequentTickerSuspend(appContext)
+            }
+        }
+
+        @Synchronized
+        private fun startFrequentTickerSuspend(appContext: Context) {
+            if (tickerJob?.isActive == true) return
+            if (!hasPinnedWidgets(appContext)) return
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_ROTATE_10S, true)) return
+            tickerJob = widgetScope.launch {
                 while (isActive) {
                     delay(10_000L) // 10 seconds frequency
-                    val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    val is10sEnabled = prefs.getBoolean(KEY_ROTATE_10S, true)
+                    if (!hasPinnedWidgets(appContext)) {
+                        tickerJob = null
+                        break
+                    }
+                    val currentPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    val is10sEnabled = currentPrefs.getBoolean(KEY_ROTATE_10S, true)
                     if (is10sEnabled) {
                         try {
-                            updateAllWidgets(appContext, direction = 1)
+                            updateAllWidgetsSuspend(appContext, direction = 1)
                         } catch (_: Exception) {}
                     }
                 }
@@ -228,25 +292,38 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
             direction: Int = 0,
             forceRevealMeaning: Boolean = false
         ) {
+            val appContext = context.applicationContext
+            widgetScope.launch {
+                updateAllWidgetsSuspend(appContext, direction, forceRevealMeaning)
+            }
+        }
+
+        private suspend fun updateAllWidgetsSuspend(
+            context: Context,
+            direction: Int = 0,
+            forceRevealMeaning: Boolean = false
+        ) {
             try {
                 val appWidgetManager = AppWidgetManager.getInstance(context) ?: return
                 val thisWidget = ComponentName(context, DailyVocabWidgetProvider::class.java)
                 val allWidgetIds = appWidgetManager.getAppWidgetIds(thisWidget) ?: return
+                if (allWidgetIds.isEmpty()) return
                 for (widgetId in allWidgetIds) {
-                    updateAppWidget(context, appWidgetManager, widgetId, direction, forceRevealMeaning)
+                    updateAppWidgetSuspend(context, appWidgetManager, widgetId, direction, forceRevealMeaning)
                 }
 
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val delaySec = prefs.getFloat(KEY_PLACE2_DELAY_SECONDS, 1.0f)
                 if (!forceRevealMeaning && delaySec > 0f) {
                     place2Job?.cancel()
-                    place2Job = CoroutineScope(Dispatchers.Default).launch {
+                    place2Job = widgetScope.launch {
                         delay((delaySec * 1000).toLong())
                         try {
                             val mgr = AppWidgetManager.getInstance(context) ?: return@launch
                             val ids = mgr.getAppWidgetIds(thisWidget) ?: return@launch
+                            if (ids.isEmpty()) return@launch
                             for (wid in ids) {
-                                updateAppWidget(context, mgr, wid, direction = 0, forceRevealMeaning = true)
+                                updateAppWidgetSuspend(context, mgr, wid, direction = 0, forceRevealMeaning = true)
                             }
                         } catch (_: Exception) {}
                     }
@@ -500,8 +577,20 @@ class DailyVocabWidgetProvider : AppWidgetProvider() {
             direction: Int = 0,
             forceRevealMeaning: Boolean = false
         ) {
-            val scope = CoroutineScope(Dispatchers.IO)
-            scope.launch {
+            val appContext = context.applicationContext
+            widgetScope.launch {
+                updateAppWidgetSuspend(appContext, appWidgetManager, appWidgetId, direction, forceRevealMeaning)
+            }
+        }
+
+        private suspend fun updateAppWidgetSuspend(
+            context: Context,
+            appWidgetManager: AppWidgetManager,
+            appWidgetId: Int,
+            direction: Int = 0,
+            forceRevealMeaning: Boolean = false
+        ) {
+            withContext(Dispatchers.IO) {
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val prefFontSize = prefs.getString(KEY_WIDGET_FONT_SIZE, "medium") ?: "medium"
                 val prefWidgetSize = prefs.getString(KEY_WIDGET_SIZE, "standard") ?: "standard"

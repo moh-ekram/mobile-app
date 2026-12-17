@@ -187,7 +187,7 @@ interface VocabularyDao {
                     quizCorrectCount = existing.quizCorrectCount,
                     quizIncorrectCount = existing.quizIncorrectCount
                 )
-            } else if (archived != null && (archived.status != "unrated" || archived.timesReviewed > 0 || archived.quizCorrectCount > 0 || archived.quizIncorrectCount > 0)) {
+            } else if (archived != null && (archived.status != "unrated" || archived.timesReviewed > 0 || archived.quizCorrectCount > 0 || archived.quizIncorrectCount > 0 || archived.isReported)) {
                 // Restored from archived progress of previously deleted course with matching originalId
                 updatedCount++
                 incoming.copy(

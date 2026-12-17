@@ -7,10 +7,13 @@ import com.example.data.local.AppDatabase
 import com.example.data.model.ArticleEntity
 import com.example.data.model.CourseEntity
 import com.example.data.model.ExamAttemptEntity
+import com.example.data.model.ExamCodec
 import com.example.data.model.ExamCourseEntity
 import com.example.data.model.ExamCourseLeaderboardEntry
 import com.example.data.model.ExamEntity
 import com.example.data.model.ExamLeaderboardEntry
+import com.example.data.model.ExamQuestionEntity
+import com.example.data.model.ExamQuestionParticipantStats
 import com.example.data.model.ManagedUserRecord
 import com.example.data.model.QuestionBankEntity
 import com.example.data.model.UserProgressEntity
@@ -33,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
@@ -87,6 +91,24 @@ class FirestoreSyncRepository(
     }
 
     private fun requireUid(): String? = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+
+    private fun requireVerifiedEmailLower(): String? {
+        val user = auth.currentUser ?: return null
+        val email = user.email?.trim()?.lowercase(java.util.Locale.US)?.takeIf { it.isNotBlank() } ?: return null
+        val isVerifiedOrGoogle = user.isEmailVerified || user.providerData.any { it.providerId == "google.com" }
+        return if (isVerifiedOrGoogle) email else null
+    }
+
+    private fun hasAuthoritativeExamEnrollmentProvenance(data: Map<String, Any?>?): Boolean {
+        if (data == null || data.isEmpty()) return false
+        val hasPkgRef = !((data["enrolledViaPackageId"] as? String).isNullOrBlank()) ||
+            !((data["packageId"] as? String).isNullOrBlank()) ||
+            !((data["transactionId"] as? String).isNullOrBlank()) ||
+            (data["grantedByAdmin"] as? Boolean == true)
+        if (hasPkgRef) return true
+        val source = (data["source"] as? String)?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        return source in setOf("admin", "website", "package", "free_package")
+    }
 
     private fun isVerifiedPrimaryAdmin(user: FirebaseUser?): Boolean {
         val email = user?.email ?: return false
@@ -338,11 +360,6 @@ class FirestoreSyncRepository(
     // -------------------------------------------------------------------------
 
     fun observeContentCatalog(): Flow<Result<List<RemoteCatalogItem>>> = callbackFlow {
-        if (requireUid() == null) {
-            trySend(Result.success(emptyList()))
-            close()
-            return@callbackFlow
-        }
         val listener = firestore.collection("contentCatalog")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
@@ -357,14 +374,9 @@ class FirestoreSyncRepository(
                 trySend(Result.success(items))
             }
         awaitClose { listener.remove() }
-    }
+    }.flowOn(Dispatchers.IO)
 
     fun observeExamCourseCatalog(): Flow<Result<List<RemoteExamCourseItem>>> = callbackFlow {
-        if (requireUid() == null) {
-            trySend(Result.success(emptyList()))
-            close()
-            return@callbackFlow
-        }
         val listener = firestore.collection("examCourseCatalog")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
@@ -379,14 +391,9 @@ class FirestoreSyncRepository(
                 trySend(Result.success(items))
             }
         awaitClose { listener.remove() }
-    }
+    }.flowOn(Dispatchers.IO)
 
     fun observeExamControls(): Flow<Result<List<RemoteExamControlItem>>> = callbackFlow {
-        if (requireUid() == null) {
-            trySend(Result.success(emptyList()))
-            close()
-            return@callbackFlow
-        }
         val listener = firestore.collection("examControls")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
@@ -401,185 +408,825 @@ class FirestoreSyncRepository(
                 trySend(Result.success(items))
             }
         awaitClose { listener.remove() }
+    }.flowOn(Dispatchers.IO)
+
+    fun observePackageAds(): Flow<Result<List<RemotePackageAdItem>>> = callbackFlow {
+        val listener = firestore.collection("packages")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    FirestoreErrorHandler.handleFirestoreError(error, OperationType.LIST, "packages", auth)
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val items = snapshot?.documents?.mapNotNull { doc ->
+                    val data = doc.data ?: return@mapNotNull null
+                    AdminCatalogParser.parsePackageAdItem(doc.id, data)
+                }.orEmpty()
+                trySend(Result.success(items))
+            }
+        awaitClose { listener.remove() }
+    }.flowOn(Dispatchers.IO)
+
+    fun observePackageEntitlements(): Flow<Result<PackageEntitlements>> = callbackFlow {
+        val uid = requireUid()
+        if (uid == null) {
+            trySend(Result.success(PackageEntitlements()))
+            close()
+            return@callbackFlow
+        }
+        val userDoc = firestore.collection("users").document(uid)
+        val syncPath = "users/$uid/sync/packageEntitlements"
+        var syncEntitlements = PackageEntitlements()
+        var summaryEntitlements = PackageEntitlements()
+        var hasSyncEmission = false
+        var hasSummaryEmission = false
+
+        fun emitMergedIfReady() {
+            if (hasSyncEmission || hasSummaryEmission) {
+                trySend(Result.success(syncEntitlements.mergeWith(summaryEntitlements)))
+            }
+        }
+
+        val syncListener = userDoc.collection("sync").document("packageEntitlements")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    FirestoreErrorHandler.handleFirestoreError(error, OperationType.GET, syncPath, auth)
+                    if (!hasSummaryEmission) {
+                        trySend(Result.failure(error))
+                    } else {
+                        emitMergedIfReady()
+                    }
+                    return@addSnapshotListener
+                }
+                syncEntitlements = AdminCatalogParser.parsePackageEntitlements(snapshot?.data)
+                hasSyncEmission = true
+                emitMergedIfReady()
+            }
+
+        val summaryListener = userDoc.collection("packageEntitlements").document("summary")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    summaryEntitlements = PackageEntitlements()
+                    hasSummaryEmission = true
+                    emitMergedIfReady()
+                    return@addSnapshotListener
+                }
+                summaryEntitlements = AdminCatalogParser.parsePackageEntitlements(snapshot?.data)
+                hasSummaryEmission = true
+                emitMergedIfReady()
+            }
+
+        awaitClose {
+            syncListener.remove()
+            summaryListener.remove()
+        }
+    }.flowOn(Dispatchers.IO)
+
+    fun observeUserEnrolledPackages(): Flow<Result<PackageEntitlements>> = callbackFlow {
+        val uid = requireUid()
+        if (uid == null) {
+            trySend(Result.success(PackageEntitlements()))
+            close()
+            return@callbackFlow
+        }
+        val listener = firestore.collection("users").document(uid)
+            .collection("enrolledPackages")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    trySend(Result.success(PackageEntitlements()))
+                    return@addSnapshotListener
+                }
+                var merged = PackageEntitlements()
+                snapshot?.documents?.forEach { doc ->
+                    val data = doc.data ?: emptyMap()
+                    val isEnrolled = data["isEnrolled"] as? Boolean ?: true
+                    val isActive = AdminCatalogParser.isDocActive(data)
+                    if (isEnrolled && isActive) {
+                        val pkgId = (data["packageId"] as? String)?.takeIf { it.isNotBlank() } ?: doc.id
+                        merged = merged.mergeWith(parseEnrolledPackageDocToEntitlements(pkgId, data))
+                    }
+                }
+                trySend(Result.success(merged))
+            }
+        awaitClose { listener.remove() }
+    }.flowOn(Dispatchers.IO)
+
+    fun observeEmailAndPackageEnrollments(): Flow<Result<PackageEntitlements>> = callbackFlow {
+        val uid = requireUid()
+        if (uid == null) {
+            trySend(Result.success(PackageEntitlements()))
+            close()
+            return@callbackFlow
+        }
+        val rawEmailTrimmed = auth.currentUser?.email?.trim()?.takeIf { it.isNotBlank() }
+        val emailLower = requireVerifiedEmailLower()
+        var emailDocEnt = PackageEntitlements()
+        var uidEnrollEnt = PackageEntitlements()
+        var emailLowerEnrollEnt = PackageEntitlements()
+        var emailEnrollEnt = PackageEntitlements()
+        var rawEmailEnrollEnt = PackageEntitlements()
+
+        fun emitAll() {
+            val merged = emailDocEnt
+                .mergeWith(uidEnrollEnt)
+                .mergeWith(emailLowerEnrollEnt)
+                .mergeWith(emailEnrollEnt)
+                .mergeWith(rawEmailEnrollEnt)
+            trySend(Result.success(merged))
+        }
+
+        val registrations = mutableListOf<com.google.firebase.firestore.ListenerRegistration>()
+
+        if (!emailLower.isNullOrBlank()) {
+            try {
+                registrations.add(
+                    firestore.collection("emailEntitlements").document(emailLower)
+                        .addSnapshotListener { snapshot, error ->
+                            if (error != null) {
+                                emailDocEnt = PackageEntitlements()
+                            } else {
+                                emailDocEnt = AdminCatalogParser.parseApprovedPackageEnrollmentDoc(
+                                    docId = emailLower,
+                                    data = snapshot?.data
+                                ) ?: PackageEntitlements()
+                            }
+                            emitAll()
+                        }
+                )
+            } catch (_: Exception) {
+            }
+
+            try {
+                registrations.add(
+                    firestore.collection("packageEnrollments")
+                        .whereEqualTo("userEmailLower", emailLower)
+                        .addSnapshotListener { snapshot, error ->
+                            if (error != null) {
+                                emailLowerEnrollEnt = PackageEntitlements()
+                            } else {
+                                var merged = PackageEntitlements()
+                                snapshot?.documents?.forEach { doc ->
+                                    AdminCatalogParser.parseApprovedPackageEnrollmentDoc(doc.id, doc.data)?.let {
+                                        merged = merged.mergeWith(it)
+                                    }
+                                }
+                                emailLowerEnrollEnt = merged
+                            }
+                            emitAll()
+                        }
+                )
+            } catch (_: Exception) {
+            }
+
+            try {
+                registrations.add(
+                    firestore.collection("packageEnrollments")
+                        .whereEqualTo("userEmail", emailLower)
+                        .addSnapshotListener { snapshot, error ->
+                            if (error != null) {
+                                emailEnrollEnt = PackageEntitlements()
+                            } else {
+                                var merged = PackageEntitlements()
+                                snapshot?.documents?.forEach { doc ->
+                                    AdminCatalogParser.parseApprovedPackageEnrollmentDoc(doc.id, doc.data)?.let {
+                                        merged = merged.mergeWith(it)
+                                    }
+                                }
+                                emailEnrollEnt = merged
+                            }
+                            emitAll()
+                        }
+                )
+            } catch (_: Exception) {
+            }
+
+            if (rawEmailTrimmed != null && rawEmailTrimmed != emailLower) {
+                try {
+                    registrations.add(
+                        firestore.collection("packageEnrollments")
+                            .whereEqualTo("userEmail", rawEmailTrimmed)
+                            .addSnapshotListener { snapshot, error ->
+                                if (error != null) {
+                                    rawEmailEnrollEnt = PackageEntitlements()
+                                } else {
+                                    var merged = PackageEntitlements()
+                                    snapshot?.documents?.forEach { doc ->
+                                        AdminCatalogParser.parseApprovedPackageEnrollmentDoc(doc.id, doc.data)?.let {
+                                            merged = merged.mergeWith(it)
+                                        }
+                                    }
+                                    rawEmailEnrollEnt = merged
+                                }
+                                emitAll()
+                            }
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        try {
+            registrations.add(
+                firestore.collection("packageEnrollments")
+                    .whereEqualTo("userId", uid)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            uidEnrollEnt = PackageEntitlements()
+                        } else {
+                            var merged = PackageEntitlements()
+                            snapshot?.documents?.forEach { doc ->
+                                AdminCatalogParser.parseApprovedPackageEnrollmentDoc(doc.id, doc.data)?.let {
+                                    merged = merged.mergeWith(it)
+                                }
+                            }
+                            uidEnrollEnt = merged
+                        }
+                        emitAll()
+                    }
+            )
+        } catch (_: Exception) {
+        }
+
+        awaitClose {
+            registrations.forEach { it.remove() }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    fun observeUserExamEnrollments(): Flow<Result<Set<String>>> = callbackFlow<Result<Set<String>>> {
+        val uid = requireUid()
+        if (uid == null) {
+            trySend(Result.success(emptySet()))
+            close()
+            return@callbackFlow
+        }
+        val path = "users/$uid/examEnrollments"
+        val listener = firestore.collection("users").document(uid)
+            .collection("examEnrollments")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    FirestoreErrorHandler.handleFirestoreError(error, OperationType.LIST, path, auth)
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val ids = mutableSetOf<String>()
+                snapshot?.documents?.forEach { doc ->
+                    val data = doc.data
+                    val enrolled = doc.getBoolean("isEnrolled") ?: false
+                    if (enrolled && hasAuthoritativeExamEnrollmentProvenance(data)) {
+                        doc.id.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                        doc.getString("id")?.trim()?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                        doc.getString("courseId")?.trim()?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                        doc.getString("examCourseId")?.trim()?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                        doc.getString("excelCourseId")?.trim()?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                    }
+                }
+                trySend(Result.success(ids))
+            }
+        awaitClose { listener.remove() }
+    }.flowOn(Dispatchers.IO)
+
+    fun observeUserEnrolledCourses(): Flow<Result<PackageEntitlements>> = callbackFlow {
+        val uid = requireUid()
+        if (uid == null) {
+            trySend(Result.success(PackageEntitlements()))
+            close()
+            return@callbackFlow
+        }
+        val path = "users/$uid/courses"
+        val listener = firestore.collection("users").document(uid)
+            .collection("courses")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    FirestoreErrorHandler.handleFirestoreError(error, OperationType.LIST, path, auth)
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val courseIds = mutableSetOf<String>()
+                val driveFileIds = mutableSetOf<String>()
+                val courseKeys = mutableSetOf<String>()
+                snapshot?.documents?.forEach { doc ->
+                    if (doc.getBoolean("isEnrolled") == true) {
+                        doc.id.takeIf { it.isNotBlank() }?.let { courseIds.add(it) }
+                        doc.getString("id")?.trim()?.takeIf { it.isNotBlank() }?.let { courseIds.add(it) }
+                        doc.getString("courseId")?.trim()?.takeIf { it.isNotBlank() }?.let { courseIds.add(it) }
+                        (doc.getString("driveFileId") ?: doc.getString("fileId"))
+                            ?.trim()?.takeIf { it.isNotBlank() }?.let { driveFileIds.add(it) }
+                        val rawKey = doc.getString("courseKey")?.takeIf { it.isNotBlank() }
+                            ?: doc.getString("title")?.takeIf { it.isNotBlank() }
+                            ?: doc.getString("name")
+                        AdminCatalogParser.normalizeCourseKey(rawKey)
+                            .takeIf { it.isNotBlank() }
+                            ?.let { courseKeys.add(it) }
+                    }
+                }
+                trySend(
+                    Result.success(
+                        PackageEntitlements(
+                            directEnrolledCourseIds = courseIds,
+                            unlockedCourseKeys = courseKeys,
+                            unlockedCourseDriveFileIds = driveFileIds
+                        )
+                    )
+                )
+            }
+        awaitClose { listener.remove() }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun fetchPackageEntitlementsOnce(): Result<PackageEntitlements> = withContext(Dispatchers.IO) {
+        val uid = requireUid() ?: return@withContext Result.success(PackageEntitlements())
+        val userDoc = firestore.collection("users").document(uid)
+        try {
+            val entSnap = userDoc.collection("sync").document("packageEntitlements").get().await()
+            var merged = AdminCatalogParser.parsePackageEntitlements(entSnap.data)
+
+            try {
+                val summarySnap = userDoc.collection("packageEntitlements").document("summary").get().await()
+                if (summarySnap.exists()) {
+                    merged = merged.mergeWith(AdminCatalogParser.parsePackageEntitlements(summarySnap.data))
+                }
+            } catch (_: Exception) {
+            }
+
+            try {
+                val enrolledPkgSnap = userDoc.collection("enrolledPackages").get().await()
+                enrolledPkgSnap.documents.forEach { doc ->
+                    val data = doc.data ?: emptyMap()
+                    val isEnrolled = data["isEnrolled"] as? Boolean ?: true
+                    if (isEnrolled && AdminCatalogParser.isDocActive(data)) {
+                        val pkgId = (data["packageId"] as? String)?.takeIf { it.isNotBlank() } ?: doc.id
+                        merged = merged.mergeWith(parseEnrolledPackageDocToEntitlements(pkgId, data))
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            val directCourseIds = mutableSetOf<String>()
+            val courseDriveFileIds = mutableSetOf<String>()
+            val courseKeys = mutableSetOf<String>()
+            try {
+                val courseSnap = userDoc.collection("courses").get().await()
+                courseSnap.documents.forEach { doc ->
+                    if (doc.getBoolean("isEnrolled") == true) {
+                        doc.id.takeIf { it.isNotBlank() }?.let { directCourseIds.add(it) }
+                        doc.getString("id")?.trim()?.takeIf { it.isNotBlank() }?.let { directCourseIds.add(it) }
+                        doc.getString("courseId")?.trim()?.takeIf { it.isNotBlank() }?.let { directCourseIds.add(it) }
+                        (doc.getString("driveFileId") ?: doc.getString("fileId"))
+                            ?.trim()?.takeIf { it.isNotBlank() }?.let { courseDriveFileIds.add(it) }
+                        val rawKey = doc.getString("courseKey")?.takeIf { it.isNotBlank() }
+                            ?: doc.getString("title")?.takeIf { it.isNotBlank() }
+                            ?: doc.getString("name")
+                        AdminCatalogParser.normalizeCourseKey(rawKey)
+                            .takeIf { it.isNotBlank() }
+                            ?.let { courseKeys.add(it) }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            val directExamCourseIds = mutableSetOf<String>()
+            try {
+                val examSnap = userDoc.collection("examEnrollments").get().await()
+                examSnap.documents.forEach { doc ->
+                    val data = doc.data
+                    if (doc.getBoolean("isEnrolled") == true && hasAuthoritativeExamEnrollmentProvenance(data)) {
+                        doc.id.takeIf { it.isNotBlank() }?.let { directExamCourseIds.add(it) }
+                        doc.getString("id")?.trim()?.takeIf { it.isNotBlank() }?.let { directExamCourseIds.add(it) }
+                        doc.getString("courseId")?.trim()?.takeIf { it.isNotBlank() }?.let { directExamCourseIds.add(it) }
+                        doc.getString("examCourseId")?.trim()?.takeIf { it.isNotBlank() }?.let { directExamCourseIds.add(it) }
+                        doc.getString("excelCourseId")?.trim()?.takeIf { it.isNotBlank() }?.let { directExamCourseIds.add(it) }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            val emailLower = requireVerifiedEmailLower()
+            if (!emailLower.isNullOrBlank()) {
+                try {
+                    val emailSnap = firestore.collection("emailEntitlements").document(emailLower).get().await()
+                    AdminCatalogParser.parseApprovedPackageEnrollmentDoc(emailLower, emailSnap.data)?.let {
+                        merged = merged.mergeWith(it)
+                    }
+                } catch (_: Exception) {
+                }
+                try {
+                    val pkgByEmailLower = firestore.collection("packageEnrollments")
+                        .whereEqualTo("userEmailLower", emailLower)
+                        .get().await()
+                    pkgByEmailLower.documents.forEach { doc ->
+                        AdminCatalogParser.parseApprovedPackageEnrollmentDoc(doc.id, doc.data)?.let {
+                            merged = merged.mergeWith(it)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                try {
+                    val pkgByEmail = firestore.collection("packageEnrollments")
+                        .whereEqualTo("userEmail", emailLower)
+                        .get().await()
+                    pkgByEmail.documents.forEach { doc ->
+                        AdminCatalogParser.parseApprovedPackageEnrollmentDoc(doc.id, doc.data)?.let {
+                            merged = merged.mergeWith(it)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                val rawEmailTrimmed = auth.currentUser?.email?.trim()?.takeIf { it.isNotBlank() }
+                if (rawEmailTrimmed != null && rawEmailTrimmed != emailLower) {
+                    try {
+                        val pkgByRawEmail = firestore.collection("packageEnrollments")
+                            .whereEqualTo("userEmail", rawEmailTrimmed)
+                            .get().await()
+                        pkgByRawEmail.documents.forEach { doc ->
+                            AdminCatalogParser.parseApprovedPackageEnrollmentDoc(doc.id, doc.data)?.let {
+                                merged = merged.mergeWith(it)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            try {
+                val pkgByUid = firestore.collection("packageEnrollments")
+                    .whereEqualTo("userId", uid)
+                    .get().await()
+                pkgByUid.documents.forEach { doc ->
+                    AdminCatalogParser.parseApprovedPackageEnrollmentDoc(doc.id, doc.data)?.let {
+                        merged = merged.mergeWith(it)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            Result.success(
+                merged.mergeWith(
+                    PackageEntitlements(
+                        unlockedCourseKeys = courseKeys,
+                        unlockedCourseDriveFileIds = courseDriveFileIds,
+                        directEnrolledCourseIds = directCourseIds,
+                        directEnrolledExamCourseIds = directExamCourseIds
+                    )
+                )
+            )
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "users/$uid/sync/packageEntitlements", auth)
+            Result.failure(e)
+        }
     }
 
-    // -------------------------------------------------------------------------
-    // Incremental Per-User Cloud Sync (Hybrid Room <-> Firestore)
-    // -------------------------------------------------------------------------
+    private fun parseEnrolledPackageDocToEntitlements(
+        pkgId: String,
+        data: Map<String, Any?>
+    ): PackageEntitlements {
+        val base = AdminCatalogParser.parsePackageEntitlements(data)
+        val bundleItems = AdminCatalogParser.extractBundleItems(data)
+        val courseIds = base.unlockedCourseIds.toMutableSet()
+        val courseKeys = base.unlockedCourseKeys.toMutableSet()
+        val courseDriveIds = base.unlockedCourseDriveFileIds.toMutableSet()
+        val qbIds = base.unlockedQbIds.toMutableSet()
+        val qbDriveIds = base.unlockedQbDriveFileIds.toMutableSet()
+        val examCourseIds = base.unlockedExamCourseIds.toMutableSet()
+        val examIds = base.unlockedExamIds.toMutableSet()
 
-    suspend fun syncProgressSummary(progress: UserProgressEntity): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = requireUid() ?: return@withContext Result.success(Unit)
-        val path = "users/$uid/sync/progress"
-        try {
-            val payload = linkedMapOf<String, Any>(
+        bundleItems.forEach { b ->
+            val rawKey = b.courseKey.ifBlank { b.effectiveTitle }
+            when (b.type) {
+                "course" -> {
+                    if (b.effectiveId.isNotBlank()) courseIds.add(b.effectiveId)
+                    if (b.driveFileId.isNotBlank()) courseDriveIds.add(b.driveFileId)
+                    AdminCatalogParser.normalizeCourseKey(rawKey).takeIf { it.isNotBlank() }?.let { courseKeys.add(it) }
+                }
+                "qb" -> {
+                    if (b.effectiveId.isNotBlank()) qbIds.add(b.effectiveId)
+                    if (b.driveFileId.isNotBlank()) qbDriveIds.add(b.driveFileId)
+                }
+                "exam_course" -> if (b.effectiveId.isNotBlank()) examCourseIds.add(b.effectiveId)
+                "exam" -> if (b.effectiveId.isNotBlank()) examIds.add(b.effectiveId)
+            }
+        }
+        return base.copy(
+            activePackageIds = if (pkgId.isNotBlank()) base.activePackageIds + pkgId else base.activePackageIds,
+            unlockedCourseIds = courseIds,
+            unlockedCourseKeys = courseKeys,
+            unlockedCourseDriveFileIds = courseDriveIds,
+            unlockedQbIds = qbIds,
+            unlockedQbDriveFileIds = qbDriveIds,
+            unlockedExamCourseIds = examCourseIds,
+            unlockedExamIds = examIds
+        )
+    }
+
+    suspend fun activateFreePackageInFirestore(
+        pkg: RemotePackageAdItem,
+        catalogCourses: List<RemoteCatalogItem>,
+        catalogQbFiles: List<RemoteCatalogItem>,
+        catalogExamCourses: List<RemoteExamCourseItem>
+    ): Result<PackageEntitlements> = withContext(Dispatchers.IO) {
+        val firebaseUser = auth.currentUser
+        val uid = firebaseUser?.uid?.takeIf { it.isNotBlank() }
+            ?: return@withContext Result.failure(IllegalStateException("Google Sign-In required"))
+        if (!pkg.isFreePackage) {
+            return@withContext Result.failure(IllegalArgumentException("Only free packages can be activated directly"))
+        }
+
+        val now = System.currentTimeMillis()
+        val userDoc = firestore.collection("users").document(uid)
+        val userEmail = firebaseUser.email?.trim().orEmpty()
+        val userName = firebaseUser.displayName?.takeIf { it.isNotBlank() }
+            ?: userEmail.substringBefore("@").takeIf { it.isNotBlank() }
+            ?: "Learner"
+        val freeClaimId = "FREE_${sanitizeDocId(pkg.id)}_${uid.take(12)}"
+
+        val unlockedCourseIds = pkg.includedCourseIds.filter { it.isNotBlank() }.toMutableSet()
+        val unlockedCourseKeys = mutableSetOf<String>()
+        val unlockedCourseDriveIds = mutableSetOf<String>()
+        val unlockedQbIds = pkg.includedQbIds.filter { it.isNotBlank() }.toMutableSet()
+        val unlockedQbDriveIds = mutableSetOf<String>()
+        val unlockedExamCourseIds = pkg.includedExamCourseIds.filter { it.isNotBlank() }.toMutableSet()
+        val unlockedExamIds = pkg.includedExamIds.filter { it.isNotBlank() }.toMutableSet()
+
+        pkg.bundleItems.forEach { b ->
+            val rawKey = b.courseKey.ifBlank { b.effectiveTitle }
+            when (b.type) {
+                "course" -> {
+                    if (b.effectiveId.isNotBlank()) unlockedCourseIds.add(b.effectiveId)
+                    if (b.driveFileId.isNotBlank()) unlockedCourseDriveIds.add(b.driveFileId)
+                    AdminCatalogParser.normalizeCourseKey(rawKey).takeIf { it.isNotBlank() }?.let { unlockedCourseKeys.add(it) }
+                }
+                "qb" -> {
+                    if (b.effectiveId.isNotBlank()) unlockedQbIds.add(b.effectiveId)
+                    if (b.driveFileId.isNotBlank()) unlockedQbDriveIds.add(b.driveFileId)
+                }
+                "exam_course" -> if (b.effectiveId.isNotBlank()) unlockedExamCourseIds.add(b.effectiveId)
+                "exam" -> if (b.effectiveId.isNotBlank()) unlockedExamIds.add(b.effectiveId)
+            }
+        }
+
+        val ownerOps = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+        val ruleGatedOps = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+
+        unlockedCourseIds.toList().forEach { cId ->
+            val bundleHint = pkg.bundleItems.firstOrNull {
+                it.type == "course" && PackageAccessResolver.anyIdMatches(cId, listOf(it.effectiveId))
+            }
+            val catalogMatch = catalogCourses.firstOrNull {
+                PackageAccessResolver.anyIdMatches(cId, listOfNotNull(it.id, it.driveFileId.takeIf(String::isNotBlank)))
+            }
+            val title = catalogMatch?.title?.takeIf { it.isNotBlank() }
+                ?: bundleHint?.effectiveTitle?.takeIf { it.isNotBlank() }
+                ?: cId.removePrefix("course_")
+            val driveFileId = catalogMatch?.driveFileId?.takeIf { it.isNotBlank() }
+                ?: bundleHint?.driveFileId.orEmpty()
+            val rawCourseKey = catalogMatch?.courseKey?.takeIf { it.isNotBlank() }
+                ?: bundleHint?.courseKey?.takeIf { it.isNotBlank() }
+                ?: title
+            val normalizedKey = AdminCatalogParser.normalizeCourseKey(rawCourseKey)
+
+            if (driveFileId.isNotBlank()) unlockedCourseDriveIds.add(driveFileId)
+            if (normalizedKey.isNotBlank()) unlockedCourseKeys.add(normalizedKey)
+
+            val docId = sanitizeDocId(cId)
+            val coursePayload = linkedMapOf<String, Any>(
+                "id" to cId,
+                "courseId" to cId,
                 "userId" to uid,
-                "totalWords" to progress.totalWords,
-                "knowCount" to progress.knowCount,
-                "confusionCount" to progress.confusionCount,
-                "dontKnowCount" to progress.dontKnowCount,
-                "unratedCount" to progress.unratedCount,
-                "streakDays" to progress.streakDays,
-                "quizCompleted" to progress.quizCompleted,
-                "quizTotalScore" to progress.quizTotalScore,
-                "lastBackupTimestamp" to progress.lastBackupTimestamp,
-                "lastCloudSyncTimestamp" to System.currentTimeMillis(),
+                "title" to title,
+                "name" to title,
+                "isEnrolled" to true,
+                "enrolledViaPackageId" to pkg.id,
+                "transactionId" to freeClaimId,
+                "createdAt" to now,
+                "enrolledAt" to now,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).apply {
+                if (normalizedKey.isNotBlank()) put("courseKey", normalizedKey)
+                if (driveFileId.isNotBlank()) put("driveFileId", driveFileId)
+            }
+            ownerOps.add(userDoc.collection("courses").document(docId) to coursePayload)
+        }
+
+        unlockedQbIds.toList().forEach { qId ->
+            val bundleHint = pkg.bundleItems.firstOrNull {
+                it.type == "qb" && PackageAccessResolver.anyIdMatches(qId, listOf(it.effectiveId))
+            }
+            val catalogMatch = catalogQbFiles.firstOrNull {
+                PackageAccessResolver.anyIdMatches(qId, listOfNotNull(it.id, it.driveFileId.takeIf(String::isNotBlank)))
+            }
+            val driveFileId = catalogMatch?.driveFileId?.takeIf { it.isNotBlank() }
+                ?: bundleHint?.driveFileId.orEmpty()
+            if (driveFileId.isNotBlank()) unlockedQbDriveIds.add(driveFileId)
+        }
+
+        unlockedExamCourseIds.toList().forEach { ecId ->
+            val bundleHint = pkg.bundleItems.firstOrNull {
+                it.type == "exam_course" && PackageAccessResolver.anyIdMatches(ecId, listOf(it.effectiveId))
+            }
+            val catalogMatch = catalogExamCourses.firstOrNull {
+                PackageAccessResolver.anyIdMatches(
+                    ecId,
+                    listOfNotNull(it.id, it.excelCourseId.takeIf(String::isNotBlank), it.driveFileId.takeIf(String::isNotBlank))
+                )
+            }
+            if (catalogMatch?.excelCourseId?.isNotBlank() == true) {
+                unlockedExamCourseIds.add(catalogMatch.excelCourseId)
+            }
+            val title = catalogMatch?.title?.takeIf { it.isNotBlank() }
+                ?: bundleHint?.effectiveTitle?.takeIf { it.isNotBlank() }
+                ?: ecId.removePrefix("exam_course_")
+            val docId = sanitizeDocId(ecId)
+            val examEnrollPayload = linkedMapOf<String, Any>(
+                "id" to ecId,
+                "courseId" to ecId,
+                "userId" to uid,
+                "title" to title,
+                "isEnrolled" to true,
+                "enrolledViaPackageId" to pkg.id,
+                "enrolledAt" to now,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            firestore.collection("users").document(uid)
-                .collection("sync").document("progress")
-                .set(payload, SetOptions.merge())
-                .await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path, auth)
-            Result.failure(e)
+            ownerOps.add(userDoc.collection("examEnrollments").document(docId) to examEnrollPayload)
         }
-    }
 
-    suspend fun syncSingleWord(word: VocabularyWordEntity): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = requireUid() ?: return@withContext Result.success(Unit)
-        val docId = sanitizeDocId(word.id)
-        val path = "users/$uid/words/$docId"
-        try {
-            firestore.collection("users").document(uid)
-                .collection("words").document(docId)
-                .set(wordToMap(word, uid), SetOptions.merge())
-                .await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path, auth)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteRemoteWords(wordIds: List<String>): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = requireUid() ?: return@withContext Result.success(Unit)
-        if (wordIds.isEmpty()) return@withContext Result.success(Unit)
-        val path = "users/$uid/words"
-        try {
-            wordIds.chunked(BATCH_LIMIT).forEach { chunk ->
-                val batch = firestore.batch()
-                chunk.forEach { rawId ->
-                    val ref = firestore.collection("users").document(uid)
-                        .collection("words").document(sanitizeDocId(rawId))
-                    batch.delete(ref)
-                }
-                batch.commit().await()
+        val entPayload = linkedMapOf<String, Any>(
+            "userId" to uid,
+            "lastVerifiedPackageId" to pkg.id,
+            "lastVerifiedTransactionId" to freeClaimId,
+            "activePackageIds" to FieldValue.arrayUnion(pkg.id),
+            "updatedAt" to now,
+            "syncedAt" to FieldValue.serverTimestamp()
+        ).apply {
+            if (userEmail.isNotBlank()) put("userEmail", userEmail)
+            if (unlockedCourseIds.isNotEmpty()) {
+                put("unlockedCourseIds", FieldValue.arrayUnion(*unlockedCourseIds.toTypedArray()))
             }
-            Result.success(Unit)
-        } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, path, auth)
-            Result.failure(e)
+            if (unlockedCourseKeys.isNotEmpty()) {
+                put("unlockedCourseKeys", FieldValue.arrayUnion(*unlockedCourseKeys.toTypedArray()))
+            }
+            if (unlockedCourseDriveIds.isNotEmpty()) {
+                put("unlockedCourseDriveFileIds", FieldValue.arrayUnion(*unlockedCourseDriveIds.toTypedArray()))
+            }
+            if (unlockedQbIds.isNotEmpty()) {
+                put("unlockedQbIds", FieldValue.arrayUnion(*unlockedQbIds.toTypedArray()))
+            }
+            if (unlockedQbDriveIds.isNotEmpty()) {
+                put("unlockedQbDriveFileIds", FieldValue.arrayUnion(*unlockedQbDriveIds.toTypedArray()))
+            }
+            if (unlockedExamCourseIds.isNotEmpty()) {
+                put("unlockedExamCourseIds", FieldValue.arrayUnion(*unlockedExamCourseIds.toTypedArray()))
+            }
+            if (unlockedExamIds.isNotEmpty()) {
+                put("unlockedExamIds", FieldValue.arrayUnion(*unlockedExamIds.toTypedArray()))
+            }
         }
-    }
+        ownerOps.add(userDoc.collection("sync").document("packageEntitlements") to entPayload)
+        ruleGatedOps.add(userDoc.collection("packageEntitlements").document("summary") to entPayload)
 
-    suspend fun syncSingleCourse(course: CourseEntity): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = requireUid() ?: return@withContext Result.success(Unit)
-        val docId = sanitizeDocId(course.id)
-        val path = "users/$uid/courses/$docId"
+        val bundleItemMaps = pkg.bundleItems.map { b ->
+            linkedMapOf<String, Any>(
+                "id" to b.effectiveId,
+                "type" to b.type,
+                "courseId" to b.courseId,
+                "title" to b.effectiveTitle,
+                "courseKey" to b.courseKey,
+                "driveFileId" to b.driveFileId
+            )
+        }
+        val enrolledPkgPayload = linkedMapOf<String, Any>(
+            "packageId" to pkg.id,
+            "packageTitle" to pkg.title,
+            "priceText" to pkg.priceText.ifBlank { "Free" },
+            "userId" to uid,
+            "userName" to userName,
+            "transactionId" to "FREE",
+            "normalizedTransactionId" to freeClaimId,
+            "paymentMethod" to "Free",
+            "includedCourseIds" to unlockedCourseIds.toList(),
+            "includedQbIds" to unlockedQbIds.toList(),
+            "includedExamCourseIds" to unlockedExamCourseIds.toList(),
+            "includedExamIds" to unlockedExamIds.toList(),
+            "bundleItems" to bundleItemMaps,
+            "status" to "active",
+            "isEnrolled" to true,
+            "enrolledAt" to now,
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).apply {
+            if (userEmail.isNotBlank()) put("userEmail", userEmail)
+        }
+        ruleGatedOps.add(userDoc.collection("enrolledPackages").document(pkg.id) to enrolledPkgPayload)
+
+        if (userEmail.isNotBlank() && isVerifiedPrimaryAdmin(firebaseUser)) {
+            val globalEnrollmentId = "${uid}_${sanitizeDocId(pkg.id)}"
+            val globalPayload = linkedMapOf<String, Any>(
+                "id" to globalEnrollmentId,
+                "packageId" to pkg.id,
+                "packageTitle" to pkg.title,
+                "priceText" to pkg.priceText.ifBlank { "Free" },
+                "userId" to uid,
+                "userEmail" to userEmail,
+                "userEmailLower" to userEmail.lowercase(java.util.Locale.US),
+                "userName" to userName,
+                "transactionId" to "FREE",
+                "normalizedTransactionId" to freeClaimId,
+                "paymentMethod" to "Free",
+                "includedCourseIds" to unlockedCourseIds.toList(),
+                "includedQbIds" to unlockedQbIds.toList(),
+                "includedExamCourseIds" to unlockedExamCourseIds.toList(),
+                "includedExamIds" to unlockedExamIds.toList(),
+                "bundleItems" to bundleItemMaps,
+                "status" to "active",
+                "enrolledAt" to now,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ruleGatedOps.add(firestore.collection("packageEnrollments").document(globalEnrollmentId) to globalPayload)
+        }
+
+        val resultEntitlements = PackageEntitlements(
+            activePackageIds = setOf(pkg.id),
+            unlockedCourseIds = unlockedCourseIds,
+            unlockedCourseKeys = unlockedCourseKeys,
+            unlockedCourseDriveFileIds = unlockedCourseDriveIds,
+            unlockedQbIds = unlockedQbIds,
+            unlockedQbDriveFileIds = unlockedQbDriveIds,
+            unlockedExamCourseIds = unlockedExamCourseIds,
+            unlockedExamIds = unlockedExamIds,
+            directEnrolledCourseIds = unlockedCourseIds,
+            directEnrolledExamCourseIds = unlockedExamCourseIds,
+            updatedAt = now
+        )
+
+        suspend fun commitOps(ops: List<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>) {
+            kotlinx.coroutines.withTimeout(12_000L) {
+                ops.chunked(BATCH_LIMIT).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { (ref, payload) -> batch.set(ref, payload, SetOptions.merge()) }
+                    batch.commit().await()
+                }
+            }
+        }
+
         try {
-            firestore.collection("users").document(uid)
-                .collection("courses").document(docId)
-                .set(courseToMap(course, uid), SetOptions.merge())
-                .await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path, auth)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteRemoteCourse(courseId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = requireUid() ?: return@withContext Result.success(Unit)
-        val docId = sanitizeDocId(courseId)
-        val path = "users/$uid/courses/$docId"
-        try {
-            firestore.collection("users").document(uid)
-                .collection("courses").document(docId)
-                .delete()
-                .await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, path, auth)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun syncSingleQuestionProgress(question: QuestionBankEntity): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = requireUid() ?: return@withContext Result.success(Unit)
-        val docId = sanitizeDocId(question.id)
-        val path = "users/$uid/qbProgress/$docId"
-        try {
-            firestore.collection("users").document(uid)
-                .collection("qbProgress").document(docId)
-                .set(qbProgressToMap(question, uid), SetOptions.merge())
-                .await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path, auth)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun syncSingleArticle(article: ArticleEntity): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = requireUid() ?: return@withContext Result.success(Unit)
-        val docId = sanitizeDocId(article.id)
-        val path = "users/$uid/articles/$docId"
-        try {
-            firestore.collection("users").document(uid)
-                .collection("articles").document(docId)
-                .set(articleToMap(article, uid), SetOptions.merge())
-                .await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path, auth)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteRemoteArticle(articleId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = requireUid() ?: return@withContext Result.success(Unit)
-        val docId = sanitizeDocId(articleId)
-        val path = "users/$uid/articles/$docId"
-        try {
-            firestore.collection("users").document(uid)
-                .collection("articles").document(docId)
-                .delete()
-                .await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, path, auth)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun syncBookReadingProgress(bookId: String, title: String, lastReadPage: Int, totalPages: Int): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            val uid = requireUid() ?: return@withContext Result.success(Unit)
-            val docId = sanitizeDocId(bookId)
-            val path = "users/$uid/books/$docId"
-            try {
-                val payload = linkedMapOf<String, Any>(
-                    "id" to bookId,
-                    "userId" to uid,
-                    "title" to title,
-                    "lastReadPage" to lastReadPage,
-                    "totalPages" to totalPages,
-                    "lastOpenedAt" to System.currentTimeMillis(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                firestore.collection("users").document(uid)
-                    .collection("books").document(docId)
-                    .set(payload, SetOptions.merge())
-                    .await()
-                Result.success(Unit)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path, auth)
+            commitOps(ownerOps + ruleGatedOps)
+            Result.success(resultEntitlements)
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "users/$uid/sync/packageEntitlements", auth)
+            Result.failure(IllegalStateException("Network timeout while activating package. Please try again."))
+        } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+            if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                try {
+                    commitOps(ownerOps)
+                    Result.success(resultEntitlements)
+                } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                    FirestoreErrorHandler.handleFirestoreError(timeout, OperationType.WRITE, "users/$uid/sync/packageEntitlements", auth)
+                    Result.failure(IllegalStateException("Network timeout while activating package. Please try again."))
+                } catch (inner: Exception) {
+                    FirestoreErrorHandler.handleFirestoreError(inner, OperationType.WRITE, "users/$uid/sync/packageEntitlements", auth)
+                    Result.failure(inner)
+                }
+            } else {
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "users/$uid/sync/packageEntitlements", auth)
                 Result.failure(e)
             }
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "users/$uid/sync/packageEntitlements", auth)
+            Result.failure(e)
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // -------------------------------------------------------------------------
+    // Personal Study Data Storage Notice:
+    // Personal learning data (words, courses, QB progress, articles, books,
+    // exam attempts, and question flags) is stored locally and backed up to
+    // the user's Google Drive. Firestore stores only global data (leaderboards,
+    // ranks, aggregate question percentages), public catalogs, profile, and
+    // authoritative enrollments/entitlements.
+    // -------------------------------------------------------------------------
+
+    suspend fun syncProgressSummary(progress: UserProgressEntity): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun syncSingleWord(word: VocabularyWordEntity): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun deleteRemoteWords(wordIds: List<String>): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun syncSingleCourse(course: CourseEntity): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun deleteRemoteCourse(courseId: String): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun syncSingleQuestionProgress(question: QuestionBankEntity): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun syncSingleArticle(article: ArticleEntity): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun deleteRemoteArticle(articleId: String): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun syncBookReadingProgress(bookId: String, title: String, lastReadPage: Int, totalPages: Int): Result<Unit> =
+        Result.success(Unit)
 
     // -------------------------------------------------------------------------
     // Exam Course Enrollment, Marksheet Attempts & Running Leaderboards
@@ -614,7 +1261,8 @@ class FirestoreSyncRepository(
         exam: ExamEntity,
         attempt: ExamAttemptEntity,
         participantName: String,
-        courseAttemptsForUser: List<ExamAttemptEntity>
+        courseAttemptsForUser: List<ExamAttemptEntity>,
+        examQuestions: List<ExamQuestionEntity> = emptyList()
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val uid = requireUid() ?: return@withContext Result.success(Unit)
         val safeName = participantName.trim().ifBlank {
@@ -623,39 +1271,13 @@ class FirestoreSyncRepository(
                 ?: "Learner"
         }.take(120)
 
-        val attemptDocId = sanitizeDocId(attempt.id)
-        val attemptPath = "users/$uid/examAttempts/$attemptDocId"
+        val cleanExamId = sanitizeDocId(exam.id)
+        val lbPath = "examLeaderboards/$cleanExamId/entries/$uid"
         try {
-            // 1. Always sync personal marksheet / answer script under user's private collection
-            val attemptPayload = linkedMapOf<String, Any>(
-                "id" to attempt.id,
-                "userId" to uid,
-                "examId" to attempt.examId,
-                "examCourseId" to exam.courseId,
-                "examTitle" to attempt.examTitle,
-                "attemptedAt" to attempt.attemptedAt,
-                "totalQuestions" to attempt.totalQuestions,
-                "answeredCount" to attempt.answeredCount,
-                "correctCount" to attempt.correctCount,
-                "wrongCount" to attempt.wrongCount,
-                "skippedCount" to attempt.skippedCount,
-                "obtainedMarks" to attempt.obtainedMarks,
-                "totalMarks" to attempt.totalMarks,
-                "passed" to attempt.passed,
-                "durationSecondsUsed" to attempt.durationSecondsUsed,
-                "answersJson" to attempt.answersJson,
-                "isRunningAttempt" to attempt.isRunningAttempt,
-                "participantName" to safeName,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            firestore.collection("users").document(uid)
-                .collection("examAttempts").document(attemptDocId)
-                .set(attemptPayload, SetOptions.merge())
-                .await()
-
-            // 2. If taken as a Running exam attempt, publish to exam leaderboard (1st Running attempt stands)
+            // Only globally shared Running-exam data (leaderboard rankings & aggregate per-question
+            // percentages) is written to Firestore. Personal marksheet/answer scripts stay local
+            // and are backed up to the user's Google Drive.
             if (attempt.isRunningAttempt) {
-                val cleanExamId = sanitizeDocId(exam.id)
                 val entryRef = firestore.collection("examLeaderboards").document(cleanExamId)
                     .collection("entries").document(uid)
                 val existingSnap = entryRef.get().await()
@@ -677,48 +1299,86 @@ class FirestoreSyncRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                     entryRef.set(lbPayload, SetOptions.merge()).await()
+
+                    // 2b. Record aggregate per-question Right/Wrong/Skipped counters in a SINGLE
+                    // document per exam (1 write instead of Q writes) once per user's first Running attempt.
+                    if (examQuestions.isNotEmpty()) {
+                        try {
+                            val decodedAnswers = ExamCodec.decodeAnswersJson(attempt.answersJson)
+                            val statsMap = linkedMapOf<String, Any>()
+                            examQuestions.forEach { q ->
+                                val statKey = sanitizeStatsMapKey(q.id)
+                                val chosen = decodedAnswers[q.id]?.trim().orEmpty()
+                                val isSkip = chosen.isBlank()
+                                val isRight = !isSkip && chosen.equals(q.answer.trim(), ignoreCase = true)
+                                val qEntry = linkedMapOf<String, Any>("q" to q.id)
+                                when {
+                                    isRight -> qEntry["r"] = FieldValue.increment(1L)
+                                    !isSkip -> qEntry["w"] = FieldValue.increment(1L)
+                                    else -> qEntry["s"] = FieldValue.increment(1L)
+                                }
+                                statsMap[statKey] = qEntry
+                            }
+                            val examStatsPayload = linkedMapOf<String, Any>(
+                                "examId" to cleanExamId,
+                                "rawExamId" to exam.id,
+                                "totalSubmissions" to FieldValue.increment(1L),
+                                "stats" to statsMap,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            firestore.collection("examQuestionStats")
+                                .document(cleanExamId)
+                                .set(examStatsPayload, SetOptions.merge())
+                                .await()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Skipping aggregate question stats update: ${e.message}")
+                        }
+                    }
                 }
             }
 
-            // 3. Update Course-level Leaderboard entry using best attempt per exam in this course
-            val cleanCourseId = sanitizeDocId(exam.courseId)
-            val courseEntryRef = firestore.collection("examCourseLeaderboards").document(cleanCourseId)
-                .collection("entries").document(uid)
-            val combinedAttempts = (courseAttemptsForUser + attempt).distinctBy { it.id }
-            val bestPerExam = combinedAttempts
-                .groupBy { it.examId }
-                .values
-                .mapNotNull { list ->
-                    list.filter { it.isRunningAttempt }.minByOrNull { it.attemptedAt }
-                        ?: list.maxByOrNull { it.obtainedMarks }
+            // 3. Update Course-level Leaderboard entry using Running attempts only (Archive attempts stay excluded)
+            if (attempt.isRunningAttempt) {
+                val cleanCourseId = sanitizeDocId(exam.courseId)
+                val courseEntryRef = firestore.collection("examCourseLeaderboards").document(cleanCourseId)
+                    .collection("entries").document(uid)
+                val combinedAttempts = (courseAttemptsForUser + attempt).distinctBy { it.id }
+                val bestPerExam = combinedAttempts
+                    .groupBy { it.examId }
+                    .values
+                    .mapNotNull { list ->
+                        list.filter { it.isRunningAttempt }.minByOrNull { it.attemptedAt }
+                    }
+                if (bestPerExam.isNotEmpty()) {
+                    val totalObtained = bestPerExam.sumOf { it.obtainedMarks }
+                    val totalPossible = bestPerExam.sumOf { it.totalMarks }
+                    val totalAnswered = bestPerExam.sumOf { it.answeredCount }
+                    val totalCorrect = bestPerExam.sumOf { it.correctCount }
+                    val totalTime = bestPerExam.sumOf { it.durationSecondsUsed }
+                    val avgAccuracy = if (totalAnswered > 0) (totalCorrect * 100 / totalAnswered) else 0
+                    val coursePayload = linkedMapOf<String, Any>(
+                        "userId" to uid,
+                        "courseId" to cleanCourseId,
+                        "rawCourseId" to exam.courseId,
+                        "participantName" to safeName,
+                        "totalObtainedMarks" to totalObtained,
+                        "totalPossibleMarks" to totalPossible,
+                        "examsParticipated" to bestPerExam.size,
+                        "avgAccuracyPercent" to avgAccuracy,
+                        "totalDurationSeconds" to totalTime,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    courseEntryRef.set(coursePayload, SetOptions.merge()).await()
                 }
-            if (bestPerExam.isNotEmpty()) {
-                val totalObtained = bestPerExam.sumOf { it.obtainedMarks }
-                val totalPossible = bestPerExam.sumOf { it.totalMarks }
-                val totalAnswered = bestPerExam.sumOf { it.answeredCount }
-                val totalCorrect = bestPerExam.sumOf { it.correctCount }
-                val totalTime = bestPerExam.sumOf { it.durationSecondsUsed }
-                val avgAccuracy = if (totalAnswered > 0) (totalCorrect * 100 / totalAnswered) else 0
-                val coursePayload = linkedMapOf<String, Any>(
-                    "userId" to uid,
-                    "courseId" to cleanCourseId,
-                    "rawCourseId" to exam.courseId,
-                    "participantName" to safeName,
-                    "totalObtainedMarks" to totalObtained,
-                    "totalPossibleMarks" to totalPossible,
-                    "examsParticipated" to bestPerExam.size,
-                    "avgAccuracyPercent" to avgAccuracy,
-                    "totalDurationSeconds" to totalTime,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                courseEntryRef.set(coursePayload, SetOptions.merge()).await()
             }
 
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, attemptPath, auth)
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, lbPath, auth)
             Result.failure(e)
         }
     }
@@ -806,6 +1466,81 @@ class FirestoreSyncRepository(
         }
     }
 
+    suspend fun fetchAllQuestionStatsForExam(examId: String): Result<Map<String, ExamQuestionParticipantStats>> =
+        withContext(Dispatchers.IO) {
+            val uid = requireUid() ?: return@withContext Result.success(emptyMap())
+            val cleanExamId = sanitizeDocId(examId)
+            val path = "examQuestionStats/$cleanExamId"
+            try {
+                // Single-document read (1 read instead of Q reads)
+                val singleSnap = firestore.collection("examQuestionStats")
+                    .document(cleanExamId)
+                    .get()
+                    .await()
+                val result = linkedMapOf<String, ExamQuestionParticipantStats>()
+                if (singleSnap.exists()) {
+                    val rawStats = singleSnap.get("stats") as? Map<*, *>
+                    rawStats?.forEach { (k, v) ->
+                        val key = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                        val entry = v as? Map<*, *> ?: return@forEach
+                        val rawQId = (entry["q"] as? String)?.takeIf { it.isNotBlank() } ?: key
+                        val rightCount = (entry["r"] as? Number)?.toInt() ?: 0
+                        val wrongCount = (entry["w"] as? Number)?.toInt() ?: 0
+                        val skippedCount = (entry["s"] as? Number)?.toInt() ?: 0
+                        if (rightCount + wrongCount + skippedCount > 0) {
+                            val stats = ExamQuestionParticipantStats(
+                                rightCount = rightCount.coerceAtLeast(0),
+                                wrongCount = wrongCount.coerceAtLeast(0),
+                                skippedCount = skippedCount.coerceAtLeast(0),
+                                isGlobal = true
+                            )
+                            result[rawQId] = stats
+                            result[key] = stats
+                        }
+                    }
+                    if (result.isNotEmpty()) {
+                        return@withContext Result.success(result)
+                    }
+                }
+
+                // Legacy fallback for older exams that only wrote to examQuestionStats/{examId}/questions
+                val legacySnap = firestore.collection("examQuestionStats")
+                    .document(cleanExamId)
+                    .collection("questions")
+                    .get()
+                    .await()
+                legacySnap.documents.forEach { doc ->
+                    val rawQId = doc.getString("rawQuestionId")?.takeIf { it.isNotBlank() } ?: doc.id
+                    val rightCount = (doc.get("rightCount") as? Number)?.toInt() ?: 0
+                    val wrongCount = (doc.get("wrongCount") as? Number)?.toInt() ?: 0
+                    val skippedCount = (doc.get("skippedCount") as? Number)?.toInt() ?: 0
+                    if (rightCount + wrongCount + skippedCount > 0) {
+                        val stats = ExamQuestionParticipantStats(
+                            rightCount = rightCount.coerceAtLeast(0),
+                            wrongCount = wrongCount.coerceAtLeast(0),
+                            skippedCount = skippedCount.coerceAtLeast(0),
+                            isGlobal = true
+                        )
+                        result[rawQId] = stats
+                        result[doc.id] = stats
+                    }
+                }
+                Result.success(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, path, auth)
+                Result.failure(e)
+            }
+        }
+
+    // Exam question flags are personal data and are backed up to Google Drive (not Firestore).
+    suspend fun syncExamQuestionFlags(flagsJson: String): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun fetchExamQuestionFlags(): Result<String?> =
+        Result.success(null)
+
     // -------------------------------------------------------------------------
     // Full Bidirectional Hybrid Sync (Room <-> Firestore)
     // -------------------------------------------------------------------------
@@ -815,337 +1550,54 @@ class FirestoreSyncRepository(
         val userDoc = firestore.collection("users").document(uid)
 
         try {
-            var pulledCourses = 0
-            var pulledWords = 0
-            var pulledQb = 0
-            var pulledArticles = 0
-            var pushedCount = 0
-
-            // 1. Pull & Merge Courses
-            val localCourses = database.courseDao().getAllCoursesList().associateBy { it.id }.toMutableMap()
-            val remoteCoursesSnap = userDoc.collection("courses").get().await()
-            val coursesToInsert = mutableListOf<CourseEntity>()
-            remoteCoursesSnap.documents.forEach { doc ->
-                val id = doc.getString("id")?.ifBlank { doc.id } ?: doc.id
-                val title = doc.getString("title") ?: return@forEach
-                val remoteCourse = CourseEntity(
-                    id = id,
-                    title = title,
-                    description = doc.getString("description"),
-                    createdAt = doc.getLong("createdAt") ?: System.currentTimeMillis(),
-                    columnHeadersJson = doc.getString("columnHeadersJson")
-                )
-                if (!localCourses.containsKey(id)) {
-                    coursesToInsert.add(remoteCourse)
-                    localCourses[id] = remoteCourse
-                    pulledCourses++
-                }
-            }
-            if (coursesToInsert.isNotEmpty()) {
-                database.courseDao().insertCourses(coursesToInsert)
-            }
-
-            // 2. Pull & Merge Words (preserving whichever side has newer/non-unrated progress)
-            val localWordsList = database.vocabularyDao().getAllWordsList()
-            val localWordsMap = localWordsList.associateBy { it.id }.toMutableMap()
-            val remoteWordsSnap = userDoc.collection("words").get().await()
-            val wordsToSaveLocally = mutableListOf<VocabularyWordEntity>()
-
-            remoteWordsSnap.documents.forEach { doc ->
-                val id = doc.getString("id")?.ifBlank { doc.id } ?: doc.id
-                val wordText = doc.getString("word") ?: return@forEach
-                val meaningText = doc.getString("meaning") ?: ""
-                val remoteStatus = doc.getString("status") ?: "unrated"
-                val remoteReviewed = (doc.getLong("timesReviewed") ?: 0L).toInt()
-                val remoteReviewedAt = doc.getLong("lastReviewedAt") ?: 0L
-                val remoteCorrect = (doc.getLong("quizCorrectCount") ?: 0L).toInt()
-                val remoteIncorrect = (doc.getLong("quizIncorrectCount") ?: 0L).toInt()
-                val remoteLastQuiz = doc.getString("lastQuizStatus") ?: "not_studied"
-                val remoteReported = doc.getBoolean("isReported") ?: false
-                val remoteReason = doc.getString("reportReason")
-
-                val local = localWordsMap[id]
-                if (local == null) {
-                    val inserted = VocabularyWordEntity(
-                        id = id,
-                        word = wordText,
-                        meaning = meaningText,
-                        group = doc.getString("group") ?: "1",
-                        synonyms = doc.getString("synonyms"),
-                        extraWord = doc.getString("extraWord"),
-                        extraMeaning = doc.getString("extraMeaning"),
-                        example = doc.getString("example"),
-                        mnemonic = doc.getString("mnemonic"),
-                        status = remoteStatus,
-                        customPlacesJson = doc.getString("customPlacesJson"),
-                        courseId = doc.getString("courseId") ?: "course_default",
-                        timesReviewed = remoteReviewed,
-                        lastReviewedAt = remoteReviewedAt,
-                        isReported = remoteReported,
-                        reportReason = remoteReason,
-                        lastQuizStatus = remoteLastQuiz,
-                        quizCorrectCount = remoteCorrect,
-                        quizIncorrectCount = remoteIncorrect
-                    )
-                    wordsToSaveLocally.add(inserted)
-                    localWordsMap[id] = inserted
-                    pulledWords++
-                } else {
-                    val useRemoteProgress = shouldPreferRemoteWordProgress(local, remoteStatus, remoteReviewed, remoteReviewedAt)
-                    if (useRemoteProgress || remoteCorrect > local.quizCorrectCount || remoteIncorrect > local.quizIncorrectCount) {
-                        val merged = local.copy(
-                            status = if (useRemoteProgress) remoteStatus else local.status,
-                            timesReviewed = maxOf(local.timesReviewed, remoteReviewed),
-                            lastReviewedAt = maxOf(local.lastReviewedAt, remoteReviewedAt),
-                            isReported = local.isReported || remoteReported,
-                            reportReason = local.reportReason ?: remoteReason,
-                            lastQuizStatus = if (remoteCorrect + remoteIncorrect > local.quizCorrectCount + local.quizIncorrectCount) remoteLastQuiz else local.lastQuizStatus,
-                            quizCorrectCount = maxOf(local.quizCorrectCount, remoteCorrect),
-                            quizIncorrectCount = maxOf(local.quizIncorrectCount, remoteIncorrect)
-                        )
-                        if (merged != local) {
-                            wordsToSaveLocally.add(merged)
-                            localWordsMap[id] = merged
-                            pulledWords++
-                        }
-                    }
-                }
-            }
-            if (wordsToSaveLocally.isNotEmpty()) {
-                database.vocabularyDao().insertWords(wordsToSaveLocally)
-            }
-
-            // 3. Pull & Merge Question Bank Progress
-            val localQuestions = database.questionBankDao().getAllQuestionsList().associateBy { it.id }
-            val remoteQbSnap = userDoc.collection("qbProgress").get().await()
-            remoteQbSnap.documents.forEach { doc ->
-                val qId = doc.getString("id")?.ifBlank { doc.id } ?: doc.id
-                val localQ = localQuestions[qId] ?: return@forEach
-                val remoteStatus = doc.getString("status") ?: "unrated"
-                val remoteTimes = (doc.getLong("timesAnswered") ?: 0L).toInt()
-                val remoteAt = doc.getLong("lastAnsweredAt") ?: 0L
-                val preferRemote = (localQ.status == "unrated" && remoteStatus != "unrated") ||
-                    (remoteTimes > localQ.timesAnswered) ||
-                    (remoteAt > localQ.lastAnsweredAt && remoteStatus != "unrated")
-                if (preferRemote) {
-                    database.questionBankDao().updateQuestionProgress(
-                        id = localQ.id,
-                        status = if (remoteStatus != "unrated") remoteStatus else localQ.status,
-                        timesAnswered = maxOf(localQ.timesAnswered, remoteTimes),
-                        lastAnsweredAt = maxOf(localQ.lastAnsweredAt, remoteAt)
-                    )
-                    pulledQb++
-                }
-            }
-
-            // 4. Pull & Merge Saved Articles
-            val localArticles = database.articleDao().getAllArticlesList().associateBy { it.id }
-            val deletedTitles = database.deletedArticleDao().getAllDeletedNormalizedTitles().toSet()
-            val remoteArticlesSnap = userDoc.collection("articles").get().await()
-            val articlesToInsert = mutableListOf<ArticleEntity>()
-            remoteArticlesSnap.documents.forEach { doc ->
-                val id = doc.getString("id")?.ifBlank { doc.id } ?: doc.id
-                val title = doc.getString("title") ?: return@forEach
-                val content = doc.getString("content") ?: ""
-                if (title.trim().lowercase() in deletedTitles) return@forEach
-                if (!localArticles.containsKey(id)) {
-                    articlesToInsert.add(
-                        ArticleEntity(
-                            id = id,
-                            title = title,
-                            content = content,
-                            author = doc.getString("author") ?: "Unknown Author",
-                            courseId = doc.getString("courseId") ?: "course_default",
-                            createdAt = doc.getLong("createdAt") ?: System.currentTimeMillis(),
-                            wordCount = (doc.getLong("wordCount") ?: 0L).toInt(),
-                            sourceUrl = doc.getString("sourceUrl") ?: "",
-                            websiteName = doc.getString("websiteName") ?: "",
-                            publishedDate = doc.getString("publishedDate") ?: "",
-                            faviconUrl = doc.getString("faviconUrl") ?: "",
-                            coverImageUrl = doc.getString("coverImageUrl") ?: ""
-                        )
-                    )
-                    pulledArticles++
-                }
-            }
-            if (articlesToInsert.isNotEmpty()) {
-                database.articleDao().insertArticles(articlesToInsert)
-            }
-
-            // 5. Pull & Merge Book Reading Progress
-            val localBooks = database.bookDao().getAllBooksList().associateBy { it.id }
-            val remoteBooksSnap = userDoc.collection("books").get().await()
-            remoteBooksSnap.documents.forEach { doc ->
-                val bId = doc.getString("id")?.ifBlank { doc.id } ?: doc.id
-                val remotePage = (doc.getLong("lastReadPage") ?: 1L).toInt()
-                val remoteOpenedAt = doc.getLong("lastOpenedAt") ?: 0L
-                val localBook = localBooks[bId]
-                if (localBook != null && remoteOpenedAt > localBook.lastOpenedAt && remotePage >= 1) {
-                    database.bookDao().updateReadingProgress(bId, remotePage, remoteOpenedAt)
-                }
-            }
-
-            // 6. Push local items to Firestore in chunked batches (max 400 writes per batch)
-            val ops = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
-
-            localCourses.values.forEach { course ->
-                val docId = sanitizeDocId(course.id)
-                ops.add(userDoc.collection("courses").document(docId) to courseToMap(course, uid))
-            }
-
-            // Push only words with actual user learning progress, flags, or quiz history
-            // so a newly signed-in account never uploads untouched shared catalog words.
-            val wordsToPush = localWordsMap.values.filter {
-                it.status != "unrated" || it.timesReviewed > 0 || it.isReported ||
-                    it.quizCorrectCount > 0 || it.quizIncorrectCount > 0
-            }
-            wordsToPush.forEach { word ->
-                val docId = sanitizeDocId(word.id)
-                ops.add(userDoc.collection("words").document(docId) to wordToMap(word, uid))
-            }
-
-            localQuestions.values
-                .filter { it.status != "unrated" || it.timesAnswered > 0 }
-                .forEach { q ->
-                    val docId = sanitizeDocId(q.id)
-                    ops.add(userDoc.collection("qbProgress").document(docId) to qbProgressToMap(q, uid))
-                }
-
-            val allArticlesAfter = database.articleDao().getAllArticlesList()
-            allArticlesAfter.take(100).forEach { art ->
-                // Guard against exceeding 1MB per document
-                if (art.content.length <= 200_000) {
-                    val docId = sanitizeDocId(art.id)
-                    ops.add(userDoc.collection("articles").document(docId) to articleToMap(art, uid))
-                }
-            }
-
-            localBooks.values
-                .filter { it.lastReadPage > 1 || it.lastOpenedAt > 0L }
-                .forEach { bk ->
-                    val docId = sanitizeDocId(bk.id)
-                    val map = linkedMapOf<String, Any>(
-                        "id" to bk.id,
-                        "userId" to uid,
-                        "title" to bk.title,
-                        "lastReadPage" to bk.lastReadPage,
-                        "totalPages" to bk.totalPages,
-                        "lastOpenedAt" to bk.lastOpenedAt,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    ops.add(userDoc.collection("books").document(docId) to map)
-                }
-
-            // 5b. Sync Exam Enrollments & Attempts per user cleanly
+            // Pull only authoritative account examEnrollments from Firestore.
+            // All personal study data (courses, words, QB progress, articles, books,
+            // exam attempts, and question flags) is stored locally and backed up to Google Drive.
             try {
                 val remoteEnrollSnap = userDoc.collection("examEnrollments").get().await()
                 remoteEnrollSnap.documents.forEach { doc ->
+                    val data = doc.data
                     val cId = doc.getString("id") ?: doc.id
                     val enrolled = doc.getBoolean("isEnrolled") ?: false
-                    if (enrolled) {
+                    if (enrolled && hasAuthoritativeExamEnrollmentProvenance(data)) {
                         database.examDao().setExamCourseEnrolled(cId, true)
                     }
-                }
-                database.examDao().getAllExamCoursesList()
-                    .filter { it.isEnrolled }
-                    .forEach { course ->
-                        val docId = sanitizeDocId(course.id)
-                        ops.add(
-                            userDoc.collection("examEnrollments").document(docId) to linkedMapOf<String, Any>(
-                                "id" to course.id,
-                                "userId" to uid,
-                                "title" to course.title,
-                                "isEnrolled" to true,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-
-                val existingExamIds = database.examDao().getAllExamsList().map { it.id }.toSet()
-                val localAttemptIds = database.examDao().getAllAttemptsList().map { it.id }.toSet()
-                val remoteAttemptSnap = userDoc.collection("examAttempts").get().await()
-                val attemptsToInsert = mutableListOf<ExamAttemptEntity>()
-                remoteAttemptSnap.documents.forEach { doc ->
-                    val attId = doc.getString("id") ?: doc.id
-                    val examId = doc.getString("examId") ?: return@forEach
-                    if (attId !in localAttemptIds && examId in existingExamIds) {
-                        attemptsToInsert.add(
-                            ExamAttemptEntity(
-                                id = attId,
-                                examId = examId,
-                                examTitle = doc.getString("examTitle") ?: "",
-                                attemptedAt = (doc.get("attemptedAt") as? Number)?.toLong() ?: System.currentTimeMillis(),
-                                totalQuestions = (doc.get("totalQuestions") as? Number)?.toInt() ?: 0,
-                                answeredCount = (doc.get("answeredCount") as? Number)?.toInt() ?: 0,
-                                correctCount = (doc.get("correctCount") as? Number)?.toInt() ?: 0,
-                                wrongCount = (doc.get("wrongCount") as? Number)?.toInt() ?: 0,
-                                skippedCount = (doc.get("skippedCount") as? Number)?.toInt() ?: 0,
-                                obtainedMarks = (doc.get("obtainedMarks") as? Number)?.toDouble() ?: 0.0,
-                                totalMarks = (doc.get("totalMarks") as? Number)?.toDouble() ?: 0.0,
-                                passed = doc.getBoolean("passed") ?: false,
-                                durationSecondsUsed = (doc.get("durationSecondsUsed") as? Number)?.toInt() ?: 0,
-                                examCourseId = doc.getString("examCourseId") ?: "",
-                                answersJson = doc.getString("answersJson") ?: "{}",
-                                isRunningAttempt = doc.getBoolean("isRunningAttempt") ?: true,
-                                participantUid = uid,
-                                participantName = doc.getString("participantName") ?: ""
-                            )
-                        )
-                    }
-                }
-                if (attemptsToInsert.isNotEmpty()) {
-                    database.examDao().insertAttempts(attemptsToInsert)
                 }
             } catch (_: Exception) {
             }
 
-            ops.chunked(BATCH_LIMIT).forEach { chunk ->
-                val batch = firestore.batch()
-                chunk.forEach { (ref, map) ->
-                    batch.set(ref, map, SetOptions.merge())
-                }
-                batch.commit().await()
-                pushedCount += chunk.size
-            }
-
-            // 7. Merge & Update UserProgressEntity strictly scoped to this authenticated uid
-            val remoteProgressSnap = userDoc.collection("sync").document("progress").get().await()
+            // Refresh local progress summary from Room (no personal data pushed to Firestore)
             val localProgress = database.userProgressDao().getProgressOnce(uid)
             val finalWords = database.vocabularyDao().getAllWordsList()
             val now = System.currentTimeMillis()
-            val remoteQuizCompleted = (remoteProgressSnap.getLong("quizCompleted") ?: 0L).toInt()
-            val remoteQuizScore = (remoteProgressSnap.getLong("quizTotalScore") ?: 0L).toInt()
-            val remoteStreak = (remoteProgressSnap.getLong("streakDays") ?: 1L).toInt()
-
-            val mergedProgress = UserProgressEntity(
+            val refreshedProgress = UserProgressEntity(
                 userId = uid,
                 totalWords = finalWords.size,
                 knowCount = finalWords.count { it.status == "know" },
                 confusionCount = finalWords.count { it.status == "confusion" },
                 dontKnowCount = finalWords.count { it.status == "dont_know" },
                 unratedCount = finalWords.count { it.status == "unrated" },
-                streakDays = maxOf(localProgress?.streakDays ?: 1, remoteStreak),
-                quizCompleted = maxOf(localProgress?.quizCompleted ?: 0, remoteQuizCompleted),
-                quizTotalScore = maxOf(localProgress?.quizTotalScore ?: 0, remoteQuizScore),
+                streakDays = localProgress?.streakDays ?: 1,
+                quizCompleted = localProgress?.quizCompleted ?: 0,
+                quizTotalScore = localProgress?.quizTotalScore ?: 0,
                 lastBackupTimestamp = localProgress?.lastBackupTimestamp ?: 0L,
                 lastCloudSyncTimestamp = now
             )
-            database.userProgressDao().insertOrUpdate(mergedProgress)
-            syncProgressSummary(mergedProgress)
+            database.userProgressDao().insertOrUpdate(refreshedProgress)
 
             Result.success(
                 HybridSyncResult(
-                    pulledCourses = pulledCourses,
-                    pulledWords = pulledWords,
-                    pulledQb = pulledQb,
-                    pulledArticles = pulledArticles,
-                    pushedCount = pushedCount,
+                    pulledCourses = 0,
+                    pulledWords = 0,
+                    pulledQb = 0,
+                    pulledArticles = 0,
+                    pushedCount = 0,
                     syncedAt = now
                 )
             )
         } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "users/$uid", auth)
-            Log.e(TAG, "Full hybrid sync failed: ${e.message}", e)
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "users/$uid", auth)
+            Log.e(TAG, "Account enrollment sync failed: ${e.message}", e)
             Result.failure(e)
         }
     }
@@ -1231,6 +1683,18 @@ class FirestoreSyncRepository(
     private fun sanitizeDocId(raw: String): String {
         val cleaned = raw.replace("/", "_").replace("..", "_").trim()
         return cleaned.ifBlank { "doc_${System.currentTimeMillis()}" }.take(140)
+    }
+
+    private fun sanitizeStatsMapKey(raw: String): String {
+        val cleaned = raw
+            .replace("/", "_")
+            .replace(".", "_")
+            .replace("[", "_")
+            .replace("]", "_")
+            .replace("*", "_")
+            .replace("`", "_")
+            .trim()
+        return cleaned.ifBlank { "q_${System.currentTimeMillis()}" }.take(140)
     }
 
     companion object {

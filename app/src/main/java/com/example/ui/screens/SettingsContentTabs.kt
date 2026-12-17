@@ -53,8 +53,8 @@ fun SettingsContentLibraryTab(
     onReportWord: (String, Boolean, String?) -> Unit,
     onUpdateQuestionStatus: (String, String) -> Unit,
     onDeleteQuestion: (String) -> Unit,
-    onDeleteQuestionBank: (String) -> Unit,
-    onClearAllQB: () -> Unit,
+    onDeleteQuestionBank: (String, Boolean) -> Unit,
+    onClearAllQB: (Boolean) -> Unit,
     onOpenArticle: (ArticleEntity) -> Unit,
     onDeleteArticle: (String) -> Unit,
     onOpenBook: (BookEntity) -> Unit,
@@ -690,8 +690,8 @@ fun SettingsQuestionBankTab(
     questions: List<QuestionBankEntity>,
     onUpdateQuestionStatus: (String, String) -> Unit,
     onDeleteQuestion: (String) -> Unit,
-    onDeleteQuestionBank: (String) -> Unit,
-    onClearAllQB: () -> Unit
+    onDeleteQuestionBank: (String, Boolean) -> Unit,
+    onClearAllQB: (Boolean) -> Unit
 ) {
     val palette = LocalAppPalette.current
     var sheetMode by remember { mutableStateOf("banks") } // "banks" | "questions"
@@ -928,21 +928,61 @@ fun SettingsQuestionBankTab(
             onDismissRequest = { showClearQbConfirm = false },
             containerColor = palette.surface,
             title = { Text("Clear Question Bank", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = palette.textPrimary) },
-            text = { Text("Delete all ${questions.size} questions?", fontSize = 12.5.sp, color = palette.textSecondary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Clear all ${questions.size} offline questions?",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "• Keep Progress: Removes downloaded questions, but keeps your answer history.\n• Delete All: Removes all questions and saved progress records.",
+                        fontSize = 11.5.sp,
+                        color = palette.textSecondary
+                    )
+                }
+            },
             confirmButton = {
-                Button(
-                    onClick = {
-                        onClearAllQB()
-                        showClearQbConfirm = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                    shape = RoundedCornerShape(8.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Clear All", color = Color.White, fontSize = 12.sp)
+                    Button(
+                        onClick = {
+                            onClearAllQB(true)
+                            showClearQbConfirm = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_qb_clear_keep_progress_btn")
+                    ) {
+                        Text("Keep Progress", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = {
+                            onClearAllQB(false)
+                            showClearQbConfirm = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_qb_clear_delete_all_btn")
+                    ) {
+                        Text("Delete All", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearQbConfirm = false }) { Text("Cancel", color = palette.textMuted) }
+                TextButton(
+                    onClick = { showClearQbConfirm = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_qb_clear_cancel_btn")
+                ) { Text("Cancel", color = palette.textMuted) }
             }
         )
     }

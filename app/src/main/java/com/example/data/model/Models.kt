@@ -152,6 +152,20 @@ data class UserSession(
     val bio: String = "Aiming for GRE 330+ and IELTS 8.0"
 )
 
+object AuthLoginPolicy {
+    fun shouldShowLoginScreen(currentUser: UserSession?, showLoginOverlay: Boolean): Boolean =
+        currentUser == null || showLoginOverlay
+
+    fun canDismissLoginScreen(currentUser: UserSession?): Boolean =
+        currentUser != null
+
+    fun shouldRestoreGuestOnBoot(hasFirebaseUser: Boolean, hasEnteredBefore: Boolean): Boolean =
+        !hasFirebaseUser && hasEnteredBefore
+
+    fun isSignedInAccount(currentUser: UserSession?, hasFirebaseUser: Boolean): Boolean =
+        currentUser != null && !currentUser.isGuest && hasFirebaseUser
+}
+
 data class ManagedUserRecord(
     val id: String,
     val displayName: String,
@@ -164,3 +178,39 @@ data class ManagedUserRecord(
     val targetExam: String = "GRE / IELTS",
     val lastActiveAt: Long = System.currentTimeMillis()
 )
+
+object NaturalOrderComparator : Comparator<String> {
+    private val chunkRegex = Regex("""\d+|\D+""")
+
+    override fun compare(a: String?, b: String?): Int {
+        val left = a.orEmpty().trim()
+        val right = b.orEmpty().trim()
+        if (left == right) return 0
+
+        val leftChunks = chunkRegex.findAll(left).map { it.value }.toList()
+        val rightChunks = chunkRegex.findAll(right).map { it.value }.toList()
+        val count = minOf(leftChunks.size, rightChunks.size)
+
+        for (i in 0 until count) {
+            val lChunk = leftChunks[i]
+            val rChunk = rightChunks[i]
+            val lIsNum = lChunk[0].isDigit()
+            val rIsNum = rChunk[0].isDigit()
+
+            val cmp = if (lIsNum && rIsNum) {
+                val lTrimmed = lChunk.trimStart('0')
+                val rTrimmed = rChunk.trimStart('0')
+                val lenCmp = lTrimmed.length.compareTo(rTrimmed.length)
+                if (lenCmp != 0) lenCmp
+                else {
+                    val valCmp = lTrimmed.compareTo(rTrimmed)
+                    if (valCmp != 0) valCmp else lChunk.length.compareTo(rChunk.length)
+                }
+            } else {
+                lChunk.compareTo(rChunk, ignoreCase = true)
+            }
+            if (cmp != 0) return cmp
+        }
+        return leftChunks.size.compareTo(rightChunks.size)
+    }
+}

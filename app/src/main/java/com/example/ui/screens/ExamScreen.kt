@@ -2,26 +2,26 @@ package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -31,7 +31,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.firebase.AdminVisibilityFilter
 import com.example.data.firebase.AdminVisibilityPrefsStore
+import com.example.data.firebase.PackageAccessResolver
+import com.example.data.firebase.PackageEntitlements
 import com.example.data.firebase.RemoteExamCourseItem
+import com.example.data.firebase.RemotePackageAdItem
+import com.example.data.model.BookPassageMatch
+import com.example.data.model.ExamAggregatedReviewRow
 import com.example.data.model.ExamAttemptEntity
 import com.example.data.model.ExamCodec
 import com.example.data.model.ExamCourseEntity
@@ -39,10 +44,18 @@ import com.example.data.model.ExamCourseLeaderboardEntry
 import com.example.data.model.ExamEntity
 import com.example.data.model.ExamLeaderboardEntry
 import com.example.data.model.ExamQuestionEntity
+import com.example.data.model.ExamQuestionFlag
+import com.example.data.model.ExamQuestionParticipantStats
+import com.example.data.model.ExamQuestionReviewFilter
+import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoPrimary
-import com.example.ui.theme.IndigoSecondary
+import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.LocalAppPalette
+import com.example.ui.theme.LocalCourseTheme
 import com.example.ui.theme.PoppinsFontFamily
+import com.example.ui.theme.ProvideCourseTheme
+import com.example.ui.theme.examFontForText
 import com.example.ui.theme.selectFontForText
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -55,35 +68,70 @@ fun ExamScreen(
     exams: List<ExamEntity>,
     attempts: List<ExamAttemptEntity>,
     catalogExamCourses: List<RemoteExamCourseItem> = emptyList(),
+    packageAds: List<RemotePackageAdItem> = emptyList(),
+    packageEntitlements: PackageEntitlements = PackageEntitlements(),
     enrollingExamCourseIds: Set<String> = emptySet(),
     isRefreshingCatalog: Boolean = false,
     catalogLoadError: String? = null,
     isUserSignedIn: Boolean = false,
     onRefreshCatalog: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
     onEnrollCatalogCourse: (RemoteExamCourseItem) -> Unit = {},
     onLoadQuestions: suspend (String) -> List<ExamQuestionEntity>,
-    onToggleCourseEnrollment: (courseId: String, enrolled: Boolean) -> Unit,
+    onToggleCourseEnrollment: (courseId: String, enrolled: Boolean, keepProgress: Boolean) -> Unit,
     onRecordAttempt: (ExamEntity, ExamAttemptEntity) -> Unit,
     onLoadExamLeaderboard: suspend (ExamEntity) -> Pair<List<ExamLeaderboardEntry>, String?>,
     onLoadCourseLeaderboard: suspend (String) -> Pair<List<ExamCourseLeaderboardEntry>, String?>,
+    isExamExplanationExpandedByDefault: Boolean = false,
+    questionFlags: Map<String, ExamQuestionFlag> = emptyMap(),
+    onUpdateQuestionFlagTags: (ExamEntity, ExamQuestionEntity, List<String>) -> Unit = { _, _, _ -> },
+    onLoadAggregatedReviewRows: suspend (List<ExamEntity>) -> List<ExamAggregatedReviewRow> = { emptyList() },
+    onLoadExamQuestionStats: (suspend (String) -> Map<String, ExamQuestionParticipantStats>)? = null,
+    onFindBookPassages: (suspend (ExamEntity, ExamQuestionEntity) -> List<BookPassageMatch>)? = null,
+    onOpenBookPassage: (BookPassageMatch) -> Unit = {},
     onActiveExamStateChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val palette = LocalAppPalette.current
     val coroutineScope = rememberCoroutineScope()
 
     var selectedCourseNav by remember { mutableStateOf<Pair<String, ExamCourseSection>?>(null) }
     var showEnrollCoursesScreen by remember { mutableStateOf(false) }
     var selectedExamForDetail by remember { mutableStateOf<ExamEntity?>(null) }
+    var pendingUnenrollCourse by remember { mutableStateOf<ExamCourseEntity?>(null) }
 
     var activeExam by remember { mutableStateOf<ExamEntity?>(null) }
     var activeExamQuestions by remember { mutableStateOf<List<ExamQuestionEntity>>(emptyList()) }
     var marksheetTarget by remember { mutableStateOf<Pair<ExamEntity, List<ExamQuestionEntity>>?>(null) }
     var leaderboardExam by remember { mutableStateOf<ExamEntity?>(null) }
+    var reviewTarget by remember { mutableStateOf<Triple<String, List<ExamEntity>, ExamQuestionReviewFilter>?>(null) }
+    var reviewThemePair by remember { mutableStateOf<Pair<String?, Int>>(null to 0) }
 
-    LaunchedEffect(activeExam, marksheetTarget, leaderboardExam) {
-        onActiveExamStateChange(activeExam != null || marksheetTarget != null || leaderboardExam != null)
+    LaunchedEffect(activeExam, marksheetTarget, leaderboardExam, reviewTarget) {
+        onActiveExamStateChange(activeExam != null || marksheetTarget != null || leaderboardExam != null || reviewTarget != null)
+    }
+
+    val links = remember(examCourses, catalogExamCourses) {
+        AdminVisibilityPrefsStore.loadLinksForModule(context, "exam_course")
+    }
+    val enrolledCourses = remember(examCourses) { examCourses.filter { it.isEnrolled } }
+
+    fun resolveAccentForCourse(course: ExamCourseEntity?): Pair<String?, Int> {
+        if (course == null) return null to 0
+        val idx = enrolledCourses.indexOfFirst { it.id == course.id }
+            .takeIf { it >= 0 }
+            ?: examCourses.indexOfFirst { it.id == course.id }.coerceAtLeast(0)
+        val liveRemoteAccent = catalogExamCourses
+            .firstOrNull { remote -> AdminVisibilityFilter.matchesExamCourse(course, links[course.id], remote) }
+            ?.themeAccentHex
+            ?.takeIf { it.isNotBlank() }
+        val accent = liveRemoteAccent ?: course.themeAccentHex.takeIf { it.isNotBlank() }
+        return accent to idx
+    }
+
+    fun resolveAccentForExam(exam: ExamEntity): Pair<String?, Int> {
+        val course = examCourses.firstOrNull { it.id in exam.effectiveCourseIds() }
+        return resolveAccentForCourse(course)
     }
 
     fun launchExam(exam: ExamEntity) {
@@ -123,44 +171,109 @@ fun ExamScreen(
 
     if (activeExam != null) {
         val current = activeExam!!
-        ExamRunnerScreen(
-            exam = current,
-            questions = activeExamQuestions,
-            onCompleteAttempt = { attempt -> onRecordAttempt(current, attempt) },
-            onExit = {
-                activeExam = null
-                activeExamQuestions = emptyList()
-            }
-        )
+        val (accentHex, courseIdx) = resolveAccentForExam(current)
+        ProvideCourseTheme(accentHex = accentHex, courseIndex = courseIdx) {
+            ExamRunnerScreen(
+                exam = current,
+                questions = activeExamQuestions,
+                onCompleteAttempt = { attempt -> onRecordAttempt(current, attempt) },
+                isExplanationExpandedByDefault = isExamExplanationExpandedByDefault,
+                questionFlags = questionFlags,
+                onUpdateQuestionFlagTags = onUpdateQuestionFlagTags,
+                onLoadExamQuestionStats = onLoadExamQuestionStats,
+                onFindBookPassages = onFindBookPassages,
+                onOpenBookPassage = onOpenBookPassage,
+                onExit = {
+                    activeExam = null
+                    activeExamQuestions = emptyList()
+                }
+            )
+        }
         return
     }
 
     if (marksheetTarget != null) {
         val (mExam, mQuestions) = marksheetTarget!!
-        ExamMarksheetScreen(
-            exam = mExam,
-            questions = mQuestions,
-            attempts = attempts.filter { it.examId == mExam.id },
-            onRetakeExam = { launchExam(mExam) },
-            onClose = { marksheetTarget = null }
-        )
+        val (accentHex, courseIdx) = resolveAccentForExam(mExam)
+        ProvideCourseTheme(accentHex = accentHex, courseIndex = courseIdx) {
+            ExamMarksheetScreen(
+                exam = mExam,
+                questions = mQuestions,
+                attempts = attempts.filter { it.examId == mExam.id },
+                onRetakeExam = { launchExam(mExam) },
+                isExplanationExpandedByDefault = isExamExplanationExpandedByDefault,
+                questionFlags = questionFlags,
+                onUpdateQuestionFlagTags = onUpdateQuestionFlagTags,
+                onLoadExamQuestionStats = onLoadExamQuestionStats,
+                onFindBookPassages = onFindBookPassages,
+                onOpenBookPassage = onOpenBookPassage,
+                onClose = { marksheetTarget = null }
+            )
+        }
+        return
+    }
+
+    if (reviewTarget != null) {
+        val (rSubtitle, rExams, rFilter) = reviewTarget!!
+        ProvideCourseTheme(accentHex = reviewThemePair.first, courseIndex = reviewThemePair.second) {
+            ExamGlobalReviewScreen(
+                title = "All Questions",
+                subtitle = rSubtitle,
+                initialFilter = rFilter,
+                exams = rExams,
+                questionFlags = questionFlags,
+                isExplanationExpandedByDefault = isExamExplanationExpandedByDefault,
+                onLoadReviewRows = onLoadAggregatedReviewRows,
+                onUpdateQuestionFlagTags = onUpdateQuestionFlagTags,
+                onLoadExamQuestionStats = { examId -> onLoadExamQuestionStats?.invoke(examId).orEmpty() },
+                onFindBookPassages = onFindBookPassages,
+                onOpenBookPassage = onOpenBookPassage,
+                onClose = { reviewTarget = null }
+            )
+        }
         return
     }
 
     if (leaderboardExam != null) {
         val lExam = leaderboardExam!!
-        ExamLeaderboardScreen(
-            exam = lExam,
-            onLoadLeaderboard = onLoadExamLeaderboard,
-            onStartExam = { launchExam(lExam) },
-            onClose = { leaderboardExam = null }
-        )
+        val (accentHex, courseIdx) = resolveAccentForExam(lExam)
+        ProvideCourseTheme(accentHex = accentHex, courseIndex = courseIdx) {
+            ExamLeaderboardScreen(
+                exam = lExam,
+                onLoadLeaderboard = onLoadExamLeaderboard,
+                onStartExam = { launchExam(lExam) },
+                onClose = { leaderboardExam = null }
+            )
+        }
         return
     }
 
     val attemptsByExam = remember(attempts) { attempts.groupBy { it.examId } }
-    val examsByCourse = remember(exams) { exams.groupBy { it.courseId } }
-    val enrolledCourses = remember(examCourses) { examCourses.filter { it.isEnrolled } }
+    val examsByCourse = remember(exams, examCourses) {
+        val map = linkedMapOf<String, MutableList<ExamEntity>>()
+        for (exam in exams) {
+            val examCids = exam.effectiveCourseIds()
+            val matchedCourseIds = if (examCourses.isNotEmpty()) {
+                examCourses
+                    .filter { ec ->
+                        ec.id in examCids || examCids.any { cid ->
+                            PackageAccessResolver.anyIdMatches(ec.id, listOf(cid))
+                        }
+                    }
+                    .map { it.id }
+            } else {
+                examCids.toList()
+            }
+            val targets = (matchedCourseIds + examCids).distinct()
+            for (cid in targets) {
+                val list = map.getOrPut(cid) { mutableListOf() }
+                if (list.none { it.id == exam.id }) {
+                    list.add(exam)
+                }
+            }
+        }
+        map
+    }
 
     val navCourse = selectedCourseNav
     if (navCourse != null) {
@@ -168,266 +281,356 @@ fun ExamScreen(
         if (courseObj == null) {
             LaunchedEffect(Unit) { selectedCourseNav = null }
         } else {
-            ExamCourseContentScreen(
-                course = courseObj,
-                courseExams = examsByCourse[courseObj.id].orEmpty(),
-                attemptsByExam = attemptsByExam,
-                initialSection = navCourse.second,
-                onLoadCourseLeaderboard = onLoadCourseLeaderboard,
-                onLaunchExam = { launchExam(it) },
-                onOpenMarksheet = { openMarksheet(it) },
-                onOpenExamLeaderboard = { leaderboardExam = it },
-                onOpenExamDetail = { selectedExamForDetail = it },
-                onBack = { selectedCourseNav = null }
-            )
-            val detailExam = selectedExamForDetail
-            if (detailExam != null) {
-                ExamDetailPopup(
-                    exam = detailExam,
-                    attempts = attemptsByExam[detailExam.id].orEmpty(),
-                    onDismiss = { selectedExamForDetail = null },
-                    onStartExam = { launchExam(detailExam) },
-                    onOpenMarksheet = {
-                        selectedExamForDetail = null
-                        openMarksheet(detailExam)
-                    }
+            val (accentHex, courseIdx) = resolveAccentForCourse(courseObj)
+            ProvideCourseTheme(accentHex = accentHex, courseIndex = courseIdx) {
+                ExamCourseContentScreen(
+                    course = courseObj,
+                    courseExams = examsByCourse[courseObj.id].orEmpty(),
+                    attemptsByExam = attemptsByExam,
+                    initialSection = navCourse.second,
+                    onLoadCourseLeaderboard = onLoadCourseLeaderboard,
+                    onLaunchExam = { launchExam(it) },
+                    onOpenMarksheet = { openMarksheet(it) },
+                    onOpenExamLeaderboard = { leaderboardExam = it },
+                    onOpenExamDetail = { selectedExamForDetail = it },
+                    onOpenCourseQuestionReview = { filter ->
+                        reviewThemePair = accentHex to courseIdx
+                        reviewTarget = Triple(courseObj.title, examsByCourse[courseObj.id].orEmpty(), filter)
+                    },
+                    onBack = { selectedCourseNav = null }
                 )
+                val detailExam = selectedExamForDetail
+                if (detailExam != null) {
+                    ExamDetailPopup(
+                        exam = detailExam,
+                        attempts = attemptsByExam[detailExam.id].orEmpty(),
+                        onDismiss = { selectedExamForDetail = null },
+                        onStartExam = { launchExam(detailExam) },
+                        onOpenMarksheet = {
+                            selectedExamForDetail = null
+                            openMarksheet(detailExam)
+                        }
+                    )
+                }
             }
             return
         }
     }
 
-    if (showEnrollCoursesScreen) {
-        EnrollCoursesScreen(
-            allCourses = examCourses,
-            catalogExamCourses = catalogExamCourses,
-            enrollingCourseIds = enrollingExamCourseIds,
-            examsByCourse = examsByCourse,
-            isRefreshing = isRefreshingCatalog,
-            catalogLoadError = catalogLoadError,
-            isUserSignedIn = isUserSignedIn,
-            onToggleEnrollment = onToggleCourseEnrollment,
-            onEnrollCatalogCourse = onEnrollCatalogCourse,
-            onRefreshCatalog = onRefreshCatalog,
-            onBack = { showEnrollCoursesScreen = false }
-        )
-    } else {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .background(palette.background)
-                .padding(horizontal = 16.dp)
-                .testTag("exam_screen")
-        ) {
-            // Minimal iPhone-style Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+    ProvideCourseTheme(accentHex = null, courseIndex = 0) {
+        val rootTheme = LocalCourseTheme.current
+        if (showEnrollCoursesScreen) {
+            EnrollCoursesScreen(
+                allCourses = examCourses,
+                catalogExamCourses = catalogExamCourses,
+                enrollingCourseIds = enrollingExamCourseIds,
+                examsByCourse = examsByCourse,
+                isRefreshing = isRefreshingCatalog,
+                catalogLoadError = catalogLoadError,
+                isUserSignedIn = isUserSignedIn,
+                packageAds = packageAds,
+                packageEntitlements = packageEntitlements,
+                onToggleEnrollment = { courseId, enrolled ->
+                    if (!enrolled) {
+                        val target = examCourses.firstOrNull { it.id == courseId }
+                        if (target != null) {
+                            pendingUnenrollCourse = target
+                        } else {
+                            onToggleCourseEnrollment(courseId, false, true)
+                        }
+                    } else {
+                        onToggleCourseEnrollment(courseId, true, true)
+                    }
+                },
+                onEnrollCatalogCourse = onEnrollCatalogCourse,
+                onRefreshCatalog = onRefreshCatalog,
+                onOpenLogin = onOpenLogin,
+                onBack = { showEnrollCoursesScreen = false }
+            )
+        } else {
+            val palette = LocalAppPalette.current
+            val availableCatalogCount = remember(catalogExamCourses, enrolledCourses, links) {
+                catalogExamCourses.count { remote ->
+                    enrolledCourses.none { local ->
+                        AdminVisibilityFilter.matchesExamCourse(local, links[local.id], remote)
+                    }
+                }
+            }
+            val headerAccent = if (palette.isDark) Color(0xFFA5B4FC) else IndigoPrimary
+            val enrollPillBg = if (palette.isDark) IndigoPrimary.copy(alpha = 0.22f) else Color(0xFFECECFF)
+            val pageBg = if (palette.isDark) palette.background else Color(0xFFFDFDFF)
+            val allEnrolledExams = remember(enrolledCourses, examsByCourse, exams) {
+                if (enrolledCourses.isNotEmpty()) {
+                    enrolledCourses.flatMap { examsByCourse[it.id].orEmpty() }.distinctBy { it.id }
+                } else {
+                    exams
+                }
+            }
+
+            Column(
+                modifier = modifier
+                    .fillMaxSize()
+                    .background(pageBg)
+                    .testTag("exam_screen")
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                // Header: "Exams" + soft lavender "Enroll in Courses (N)" pill + Sync icon
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 6.dp, top = 16.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = "Exams",
                         fontFamily = PoppinsFontFamily,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.textPrimary
+                        fontSize = 27.sp,
+                        lineHeight = 32.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.textPrimary,
+                        modifier = Modifier.weight(1f)
                     )
-                    val enrolledPaperCount = remember(enrolledCourses, examsByCourse) {
-                        enrolledCourses.sumOf { examsByCourse[it.id]?.size ?: 0 }
-                    }
-                    Text(
-                        text = if (enrolledCourses.isEmpty()) {
-                            "Enroll in an active batch to start"
-                        } else {
-                            "${enrolledCourses.size} ${if (enrolledCourses.size == 1) "batch" else "batches"} · $enrolledPaperCount papers"
-                        },
-                        fontSize = 12.sp,
-                        color = palette.textMuted
-                    )
-                }
 
-                Surface(
-                    onClick = onRefreshCatalog,
-                    enabled = !isRefreshingCatalog && isUserSignedIn,
-                    shape = CircleShape,
-                    color = palette.surface,
-                    shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("exam_refresh_catalog_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Surface(
+                        onClick = { showEnrollCoursesScreen = true },
+                        shape = CircleShape,
+                        color = enrollPillBg,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 42.dp)
+                            .testTag("exam_enroll_courses_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AddCircleOutline,
+                                contentDescription = null,
+                                tint = headerAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (availableCatalogCount > 0) {
+                                    "Enroll in Courses ($availableCatalogCount)"
+                                } else {
+                                    "Enroll in Courses"
+                                },
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = headerAccent,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onRefreshCatalog,
+                        enabled = !isRefreshingCatalog,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("exam_refresh_catalog_button")
+                    ) {
                         if (isRefreshingCatalog) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = IndigoPrimary
+                                color = headerAccent
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Outlined.Sync,
                                 contentDescription = "Refresh exam catalog",
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(19.dp)
+                                tint = headerAccent,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
                 }
-            }
 
-            if (isRefreshingCatalog || enrollingExamCourseIds.isNotEmpty()) {
-                LinearProgressIndicator(
-                    color = IndigoPrimary,
-                    trackColor = IndigoPrimary.copy(alpha = 0.14f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.5.dp)
+                // Compact equal-width status filter tags (All, Correct, Wrong, Skipped, Flagged)
+                ExamQuestionFilterChipRow(
+                    selectedFilter = null,
+                    onSelectFilter = { filter ->
+                        reviewThemePair = null to 0
+                        reviewTarget = Triple("All Exam Courses", allEnrolledExams, filter)
+                    },
+                    modifier = Modifier.padding(bottom = 12.dp),
+                    testTagPrefix = "exam_menu_review_chip"
                 )
-                Spacer(modifier = Modifier.height(10.dp))
-            }
 
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
-                if (enrolledCourses.isEmpty()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.surface,
-                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                IosIconSquircle(
-                                    icon = Icons.Outlined.School,
-                                    tint = IndigoPrimary,
-                                    size = 56.dp,
-                                    iconSize = 26.dp,
-                                    cornerRadius = 16.dp,
-                                    contentDescription = "Enrolled exam courses"
-                                )
-                                Text(
-                                    text = "No Enrolled Courses",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = "Browse active Admin exam batches below to add your first course.",
-                                    fontSize = 12.5.sp,
-                                    color = palette.textMuted,
-                                    textAlign = TextAlign.Center,
-                                    lineHeight = 19.sp
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    items(enrolledCourses, key = { it.id }) { course ->
-                        val courseExams = examsByCourse[course.id].orEmpty()
-                        ExamCourseCard(
-                            course = course,
-                            courseExams = courseExams,
-                            attemptsByExam = attemptsByExam,
-                            onSelectSection = { sec -> selectedCourseNav = course.id to sec },
-                            onUnenroll = { onToggleCourseEnrollment(course.id, false) }
-                        )
-                    }
-                }
-
-                // Minimal iOS-style Inset Row CTA for Catalog Enrollment
-                item {
-                    val links = remember(examCourses, catalogExamCourses) {
-                        AdminVisibilityPrefsStore.loadLinksForModule(context, "exam_course")
-                    }
-                    val availableCatalogCount = remember(catalogExamCourses, enrolledCourses, links) {
-                        catalogExamCourses.count { remote ->
-                            enrolledCourses.none { local ->
-                                AdminVisibilityFilter.matchesExamCourse(local, links[local.id], remote)
-                            }
-                        }
-                    }
-                    Surface(
-                        onClick = { showEnrollCoursesScreen = true },
-                        shape = RoundedCornerShape(16.dp),
-                        color = palette.surface,
-                        shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
+                if (isRefreshingCatalog || enrollingExamCourseIds.isNotEmpty()) {
+                    LinearProgressIndicator(
+                        color = headerAccent,
+                        trackColor = enrollPillBg,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 58.dp)
-                            .testTag("exam_enroll_courses_button")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            IosIconSquircle(
-                                icon = Icons.Outlined.AddCircleOutline,
-                                tint = IndigoPrimary,
-                                size = 36.dp,
-                                iconSize = 19.dp,
-                                cornerRadius = 10.dp,
-                                contentDescription = "Enroll in courses"
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Enroll in Courses",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = if (availableCatalogCount > 0) {
-                                        "$availableCatalogCount active ${if (availableCatalogCount == 1) "batch" else "batches"} available"
-                                    } else {
-                                        "Browse active Admin batches"
-                                    },
-                                    fontSize = 11.5.sp,
-                                    color = palette.textMuted
-                                )
-                            }
-                            if (availableCatalogCount > 0) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = IndigoPrimary.copy(alpha = 0.11f)
+                            .padding(horizontal = 18.dp)
+                            .height(2.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 28.dp)
+                ) {
+                    if (enrolledCourses.isEmpty()) {
+                        item {
+                            ExamSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    ExamTintedIconSquare(
+                                        icon = Icons.Outlined.School,
+                                        size = 48.dp,
+                                        iconSize = 24.dp,
+                                        cornerRadius = 14.dp,
+                                        contentDescription = "No enrolled courses"
+                                    )
                                     Text(
-                                        text = "$availableCatalogCount",
+                                        text = "No Enrolled Courses",
                                         fontFamily = PoppinsFontFamily,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 16.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = IndigoPrimary,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                        color = palette.textPrimary
+                                    )
+                                    Text(
+                                        text = "Tap Enroll in Courses above to browse active exam batches.",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 13.5.sp,
+                                        color = palette.textSecondary,
+                                        textAlign = TextAlign.Center,
+                                        lineHeight = 20.sp
                                     )
                                 }
                             }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = palette.textMuted,
-                                modifier = Modifier.size(20.dp)
-                            )
+                        }
+                    } else {
+                        itemsIndexed(enrolledCourses, key = { _, c -> c.id }) { idx, course ->
+                            val (accentHex, resolvedIdx) = resolveAccentForCourse(course)
+                            val courseExams = examsByCourse[course.id].orEmpty()
+                            ProvideCourseTheme(accentHex = accentHex, courseIndex = if (accentHex != null) resolvedIdx else idx) {
+                                ExamCourseCard(
+                                    course = course,
+                                    courseExams = courseExams,
+                                    attemptsByExam = attemptsByExam,
+                                    onSelectSection = { sec -> selectedCourseNav = course.id to sec },
+                                    onUnenroll = { pendingUnenrollCourse = course }
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
+
+        val unenrollTarget = pendingUnenrollCourse
+        if (unenrollTarget != null) {
+            AlertDialog(
+                onDismissRequest = { pendingUnenrollCourse = null },
+                containerColor = rootTheme.neutrals.surface,
+                shape = RoundedCornerShape(20.dp),
+                title = {
+                    Text(
+                        text = "Unenroll Batch",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 17.sp,
+                        color = rootTheme.neutrals.textPrimary
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Unenroll from \"${unenrollTarget.title}\"?",
+                            fontFamily = examFontForText(unenrollTarget.title),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = rootTheme.neutrals.textPrimary
+                        )
+                        Text(
+                            text = "Keep Progress saves your marksheets and attempt history. Delete Progress removes them permanently.",
+                            fontFamily = InterFontFamily,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            color = rootTheme.neutrals.textSecondary
+                        )
+                    }
+                },
+                confirmButton = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val targetId = unenrollTarget.id
+                                pendingUnenrollCourse = null
+                                onToggleCourseEnrollment(targetId, false, true)
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .testTag("exam_unenroll_keep_progress_btn")
+                        ) {
+                            Text(
+                                "Keep Progress",
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = rootTheme.accent
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val targetId = unenrollTarget.id
+                                pendingUnenrollCourse = null
+                                onToggleCourseEnrollment(targetId, false, false)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = rootTheme.neutrals.wrongText,
+                                contentColor = rootTheme.neutrals.surface
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .testTag("exam_unenroll_delete_all_btn")
+                        ) {
+                            Text(
+                                "Delete",
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { pendingUnenrollCourse = null },
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .testTag("exam_unenroll_cancel_btn")
+                    ) {
+                        Text(
+                            "Cancel",
+                            fontFamily = InterFontFamily,
+                            fontSize = 13.sp,
+                            color = rootTheme.neutrals.textSecondary
+                        )
+                    }
+                }
+            )
         }
     }
 }
@@ -448,8 +651,11 @@ private fun ExamCourseCard(
             nowMs = System.currentTimeMillis()
         }
     }
-    val runningCount = remember(courseExams, nowMs) {
-        courseExams.count { ExamCodec.resolveEffectiveCategory(it, nowMs) == "Running" }
+    val runningCount = remember(courseExams, attemptsByExam, nowMs) {
+        courseExams.count {
+            ExamCodec.resolveEffectiveCategory(it, nowMs) == "Running" &&
+                attemptsByExam[it.id].isNullOrEmpty()
+        }
     }
     val archiveCount = remember(courseExams, nowMs) {
         courseExams.count { ExamCodec.resolveEffectiveCategory(it, nowMs) == "Archive" }
@@ -458,53 +664,67 @@ private fun ExamCourseCard(
         courseExams.count { ExamCodec.resolveEffectiveCategory(it, nowMs) == "Upcoming" }
     }
     val participatedCount = remember(courseExams, attemptsByExam) {
-        courseExams.count { !attemptsByExam[it.id].isNullOrEmpty() }
+        courseExams.count { exam ->
+            attemptsByExam[exam.id]?.any { it.isRunningAttempt } == true
+        }
     }
     var showMenu by remember { mutableStateOf(false) }
 
+    val cardShape = RoundedCornerShape(22.dp)
+    val shadowMod = if (palette.isDark) {
+        Modifier
+    } else {
+        Modifier.shadow(
+            elevation = 6.dp,
+            shape = cardShape,
+            ambientColor = Color(0x140F172A),
+            spotColor = Color(0x100F172A)
+        )
+    }
+
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = cardShape,
         color = palette.surface,
-        shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
+        border = if (palette.isDark) BorderStroke(1.dp, palette.cardBorder) else BorderStroke(0.5.dp, Color(0xFFF1F5F9)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .then(shadowMod)
             .testTag("exam_course_card_${course.id}")
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
-                IosIconSquircle(
-                    icon = Icons.Outlined.School,
-                    tint = IndigoPrimary,
-                    size = 34.dp,
-                    iconSize = 17.dp,
-                    cornerRadius = 10.dp,
-                    contentDescription = null
-                )
-
                 Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 2.dp, end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = course.title,
                         fontFamily = selectFontForText(course.title),
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 17.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Bold,
                         color = palette.textPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${courseExams.size} ${if (courseExams.size == 1) "exam" else "exams"}",
-                        fontSize = 11.5.sp,
-                        color = palette.textMuted
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = palette.textSecondary
                     )
                 }
 
@@ -516,8 +736,8 @@ private fun ExamCourseCard(
                         Icon(
                             imageVector = Icons.Outlined.MoreHoriz,
                             contentDescription = "Course options",
-                            tint = palette.textMuted,
-                            modifier = Modifier.size(18.dp)
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     DropdownMenu(
@@ -525,7 +745,7 @@ private fun ExamCourseCard(
                         onDismissRequest = { showMenu = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Unenroll Course", fontSize = 13.sp) },
+                            text = { Text("Unenroll Course", fontFamily = PoppinsFontFamily, fontSize = 13.5.sp) },
                             leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             onClick = {
                                 showMenu = false
@@ -536,58 +756,142 @@ private fun ExamCourseCard(
                 }
             }
 
-            // Single horizontal row for all 5 Action Buttons (all visible without clipping)
+            // 5 colorful pastel rounded-square tiles in one row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                IosExamActionPill(
+                ExamCoursePastelTile(
                     label = "Running",
-                    count = runningCount,
                     icon = Icons.Outlined.PlayCircle,
-                    iconColor = IndigoPrimary,
+                    count = runningCount,
+                    accentColor = if (palette.isDark) Color(0xFFA5B4FC) else IndigoPrimary,
+                    backgroundColor = if (palette.isDark) IndigoPrimary.copy(alpha = 0.20f) else Color(0xFFEEEFFF),
+                    badgeBgColor = if (palette.isDark) IndigoPrimary.copy(alpha = 0.35f) else Color(0xFFDCDDFC),
                     onClick = { onSelectSection(ExamCourseSection.RUNNING) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_running_${course.id}"
                 )
-                IosExamActionPill(
+                ExamCoursePastelTile(
                     label = "Archive",
-                    count = archiveCount,
                     icon = Icons.Outlined.Inventory2,
-                    iconColor = IndigoPrimary,
+                    count = archiveCount,
+                    accentColor = if (palette.isDark) Color(0xFF7DD3FC) else Color(0xFF0284C7),
+                    backgroundColor = if (palette.isDark) Color(0xFF0284C7).copy(alpha = 0.20f) else Color(0xFFE7F6FE),
+                    badgeBgColor = if (palette.isDark) Color(0xFF0284C7).copy(alpha = 0.35f) else Color(0xFFCCEAFB),
                     onClick = { onSelectSection(ExamCourseSection.ARCHIVE) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_archive_${course.id}"
                 )
-                IosExamActionPill(
+                ExamCoursePastelTile(
                     label = "Participated",
-                    count = participatedCount,
                     icon = Icons.AutoMirrored.Outlined.FactCheck,
-                    iconColor = IndigoPrimary,
+                    count = participatedCount,
+                    accentColor = if (palette.isDark) Color(0xFF6EE7B7) else EmeraldSuccess,
+                    backgroundColor = if (palette.isDark) EmeraldSuccess.copy(alpha = 0.20f) else Color(0xFFE7F6F0),
+                    badgeBgColor = if (palette.isDark) EmeraldSuccess.copy(alpha = 0.35f) else Color(0xFFC8EDE0),
                     onClick = { onSelectSection(ExamCourseSection.PARTICIPATED) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_participated_${course.id}"
                 )
-                IosExamActionPill(
+                ExamCoursePastelTile(
                     label = "Routine",
+                    icon = Icons.Outlined.CalendarToday,
                     count = routineCount,
-                    icon = Icons.Outlined.CalendarMonth,
-                    iconColor = IndigoPrimary,
+                    accentColor = if (palette.isDark) Color(0xFFFCD34D) else AmberWarning,
+                    backgroundColor = if (palette.isDark) AmberWarning.copy(alpha = 0.20f) else Color(0xFFFFF5E5),
+                    badgeBgColor = if (palette.isDark) AmberWarning.copy(alpha = 0.35f) else Color(0xFFFCE6BF),
                     onClick = { onSelectSection(ExamCourseSection.ROUTINE) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_routine_${course.id}"
                 )
-                IosExamActionPill(
+                ExamCoursePastelTile(
                     label = "Leaderboard",
-                    count = 0,
                     icon = Icons.Outlined.EmojiEvents,
-                    iconColor = IndigoPrimary,
+                    count = 0,
+                    accentColor = if (palette.isDark) Color(0xFFF9A8D4) else Color(0xFFDB2777),
+                    backgroundColor = if (palette.isDark) Color(0xFFDB2777).copy(alpha = 0.20f) else Color(0xFFFCEEF5),
+                    badgeBgColor = if (palette.isDark) Color(0xFFDB2777).copy(alpha = 0.35f) else Color(0xFFFAD8EA),
                     onClick = { onSelectSection(ExamCourseSection.LEADERBOARD) },
                     modifier = Modifier.weight(1f),
                     testTag = "course_grid_leaderboard_${course.id}"
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ExamCoursePastelTile(
+    label: String,
+    icon: ImageVector,
+    count: Int,
+    accentColor: Color,
+    backgroundColor: Color,
+    badgeBgColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = ""
+) {
+    val palette = LocalAppPalette.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = backgroundColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .height(68.dp)
+            .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 2.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = accentColor,
+                    modifier = Modifier.size(19.dp)
+                )
+                if (count > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = badgeBgColor
+                    ) {
+                        Text(
+                            text = "$count",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 10.5.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = label,
+                fontFamily = PoppinsFontFamily,
+                fontSize = 9.5.sp,
+                lineHeight = 11.sp,
+                letterSpacing = (-0.25).sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }
@@ -601,13 +905,16 @@ private fun EnrollCoursesScreen(
     isRefreshing: Boolean,
     catalogLoadError: String?,
     isUserSignedIn: Boolean,
+    packageAds: List<RemotePackageAdItem> = emptyList(),
+    packageEntitlements: PackageEntitlements = PackageEntitlements(),
     onToggleEnrollment: (courseId: String, enrolled: Boolean) -> Unit,
     onEnrollCatalogCourse: (RemoteExamCourseItem) -> Unit,
     onRefreshCatalog: () -> Unit,
+    onOpenLogin: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val palette = LocalAppPalette.current
+    val theme = LocalCourseTheme.current
     val links = remember(allCourses, catalogExamCourses) {
         AdminVisibilityPrefsStore.loadLinksForModule(context, "exam_course")
     }
@@ -616,10 +923,10 @@ private fun EnrollCoursesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
+            .background(theme.neutrals.pageBackground)
             .testTag("enroll_courses_screen")
     ) {
-        IosExamNavBar(
+        ExamAppBar(
             title = "Enroll in Courses",
             subtitle = "${catalogExamCourses.size} active ${if (catalogExamCourses.size == 1) "batch" else "batches"}",
             onBack = onBack,
@@ -628,15 +935,15 @@ private fun EnrollCoursesScreen(
             trailingContent = {
                 IconButton(
                     onClick = onRefreshCatalog,
-                    enabled = !isRefreshing && isUserSignedIn,
+                    enabled = !isRefreshing,
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("enroll_refresh_catalog_button")
                 ) {
                     if (isRefreshing) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = IndigoPrimary)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = theme.accent)
                     } else {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Catalog", tint = IndigoPrimary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Catalog", tint = theme.accent, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -644,9 +951,9 @@ private fun EnrollCoursesScreen(
 
         if (isRefreshing || enrollingCourseIds.isNotEmpty()) {
             LinearProgressIndicator(
-                color = IndigoPrimary,
-                trackColor = IndigoPrimary.copy(alpha = 0.14f),
-                modifier = Modifier.fillMaxWidth().height(2.5.dp)
+                color = theme.accent,
+                trackColor = theme.neutrals.divider,
+                modifier = Modifier.fillMaxWidth().height(2.dp)
             )
         }
 
@@ -656,57 +963,31 @@ private fun EnrollCoursesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when {
-                !isUserSignedIn -> {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.surface,
-                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                IosIconSquircle(Icons.Outlined.Lock, palette.textMuted, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
-                                Text("Sign In Required", fontFamily = PoppinsFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                                Text(
-                                    text = "Sign in with your account to view active Admin exam batches.",
-                                    fontSize = 12.sp,
-                                    color = palette.textMuted,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                }
                 catalogLoadError != null && catalogExamCourses.isEmpty() -> {
                     item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.surface,
-                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        ExamSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
-                                modifier = Modifier.padding(28.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(28.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                IosIconSquircle(Icons.Outlined.ErrorOutline, ExamAccent.Wrong, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
-                                Text("Catalog Unavailable", fontFamily = PoppinsFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                                Text(catalogLoadError, fontSize = 12.sp, color = palette.textMuted, textAlign = TextAlign.Center)
-                                FilledTonalButton(
+                                ExamTintedIconSquare(
+                                    icon = Icons.Outlined.ErrorOutline,
+                                    tintOverride = theme.neutrals.wrongText,
+                                    backgroundOverride = theme.neutrals.wrongTint,
+                                    size = 48.dp,
+                                    iconSize = 22.dp,
+                                    cornerRadius = 14.dp
+                                )
+                                Text("Catalog Unavailable", fontFamily = InterFontFamily, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = theme.neutrals.textPrimary)
+                                Text(catalogLoadError, fontFamily = InterFontFamily, fontSize = 13.sp, color = theme.neutrals.textSecondary, textAlign = TextAlign.Center)
+                                ExamPrimaryButton(
+                                    label = "Retry",
                                     onClick = onRefreshCatalog,
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = IndigoPrimary.copy(alpha = 0.11f),
-                                        contentColor = IndigoPrimary
-                                    )
-                                ) {
-                                    Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
+                                    modifier = Modifier.widthIn(min = 140.dp)
+                                )
                             }
                         }
                     }
@@ -718,30 +999,35 @@ private fun EnrollCoursesScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CircularProgressIndicator(color = IndigoPrimary)
-                            Text("Loading active batches...", fontSize = 12.5.sp, color = palette.textMuted)
+                            CircularProgressIndicator(color = theme.accent)
+                            Text("Loading active batches...", fontFamily = InterFontFamily, fontSize = 13.sp, color = theme.neutrals.textSecondary)
                         }
                     }
                 }
                 catalogExamCourses.isEmpty() -> {
                     item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.surface,
-                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        val hasPaidExamPackages = packageAds.any {
+                            it.isActive && !it.isFreePackage && (it.examCourseIds.isNotEmpty() || it.examIds.isNotEmpty())
+                        }
+                        ExamSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
-                                modifier = Modifier.padding(28.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(28.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                IosIconSquircle(Icons.AutoMirrored.Outlined.LibraryBooks, IndigoPrimary, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
-                                Text("No Active Batches Yet", fontFamily = PoppinsFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                ExamTintedIconSquare(Icons.AutoMirrored.Outlined.LibraryBooks, size = 48.dp, iconSize = 22.dp, cornerRadius = 14.dp)
+                                Text("No Accessible Exam Batches", fontFamily = InterFontFamily, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = theme.neutrals.textPrimary)
                                 Text(
-                                    text = "Active exam batches published by Admin will appear here.",
-                                    fontSize = 12.sp,
-                                    color = palette.textMuted,
+                                    text = if (hasPaidExamPackages) {
+                                        "Only batches in Free or Purchased Packages appear here. Unlock more from Packages on Home."
+                                    } else {
+                                        "Exam batches included in active Free or Purchased Packages will appear here."
+                                    },
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 13.sp,
+                                    color = theme.neutrals.textSecondary,
                                     textAlign = TextAlign.Center
                                 )
                             }
@@ -749,106 +1035,146 @@ private fun EnrollCoursesScreen(
                     }
                 }
                 else -> {
-                    items(catalogExamCourses.distinctBy { it.id }, key = { it.id }) { remoteCourse ->
+                    itemsIndexed(catalogExamCourses.distinctBy { it.id }, key = { _, rc -> rc.id }) { idx, remoteCourse ->
                         val matchedLocal = allCourses.firstOrNull { local ->
                             AdminVisibilityFilter.matchesExamCourse(local, links[local.id], remoteCourse)
                         }
                         val isEnrolled = matchedLocal?.isEnrolled == true
                         val isEnrolling = remoteCourse.id in enrollingCourseIds
+                        val blockingPackage = remember(remoteCourse, packageAds, packageEntitlements, isEnrolled) {
+                            PackageAccessResolver.findBlockingPackageForExamCourse(
+                                item = remoteCourse,
+                                packages = packageAds,
+                                entitlements = packageEntitlements,
+                                alreadyEnrolledLocally = isEnrolled
+                            )
+                        }
                         val localExams = if (matchedLocal != null) examsByCourse[matchedLocal.id].orEmpty() else emptyList()
                         val subtitleLine = when {
-                            localExams.isNotEmpty() -> "${localExams.size} exam papers"
+                            blockingPackage != null -> "Included in ${blockingPackage.title}"
+                            localExams.isNotEmpty() -> "${localExams.size} exams"
                             remoteCourse.description.isNotBlank() -> remoteCourse.description
                             remoteCourse.subtitle.isNotBlank() -> remoteCourse.subtitle
                             else -> "Active batch"
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.surface,
-                            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("catalog_exam_course_${remoteCourse.id}")
+                        ProvideCourseTheme(
+                            accentHex = remoteCourse.themeAccentHex.ifBlank { matchedLocal?.themeAccentHex },
+                            courseIndex = idx
                         ) {
-                            Row(
+                            val itemTheme = LocalCourseTheme.current
+                            ExamSurfaceCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    .testTag("catalog_exam_course_${remoteCourse.id}")
                             ) {
-                                IosIconSquircle(
-                                    icon = if (isEnrolled) Icons.Outlined.CheckCircle else Icons.Outlined.MenuBook,
-                                    tint = IndigoPrimary,
-                                    size = 38.dp,
-                                    iconSize = 19.dp,
-                                    cornerRadius = 11.dp
-                                )
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = remoteCourse.title,
-                                        fontFamily = selectFontForText(remoteCourse.title),
-                                        fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.textPrimary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = subtitleLine,
-                                        fontSize = 11.5.sp,
-                                        color = palette.textMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                Button(
-                                    onClick = {
-                                        if (isEnrolled && matchedLocal != null) {
-                                            onToggleEnrollment(matchedLocal.id, false)
-                                        } else {
-                                            onEnrollCatalogCourse(remoteCourse)
-                                        }
-                                    },
-                                    enabled = !isEnrolling,
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isEnrolled) IndigoPrimary.copy(alpha = 0.11f) else Color.Transparent,
-                                        contentColor = if (isEnrolled) IndigoPrimary else Color.White
-                                    ),
-                                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                                    contentPadding = PaddingValues(0.dp),
+                                Row(
                                     modifier = Modifier
-                                        .height(38.dp)
-                                        .clip(CircleShape)
-                                        .then(
-                                            if (!isEnrolled) {
-                                                Modifier.background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoSecondary)))
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                        .testTag("toggle_enroll_${remoteCourse.id}")
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                        contentAlignment = Alignment.Center
+                                    ExamTintedIconSquare(
+                                        icon = when {
+                                            isEnrolled -> Icons.Outlined.CheckCircle
+                                            blockingPackage != null -> Icons.Outlined.Lock
+                                            else -> Icons.Outlined.MenuBook
+                                        },
+                                        size = 40.dp,
+                                        iconSize = 20.dp,
+                                        cornerRadius = 12.dp
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        if (isEnrolling) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(15.dp),
-                                                strokeWidth = 2.dp,
-                                                color = if (isEnrolled) IndigoPrimary else Color.White
-                                            )
-                                        } else {
-                                            Text(
-                                                text = if (isEnrolled) "Enrolled" else "Enroll",
-                                                fontFamily = PoppinsFontFamily,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
+                                        Text(
+                                            text = remoteCourse.title,
+                                            fontFamily = examFontForText(remoteCourse.title),
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = itemTheme.neutrals.textPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = subtitleLine,
+                                            fontFamily = examFontForText(subtitleLine),
+                                            fontSize = 12.5.sp,
+                                            color = itemTheme.neutrals.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    when {
+                                        blockingPackage != null -> {
+                                            Surface(
+                                                onClick = {
+                                                    if (blockingPackage.actionUrl.isNotBlank()) {
+                                                        openExternalPackageCheckoutUrl(context, blockingPackage.actionUrl)
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = itemTheme.neutrals.cellFill,
+                                                modifier = Modifier
+                                                    .heightIn(min = 40.dp)
+                                                    .testTag("unlock_exam_course_${remoteCourse.id}")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = itemTheme.accent, modifier = Modifier.size(14.dp))
+                                                    Text(
+                                                        text = "Unlock",
+                                                        fontFamily = InterFontFamily,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = itemTheme.neutrals.bodyOnCell
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            Surface(
+                                                onClick = {
+                                                    if (isEnrolled && matchedLocal != null) {
+                                                        onToggleEnrollment(matchedLocal.id, false)
+                                                    } else {
+                                                        onEnrollCatalogCourse(remoteCourse)
+                                                    }
+                                                },
+                                                enabled = !isEnrolling,
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (isEnrolled) itemTheme.neutrals.correctTint else itemTheme.accent,
+                                                modifier = Modifier
+                                                    .heightIn(min = 40.dp)
+                                                    .testTag("toggle_enroll_${remoteCourse.id}")
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (isEnrolling) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(14.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = if (isEnrolled) itemTheme.neutrals.correctText else itemTheme.onAccent
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = if (isEnrolled) "Enrolled" else "Enroll",
+                                                            fontFamily = InterFontFamily,
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (isEnrolled) itemTheme.neutrals.correctText else itemTheme.onAccent
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -869,40 +1195,35 @@ private fun ExamDetailPopup(
     onStartExam: () -> Unit,
     onOpenMarksheet: () -> Unit
 ) {
-    val palette = LocalAppPalette.current
+    val theme = LocalCourseTheme.current
     val dateFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
     val category = remember(exam, exam.examDate, exam.status) { ExamCodec.resolveEffectiveCategory(exam) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.surface,
-        shape = RoundedCornerShape(24.dp),
+        containerColor = theme.neutrals.surface,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                IosIconSquircle(
+                ExamTintedIconSquare(
                     icon = Icons.Outlined.Assignment,
-                    tint = IndigoPrimary,
-                    size = 36.dp,
-                    iconSize = 18.dp,
-                    cornerRadius = 10.dp
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    cornerRadius = 12.dp
                 )
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    ExamSmallCapsLabel("#${exam.serialNumber.toString().padStart(2, '0')} · ${exam.subject}")
                     Text(
                         text = exam.title,
-                        fontFamily = selectFontForText(exam.title),
-                        fontSize = 15.5.sp,
+                        fontFamily = examFontForText(exam.title),
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
+                        color = theme.neutrals.textPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "#${exam.serialNumber.toString().padStart(2, '0')} · ${exam.subject}",
-                        fontSize = 11.5.sp,
-                        color = palette.textMuted
                     )
                 }
             }
@@ -912,42 +1233,74 @@ private fun ExamDetailPopup(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ExamDetailChip("${exam.questionCount} Qs", "Questions", IndigoPrimary, Modifier.weight(1f))
-                    ExamDetailChip("${exam.durationMinutes}m", "Duration", IndigoPrimary, Modifier.weight(1f))
-                    ExamDetailChip(
+                    ExamDetailStatCell("${exam.questionCount}", "Questions", Modifier.weight(1f))
+                    ExamDetailStatCell("${exam.durationMinutes}m", "Duration", Modifier.weight(1f))
+                    ExamDetailStatCell(
                         value = "+${formatExamMark(exam.marksPerQuestion)}",
-                        label = if (exam.negativeMarkPerWrong > 0.0) "-${formatExamMark(exam.negativeMarkPerWrong)}" else "No Neg",
-                        accent = IndigoPrimary,
+                        label = if (exam.negativeMarkPerWrong > 0.0) "-${formatExamMark(exam.negativeMarkPerWrong)} neg" else "No neg",
                         modifier = Modifier.weight(1f)
                     )
                 }
 
-                if (exam.examDate.isNotBlank() || exam.startTime.isNotBlank()) {
-                    val scheduleStr = listOf(exam.examDate, exam.startTime, exam.endTime)
-                        .filter { it.isNotBlank() }.joinToString(" · ")
-                    Text("Date: $scheduleStr", fontSize = 12.sp, color = palette.textSecondary)
+                if (exam.examDate.isNotBlank()) {
+                    Text(
+                        text = "Date: ${exam.examDate.trim()}",
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.sp,
+                        color = theme.neutrals.textSecondary
+                    )
                 }
                 if (exam.syllabus.isNotBlank()) {
-                    Text("Syllabus: ${exam.syllabus}", fontFamily = selectFontForText(exam.syllabus), fontSize = 12.sp, color = palette.textSecondary)
+                    Text(
+                        text = "Syllabus: ${exam.syllabus}",
+                        fontFamily = examFontForText(exam.syllabus),
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = theme.neutrals.textSecondary
+                    )
+                }
+                if (exam.instruction.isNotBlank()) {
+                    ExamInstructionNoticeCard(
+                        instruction = exam.instruction,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("exam_detail_instruction_banner")
+                    )
                 }
 
                 if (attempts.isNotEmpty()) {
-                    HorizontalDivider(thickness = 0.5.dp, color = palette.border)
-                    Text("Recent Attempts (${attempts.size})", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                    HorizontalDivider(thickness = 1.dp, color = theme.neutrals.divider)
+                    Text(
+                        text = "Recent Attempts (${attempts.size})",
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = theme.neutrals.textPrimary
+                    )
                     attempts.take(3).forEach { att ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(dateFmt.format(Date(att.attemptedAt)), fontSize = 11.5.sp, color = palette.textMuted)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                dateFmt.format(Date(att.attemptedAt)),
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                color = theme.neutrals.textSecondary
+                            )
                             Text(
                                 text = "${formatExamMark(att.obtainedMarks)}/${formatExamMark(att.totalMarks)}",
-                                fontSize = 11.5.sp,
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (att.passed) ExamAccent.Correct else ExamAccent.Wrong
+                                color = if (att.passed) theme.neutrals.correctText else theme.neutrals.wrongText
                             )
                         }
                     }
@@ -955,76 +1308,64 @@ private fun ExamDetailPopup(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (attempts.isNotEmpty()) {
-                    FilledTonalButton(
+                    ExamSecondaryButton(
+                        label = "Marksheet",
                         onClick = onOpenMarksheet,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = IndigoPrimary.copy(alpha = 0.11f),
-                            contentColor = IndigoPrimary
-                        )
-                    ) {
-                        Text("Marksheet", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                val canStart = exam.questionCount > 0 && category != "Upcoming"
-                Button(
-                    onClick = onStartExam,
-                    enabled = canStart,
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                    shape = CircleShape
-                ) {
-                    Text(
-                        text = when {
-                            category == "Upcoming" -> "Scheduled"
-                            attempts.isNotEmpty() -> "Retake"
-                            else -> "Start"
-                        },
-                        color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                        modifier = Modifier.weight(1f)
                     )
                 }
+                val canStart = exam.questionCount > 0 && category != "Upcoming"
+                ExamPrimaryButton(
+                    label = when {
+                        category == "Upcoming" -> "Scheduled"
+                        attempts.isNotEmpty() -> "Retake"
+                        else -> "Start"
+                    },
+                    enabled = canStart,
+                    onClick = onStartExam,
+                    modifier = Modifier.weight(1f)
+                )
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = palette.textMuted, fontSize = 12.sp)
-            }
-        }
+        dismissButton = null
     )
 }
 
 @Composable
-private fun ExamDetailChip(
+private fun ExamDetailStatCell(
     value: String,
     label: String,
-    accent: Color,
     modifier: Modifier = Modifier
 ) {
-    val palette = LocalAppPalette.current
+    val theme = LocalCourseTheme.current
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (palette.isDark) palette.background else Color(0xFFF2F2F7),
+        color = theme.neutrals.cellFill,
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = value,
-                fontFamily = PoppinsFontFamily,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = accent,
+                fontFamily = InterFontFamily,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = theme.neutrals.textPrimary,
                 maxLines = 1
             )
             Text(
                 text = label,
-                fontSize = 10.sp,
-                color = palette.textMuted,
+                fontFamily = InterFontFamily,
+                fontSize = 11.sp,
+                color = theme.neutrals.textSecondary,
                 maxLines = 1
             )
         }

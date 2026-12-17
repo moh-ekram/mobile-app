@@ -3,6 +3,9 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,13 +15,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -26,6 +34,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.EmeraldSuccess
@@ -46,6 +55,7 @@ fun LoginScreen(
     isLoading: Boolean = false,
     phoneVerificationId: String? = null,
     pendingPhoneNumber: String = "",
+    canDismiss: Boolean = false,
     onClearMessages: () -> Unit = {},
     onEmailLogin: (email: String, password: String, isSignUp: Boolean) -> Unit,
     onForgotPassword: (email: String) -> Unit = {},
@@ -55,11 +65,18 @@ fun LoginScreen(
     onResetPhoneStep: () -> Unit = {},
     onGoogleLogin: (activity: Activity?) -> Unit,
     onSkip: () -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAppPalette.current
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+
+    if (canDismiss && onBack != null) {
+        BackHandler(enabled = !isLoading) {
+            onBack()
+        }
+    }
 
     var authTab by remember { mutableStateOf("email") }
     var isSignUpMode by remember { mutableStateOf(false) }
@@ -84,8 +101,24 @@ fun LoginScreen(
                 .fillMaxWidth()
                 .widthIn(max = 440.dp)
                 .padding(top = 8.dp),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = if (canDismiss && onBack != null) Arrangement.SpaceBetween else Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            if (canDismiss && onBack != null) {
+                IconButton(
+                    onClick = onBack,
+                    enabled = !isLoading,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("login_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = palette.textPrimary
+                    )
+                }
+            }
             TextButton(
                 onClick = onSkip,
                 enabled = !isLoading,
@@ -94,7 +127,7 @@ fun LoginScreen(
                     .testTag("skip_login_button")
             ) {
                 Text(
-                    text = "Skip",
+                    text = if (canDismiss) "Continue as Guest" else "Skip",
                     fontFamily = PoppinsFontFamily,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -556,18 +589,17 @@ fun LoginScreen(
                 onClick = { onGoogleLogin(activity) },
                 enabled = !isLoading,
                 shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, palette.border),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = palette.surface,
+                    contentColor = palette.textPrimary
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
                     .testTag("google_login_button")
             ) {
-                Text(
-                    text = "G",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = IndigoPrimary
-                )
+                GoogleLogoBadge(size = 18.dp)
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = "Continue with Google",
@@ -620,6 +652,66 @@ private fun AuthMethodTab(
                 .width(36.dp)
                 .height(2.dp)
                 .background(if (selected) accentColor else Color.Transparent)
+        )
+    }
+}
+
+@Composable
+internal fun GoogleLogoBadge(
+    size: Dp = 18.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val strokeWidth = this.size.minDimension * 0.22f
+        val inset = strokeWidth / 2f
+        val arcSize = Size(this.size.width - strokeWidth, this.size.height - strokeWidth)
+        val topLeft = Offset(inset, inset)
+
+        // Google 4-color ring arcs
+        drawArc(
+            color = Color(0xFFEA4335),
+            startAngle = -145f,
+            sweepAngle = 100f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        drawArc(
+            color = Color(0xFFFBBC05),
+            startAngle = 145f,
+            sweepAngle = 70f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        drawArc(
+            color = Color(0xFF34A853),
+            startAngle = 35f,
+            sweepAngle = 110f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        drawArc(
+            color = Color(0xFF4285F4),
+            startAngle = -5f,
+            sweepAngle = 52f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+        )
+        // Crossbar of 'G'
+        val y = center.y
+        drawLine(
+            color = Color(0xFF4285F4),
+            start = Offset(center.x, y),
+            end = Offset(this.size.width - inset * 0.45f, y),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Butt
         )
     }
 }

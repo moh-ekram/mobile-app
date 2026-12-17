@@ -50,6 +50,7 @@ fun BookLibraryScreen(
     bookImportStatusText: String?,
     observeBookToc: (String) -> Flow<List<BookTocEntity>>,
     onRefreshCatalog: () -> Unit,
+    onOpenLogin: () -> Unit = {},
     onDownloadCatalogBook: (RemoteCatalogItem) -> Unit,
     onDownloadAllCatalogBooks: () -> Unit,
     onOpenReader: (bookId: String, pageNumber: Int?) -> Unit,
@@ -119,7 +120,7 @@ fun BookLibraryScreen(
                     IconButton(
                         onClick = {
                             showCatalogSheet = true
-                            if (catalogBooks.isEmpty() && isUserSignedIn) {
+                            if (catalogBooks.isEmpty()) {
                                 onRefreshCatalog()
                             }
                         },
@@ -244,7 +245,7 @@ fun BookLibraryScreen(
                             text = "Browse Catalog",
                             onClick = {
                                 showCatalogSheet = true
-                                if (catalogBooks.isEmpty() && isUserSignedIn) {
+                                if (catalogBooks.isEmpty()) {
                                     onRefreshCatalog()
                                 }
                             },
@@ -303,6 +304,10 @@ fun BookLibraryScreen(
             isUserSignedIn = isUserSignedIn,
             downloadingIds = downloadingBookFileIds,
             onRefresh = onRefreshCatalog,
+            onOpenLogin = {
+                showCatalogSheet = false
+                onOpenLogin()
+            },
             onDownloadSingle = onDownloadCatalogBook,
             onDownloadAll = onDownloadAllCatalogBooks,
             onDismiss = { showCatalogSheet = false }
@@ -498,20 +503,6 @@ private fun BookProfileSheet(
                         modifier = Modifier.padding(horizontal = AppSpacing.Sm, vertical = 2.dp)
                     )
                 }
-                val linkIds = remember(book.fileName, book.title) {
-                    com.example.data.search.BookSearchEngine.extractBookLinkIds(book)
-                }
-                linkIds.forEach { tag ->
-                    Surface(shape = AppShapes.Small, color = accent.copy(alpha = 0.12f)) {
-                        Text(
-                            text = "id-$tag",
-                            fontSize = AppTypeSize.Micro,
-                            fontWeight = FontWeight.SemiBold,
-                            color = accent,
-                            modifier = Modifier.padding(horizontal = AppSpacing.Sm, vertical = 2.dp)
-                        )
-                    }
-                }
             }
 
             if (book.description.isNotBlank()) {
@@ -706,6 +697,7 @@ private fun AdminBooksCatalogSheet(
     isUserSignedIn: Boolean,
     downloadingIds: Set<String>,
     onRefresh: () -> Unit,
+    onOpenLogin: () -> Unit = {},
     onDownloadSingle: (RemoteCatalogItem) -> Unit,
     onDownloadAll: () -> Unit,
     onDismiss: () -> Unit
@@ -724,7 +716,7 @@ private fun AdminBooksCatalogSheet(
         headerActions = {
             IconButton(
                 onClick = onRefresh,
-                enabled = !isRefreshing && isUserSignedIn,
+                enabled = !isRefreshing,
                 modifier = Modifier.size(AppSpacing.TouchMin)
             ) {
                 if (isRefreshing) {
@@ -756,7 +748,7 @@ private fun AdminBooksCatalogSheet(
                     fontWeight = FontWeight.Medium,
                     color = palette.textMuted
                 )
-                TextButton(onClick = onDownloadAll, enabled = isUserSignedIn) {
+                TextButton(onClick = onDownloadAll) {
                     Icon(
                         imageVector = Icons.Outlined.Download,
                         contentDescription = null,
@@ -775,33 +767,6 @@ private fun AdminBooksCatalogSheet(
         }
 
         when {
-            !isUserSignedIn -> {
-                Surface(
-                    shape = AppShapes.Medium,
-                    color = palette.background,
-                    shadowElevation = AppElevation.None,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(AppSpacing.Xl),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
-                    ) {
-                        Text(
-                            text = "Sign In Required",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = AppTypeSize.Body,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "Sign in with your account to view active Admin eBooks.",
-                            fontSize = AppTypeSize.Caption,
-                            color = palette.textMuted,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
             catalogLoadError != null && catalogBooks.isEmpty() -> {
                 Surface(
                     shape = AppShapes.Medium,
@@ -878,13 +843,21 @@ private fun AdminBooksCatalogSheet(
                 }
             }
             else -> {
+                val distinctCatalogItems = remember(catalogBooks) {
+                    catalogBooks.distinctBy { item ->
+                        item.driveFileId.takeIf { it.isNotBlank() }?.let { "drive:$it" }
+                            ?: com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(item.title)
+                                .takeIf { it.isNotBlank() }?.let { "title:$it" }
+                            ?: item.id
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)
                 ) {
-                    items(catalogBooks.distinctBy { it.id }, key = { it.id }) { item ->
+                    items(distinctCatalogItems, key = { it.id }) { item ->
                         val isDownloading = item.id in downloadingIds
                         val isSavedOffline = books.any { b ->
                             AdminVisibilityFilter.matchesCatalogItem(

@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.*
@@ -68,11 +69,17 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import coil.compose.AsyncImage
+import com.example.data.engine.ArticleMatchCacheEngine
+import com.example.data.engine.CachedArticleMatchData
+import com.example.data.engine.CachedTokenMatch
+import com.example.data.engine.VocabPlaceIndex
 import com.example.data.pdf.ArticleContentBlock
 import java.net.URI
 import org.json.JSONObject
 import org.json.JSONArray
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -88,18 +95,29 @@ fun ArticleReaderScreen(
     catalogLoadError: String? = null,
     isUserSignedIn: Boolean = false,
     onRefreshCatalog: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
     onDownloadCatalogArticle: (RemoteCatalogItem) -> Unit = {},
     onSelectArticle: (ArticleEntity?) -> Unit,
     onDeleteArticle: (String) -> Unit,
     onRateWord: (wordId: String, status: String) -> Unit,
     onSaveBookGroup: (title: String, subtitle: String, articleIds: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
     onDeleteBookGroup: (String) -> Unit = {},
+    onImportArticleFromLink: suspend (url: String, title: String, author: String) -> Result<List<ArticleEntity>> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Link import unavailable"))
+    },
+    onSavePastedArticle: suspend (rawText: String, title: String, author: String) -> Result<List<ArticleEntity>> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Text import unavailable"))
+    },
     onOpenCatalog: () -> Unit = {},
+    isImportingSharedArticle: Boolean = false,
+    pendingSharedArticleDraft: com.example.data.parser.SharedArticleDraft? = null,
+    onConsumePendingSharedArticleDraft: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showReaderSettingsDialog by remember { mutableStateOf(false) }
     var showCatalogDialog by remember { mutableStateOf(false) }
+    var showAddArticleDialog by remember { mutableStateOf(false) }
 
     BackHandler {
         if (activeArticle != null) {
@@ -129,9 +147,15 @@ fun ArticleReaderScreen(
                     },
                     actions = {
                         IconButton(
+                            onClick = { showAddArticleDialog = true },
+                            modifier = Modifier.testTag("articles_add_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Add Article", tint = IndigoPrimary)
+                        }
+                        IconButton(
                             onClick = {
                                 showCatalogDialog = true
-                                if (isUserSignedIn) onRefreshCatalog()
+                                onRefreshCatalog()
                             },
                             modifier = Modifier.testTag("articles_catalog_button")
                         ) {
@@ -161,16 +185,24 @@ fun ArticleReaderScreen(
             catalogLoadError = catalogLoadError,
             isUserSignedIn = isUserSignedIn,
             onRefreshCatalog = onRefreshCatalog,
+            onOpenLogin = onOpenLogin,
             onDownloadCatalogArticle = onDownloadCatalogArticle,
             onSelectArticle = onSelectArticle,
             onDeleteArticle = onDeleteArticle,
             onRateWord = onRateWord,
             onSaveBookGroup = onSaveBookGroup,
             onDeleteBookGroup = onDeleteBookGroup,
+            onImportArticleFromLink = onImportArticleFromLink,
+            onSavePastedArticle = onSavePastedArticle,
+            showAddArticleFromParent = showAddArticleDialog,
+            onDismissAddArticle = { showAddArticleDialog = false },
             showCatalogFromParent = showCatalogDialog,
             onDismissCatalog = { showCatalogDialog = false },
             showReaderSettingsFromParent = showReaderSettingsDialog,
             onDismissReaderSettings = { showReaderSettingsDialog = false },
+            isImportingSharedArticle = isImportingSharedArticle,
+            pendingSharedArticleDraft = pendingSharedArticleDraft,
+            onConsumePendingSharedArticleDraft = onConsumePendingSharedArticleDraft,
             showInlineSettingsButton = false,
             modifier = if (activeArticle == null) Modifier.padding(innerPadding) else Modifier.statusBarsPadding()
         )
@@ -191,23 +223,36 @@ fun ArticleReaderView(
     catalogLoadError: String? = null,
     isUserSignedIn: Boolean = false,
     onRefreshCatalog: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
     onDownloadCatalogArticle: (RemoteCatalogItem) -> Unit = {},
     onSelectArticle: (ArticleEntity?) -> Unit,
     onDeleteArticle: (String) -> Unit,
     onRateWord: (wordId: String, status: String) -> Unit,
     onSaveBookGroup: (title: String, subtitle: String, articleIds: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
     onDeleteBookGroup: (String) -> Unit = {},
+    onImportArticleFromLink: suspend (url: String, title: String, author: String) -> Result<List<ArticleEntity>> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Link import unavailable"))
+    },
+    onSavePastedArticle: suspend (rawText: String, title: String, author: String) -> Result<List<ArticleEntity>> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Text import unavailable"))
+    },
     onOpenCatalog: () -> Unit = {},
+    showAddArticleFromParent: Boolean = false,
+    onDismissAddArticle: () -> Unit = {},
     showCatalogFromParent: Boolean = false,
     onDismissCatalog: () -> Unit = {},
     showReaderSettingsFromParent: Boolean = false,
     onDismissReaderSettings: () -> Unit = {},
     showBookStudioFromParent: Boolean = false,
     onDismissBookStudio: () -> Unit = {},
+    isImportingSharedArticle: Boolean = false,
+    pendingSharedArticleDraft: com.example.data.parser.SharedArticleDraft? = null,
+    onConsumePendingSharedArticleDraft: () -> Unit = {},
     showInlineSettingsButton: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var showLocalAddArticleDialog by remember { mutableStateOf(false) }
     var showLocalCatalogDialog by remember { mutableStateOf(false) }
     var showLocalReaderSettings by remember { mutableStateOf(false) }
     var showCourseFilterDialog by remember { mutableStateOf(false) }
@@ -236,6 +281,7 @@ fun ArticleReaderView(
     var popupWordIndex by remember { mutableIntStateOf(0) }
     val selectedWordForDetails = matchedWordsForPopup.getOrNull(popupWordIndex)
 
+    val isAddArticleDialogVisible = showLocalAddArticleDialog || showAddArticleFromParent || pendingSharedArticleDraft != null
     val isCatalogDialogVisible = showLocalCatalogDialog || showCatalogFromParent
     val isReaderSettingsVisible = showLocalReaderSettings || showReaderSettingsFromParent
 
@@ -265,23 +311,35 @@ fun ArticleReaderView(
     }
     var showWordMatchFilterDialog by remember { mutableStateOf(false) }
 
-    // TTS engine for audio pronunciation
+    val cacheRootDir = remember(context) { ArticleMatchCacheEngine.cacheDir(context.filesDir) }
+    val currentArticle = activeArticle
+
+    // Defer TTS initialization until an article is actually opened so opening "Read Article" is instantaneous
     var tts: TextToSpeech? by remember { mutableStateOf(null) }
-    DisposableEffect(Unit) {
-        val engine = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                // Initialized
+    DisposableEffect(currentArticle != null) {
+        if (currentArticle == null) {
+            tts = null
+            onDispose {}
+        } else {
+            var disposed = false
+            var engine: TextToSpeech? = null
+            engine = TextToSpeech(context) { status ->
+                if (!disposed && status == TextToSpeech.SUCCESS) {
+                    engine?.language = Locale.US
+                    tts = engine
+                }
+            }
+            onDispose {
+                disposed = true
+                runCatching {
+                    engine?.stop()
+                    engine?.shutdown()
+                }
+                tts = null
+                isSpeaking = false
             }
         }
-        engine.language = Locale.US
-        tts = engine
-        onDispose {
-            engine.stop()
-            engine.shutdown()
-        }
     }
-
-    val currentArticle = activeArticle
 
     // Intercept back button when reading an article or dismiss popup if open
     LaunchedEffect(currentArticle?.id) {
@@ -301,92 +359,7 @@ fun ArticleReaderView(
         }
     }
 
-    fun getPlace1(w: VocabularyWordEntity): String {
-        if (!w.customPlacesJson.isNullOrBlank()) {
-            try {
-                val json = JSONObject(w.customPlacesJson)
-                val keys = json.keys()
-                val entries = mutableListOf<Pair<String, String>>()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = json.optString(k, "").trim()
-                    if (v.isNotBlank()) entries.add(k to v)
-                }
-                for ((k, v) in entries) {
-                    val kClean = k.lowercase().replace("_", "").replace(" ", "").replace("-", "")
-                    if (kClean == "place1" || kClean.startsWith("place1") || kClean == "word") {
-                        return v
-                    }
-                }
-                if (entries.isNotEmpty()) {
-                    return entries[0].second
-                }
-            } catch (_: Exception) {}
-        }
-        return w.word.trim()
-    }
-
-    fun getPlace2(w: VocabularyWordEntity): String {
-        if (!w.customPlacesJson.isNullOrBlank()) {
-            try {
-                val json = JSONObject(w.customPlacesJson)
-                val keys = json.keys()
-                val entries = mutableListOf<Pair<String, String>>()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = json.optString(k, "").trim()
-                    if (v.isNotBlank()) entries.add(k to v)
-                }
-                for ((k, v) in entries) {
-                    val kClean = k.lowercase().replace("_", "").replace(" ", "").replace("-", "")
-                    if (kClean == "place2" || kClean.startsWith("place2") ||
-                        kClean.contains("meaning") || kClean.contains("definition") || kClean.contains("translation")
-                    ) {
-                        return v
-                    }
-                }
-                if (entries.size >= 2) {
-                    return entries[1].second
-                }
-            } catch (_: Exception) {}
-        }
-        return w.meaning.trim()
-    }
-
-    fun getPlace3(w: VocabularyWordEntity): String {
-        if (!w.customPlacesJson.isNullOrBlank()) {
-            try {
-                val json = JSONObject(w.customPlacesJson)
-                val keys = json.keys()
-                val entries = mutableListOf<Pair<String, String>>()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = json.optString(k, "").trim()
-                    if (v.isNotBlank()) entries.add(k to v)
-                }
-                // 1. Explicit key: place3 or place 3
-                for ((k, v) in entries) {
-                    val kClean = k.lowercase().replace("_", "").replace(" ", "").replace("-", "")
-                    if (kClean == "place3" || kClean.startsWith("place3")) {
-                        return v
-                    }
-                }
-                // 2. Semantic key: synonym, example, sentence
-                for ((k, v) in entries) {
-                    val kLower = k.lowercase()
-                    if (kLower.contains("synonym") || kLower.contains("example") || kLower.contains("sentence")) {
-                        return v
-                    }
-                }
-                // 3. Positional fallback: 3rd column
-                if (entries.size >= 3) {
-                    return entries[2].second
-                }
-            } catch (_: Exception) {}
-        }
-        // Entity fields fallback
-        return (w.synonyms?.ifBlank { null } ?: w.example?.ifBlank { null } ?: w.extraMeaning ?: "").trim()
-    }
+    fun getPlace1(w: VocabularyWordEntity): String = ArticleMatchCacheEngine.extractWordPlaces(w).place1
 
     fun getPlaceLabelAndValue(w: VocabularyWordEntity, placeNumber: Int, course: CourseEntity?): Pair<String, String> {
         var courseHeaderLabel: String? = null
@@ -493,105 +466,42 @@ fun ArticleReaderView(
         return finalLabel to finalValue
     }
 
-    // Filter vocabulary words based on selected courses AND blocked words
-    val activeWords = remember(words, selectedCourseIds, blockedWordsSet) {
-        val courseFiltered = if (selectedCourseIds.isEmpty()) {
-            words
-        } else {
-            words.filter { selectedCourseIds.contains(it.courseId) }
-        }
-        courseFiltered.filter { w ->
-            val w1 = w.word.trim().lowercase(Locale.ROOT)
-            val p1 = getPlace1(w).trim().lowercase(Locale.ROOT)
-            val p2 = getPlace2(w).trim().lowercase(Locale.ROOT)
-            val p3 = getPlace3(w).trim().lowercase(Locale.ROOT)
-            !blockedWordsSet.contains(w1) && !blockedWordsSet.contains(p1) &&
-            !blockedWordsSet.contains(p2) && !blockedWordsSet.contains(p3)
+    val vocabSignature = remember(words, selectedCourseIds, blockedWordsSet) {
+        ArticleMatchCacheEngine.computeVocabSignature(words, selectedCourseIds, blockedWordsSet)
+    }
+
+    val vocabIndex by produceState<VocabPlaceIndex?>(
+        initialValue = remember(vocabSignature) {
+            ArticleMatchCacheEngine.peekVocabIndex(words, selectedCourseIds, blockedWordsSet)
+        },
+        key1 = vocabSignature
+    ) {
+        value = withContext(Dispatchers.Default) {
+            ArticleMatchCacheEngine.getOrBuildVocabIndex(words, selectedCourseIds, blockedWordsSet)
         }
     }
 
-    // Multi-map for Place1 (Word) - stores all matching words across selected courses
-    val place1MultiMap = remember(activeWords) {
-        val map = mutableMapOf<String, MutableList<VocabularyWordEntity>>()
-        activeWords.forEach { w ->
-            val wKey = w.word.trim().lowercase(Locale.ROOT)
-            if (wKey.isNotBlank()) {
-                val list = map.getOrPut(wKey) { mutableListOf() }
-                if (list.none { it.id == w.id }) list.add(w)
-            }
-            val p1 = getPlace1(w)
-            val p1Key = p1.trim().lowercase(Locale.ROOT)
-            if (p1Key.isNotBlank()) {
-                val list = map.getOrPut(p1Key) { mutableListOf() }
-                if (list.none { it.id == w.id }) list.add(w)
+    val place1MultiMap = vocabIndex?.place1MultiMap ?: emptyMap()
+    val place2MultiMap = vocabIndex?.place2MultiMap ?: emptyMap()
+    val place3MultiMap = vocabIndex?.place3MultiMap ?: emptyMap()
 
-                val parts = p1Key.split("[,;/]+".toRegex()).map { it.trim() }.filter { it.isNotBlank() }
-                parts.forEach { part ->
-                    val pList = map.getOrPut(part) { mutableListOf() }
-                    if (pList.none { it.id == w.id }) pList.add(w)
-                }
-            }
-        }
-        map
-    }
-
-    // Multi-map for Place2 (Meaning) - stores all matching words across selected courses
-    val place2MultiMap = remember(activeWords) {
-        val map = mutableMapOf<String, MutableList<VocabularyWordEntity>>()
-        activeWords.forEach { w ->
-            if (w.meaning.isNotBlank()) {
-                val trimmedMeaning = w.meaning.trim().lowercase(Locale.ROOT)
-                val list = map.getOrPut(trimmedMeaning) { mutableListOf() }
-                if (list.none { it.id == w.id }) list.add(w)
-
-                val parts = trimmedMeaning.split("[,;/|।]+".toRegex()).map { it.trim() }.filter { it.isNotBlank() }
-                parts.forEach { part ->
-                    val pList = map.getOrPut(part) { mutableListOf() }
-                    if (pList.none { it.id == w.id }) pList.add(w)
-                }
-            }
-            val p2 = getPlace2(w)
-            if (p2.isNotBlank()) {
-                val trimmedP2 = p2.trim().lowercase(Locale.ROOT)
-                val list = map.getOrPut(trimmedP2) { mutableListOf() }
-                if (list.none { it.id == w.id }) list.add(w)
-
-                val parts = trimmedP2.split("[,;/|।]+".toRegex()).map { it.trim() }.filter { it.isNotBlank() }
-                parts.forEach { part ->
-                    val pList = map.getOrPut(part) { mutableListOf() }
-                    if (pList.none { it.id == w.id }) pList.add(w)
-                }
+    // Background pre-warmer: precomputes list previews and caches recent articles offline off the UI thread
+    LaunchedEffect(articles, vocabIndex, readerMatchMode, readerMinWordLength) {
+        val idx = vocabIndex ?: return@LaunchedEffect
+        if (articles.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.Default) {
+            ArticleMatchCacheEngine.warmListMetas(articles)
+            val toWarm = articles.take(6)
+            for (art in toWarm) {
+                ArticleMatchCacheEngine.getOrComputeArticleMatchData(
+                    cacheRootDir = cacheRootDir,
+                    article = art,
+                    vocabIndex = idx,
+                    matchMode = readerMatchMode,
+                    minWordLength = readerMinWordLength
+                )
             }
         }
-        map
-    }
-
-    // Multi-map for Place3 (Synonyms / Example / Custom Place3) - stores all matching words across selected courses
-    val place3MultiMap = remember(activeWords) {
-        val map = mutableMapOf<String, MutableList<VocabularyWordEntity>>()
-        activeWords.forEach { w ->
-            val p3 = getPlace3(w)
-            if (p3.isNotBlank()) {
-                val trimmedP3 = p3.trim().lowercase(Locale.ROOT)
-                val list = map.getOrPut(trimmedP3) { mutableListOf() }
-                if (list.none { it.id == w.id }) list.add(w)
-
-                val parts = trimmedP3.split("[,;/|।]+".toRegex()).map { it.trim() }.filter { it.isNotBlank() }
-                parts.forEach { part ->
-                    val pList = map.getOrPut(part) { mutableListOf() }
-                    if (pList.none { it.id == w.id }) pList.add(w)
-                }
-            }
-            if (!w.synonyms.isNullOrBlank()) {
-                val synTrimmed = w.synonyms.trim().lowercase(Locale.ROOT)
-                val synParts = synTrimmed.split("[,;/|।]+".toRegex()).map { it.trim() }.filter { it.isNotBlank() }
-                synParts.forEach { part ->
-                    val pList = map.getOrPut(part) { mutableListOf() }
-                    if (pList.none { it.id == w.id }) pList.add(w)
-                }
-            }
-        }
-        map
     }
 
     Column(
@@ -600,6 +510,47 @@ fun ArticleReaderView(
             .background(SlateBg)
     ) {
         if (currentArticle == null) {
+            if (isImportingSharedArticle) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = IndigoPrimary.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, IndigoPrimary.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = IndigoPrimary
+                            )
+                            Text(
+                                text = "Importing shared article...",
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = IndigoPrimary
+                            )
+                        }
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = IndigoPrimary,
+                            trackColor = IndigoPrimary.copy(alpha = 0.16f)
+                        )
+                    }
+                }
+            }
             // LIST VIEW: Active Admin Articles Catalog & Offline Library
             if (articles.isEmpty()) {
                 Box(
@@ -647,7 +598,7 @@ fun ArticleReaderView(
                             )
 
                             Text(
-                                text = "Browse active Admin articles to download and read offline with vocabulary highlights.",
+                                text = "Add an article from a web/Google Doc link or pasted text, or browse active Admin articles for offline reading.",
                                 fontFamily = PoppinsFontFamily,
                                 fontSize = 13.sp,
                                 color = SlateMuted,
@@ -655,17 +606,33 @@ fun ArticleReaderView(
                             )
 
                             Button(
-                                onClick = {
-                                    showLocalCatalogDialog = true
-                                    if (isUserSignedIn) onRefreshCatalog()
-                                },
+                                onClick = { showLocalAddArticleDialog = true },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                modifier = Modifier.testTag("browse_articles_catalog_button")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("empty_add_article_button")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Add Article (Link / Paste)", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    showLocalCatalogDialog = true
+                                    onRefreshCatalog()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, IndigoPrimary.copy(alpha = 0.4f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = IndigoPrimary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("browse_articles_catalog_button")
                             ) {
                                 Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Browse Catalog", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.SemiBold)
+                                Text("Browse Admin Catalog", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -762,11 +729,39 @@ fun ArticleReaderView(
                                 }
                             }
 
-                            // Right: Browse Catalog chip + optional Settings button
+                            // Right: Add Article + Browse Catalog chip + optional Settings button
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Surface(
+                                    color = IndigoPrimary,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .clickable { showLocalAddArticleDialog = true }
+                                        .testTag("inline_add_article_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Add,
+                                            contentDescription = "Add Article",
+                                            modifier = Modifier.size(14.dp),
+                                            tint = Color.White
+                                        )
+                                        Text(
+                                            text = "Add",
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+
                                 Surface(
                                     color = IndigoLight,
                                     shape = RoundedCornerShape(8.dp),
@@ -774,7 +769,7 @@ fun ArticleReaderView(
                                     modifier = Modifier
                                         .clickable {
                                             showLocalCatalogDialog = true
-                                            if (isUserSignedIn) onRefreshCatalog()
+                                            onRefreshCatalog()
                                         }
                                         .testTag("inline_articles_catalog_button")
                                 ) {
@@ -827,17 +822,12 @@ fun ArticleReaderView(
 
                     items(articles, key = { it.id }) { art ->
                         val isSelectedForBook = art.id in selectedBookArticleIds
-                        val cleanPreview = remember(art.content) {
-                            ArticleRichContentParser.toCleanReaderText(art.content)
-                                .take(140)
-                                .replace("\n", " ")
+                        val listMeta = remember(art.id, art.content.hashCode(), art.websiteName, art.publishedDate, art.sourceUrl) {
+                            ArticleMatchCacheEngine.getOrComputeListMeta(art)
                         }
-                        val websiteDisplay = remember(art) {
-                            ArticleRichContentParser.deriveWebsiteName(art)
-                        }
-                        val dateDisplay = remember(art) {
-                            ArticleRichContentParser.derivePublishedDate(art)
-                        }
+                        val cleanPreview = listMeta.cleanPreview
+                        val websiteDisplay = listMeta.websiteDisplay
+                        val dateDisplay = listMeta.dateDisplay
 
                         val dismissState = rememberSwipeToDismissBoxState(
                             confirmValueChange = { value ->
@@ -1138,6 +1128,7 @@ fun ArticleReaderView(
 
                                     Button(
                                         onClick = {
+                                            ArticleMatchCacheEngine.evictArticleCache(cacheRootDir, artToDelete.id)
                                             onDeleteArticle(artToDelete.id)
                                             articlePendingDelete = null
                                         },
@@ -1172,18 +1163,11 @@ fun ArticleReaderView(
                 else -> TinosFontFamily
             }
 
-            val readableContent = remember(currentArticle.content) {
-                ArticleRichContentParser.toCleanReaderText(currentArticle.content)
+            val listMeta = remember(currentArticle.id, currentArticle.content.hashCode()) {
+                ArticleMatchCacheEngine.getOrComputeListMeta(currentArticle)
             }
-            val parsedBlocks = remember(currentArticle.content) {
-                ArticleRichContentParser.parseBlocks(currentArticle.content)
-            }
-            val websiteDisplay = remember(currentArticle) {
-                ArticleRichContentParser.deriveWebsiteName(currentArticle)
-            }
-            val dateDisplay = remember(currentArticle) {
-                ArticleRichContentParser.derivePublishedDate(currentArticle)
-            }
+            val websiteDisplay = listMeta.websiteDisplay
+            val dateDisplay = listMeta.dateDisplay
             val authorDisplay = remember(currentArticle.author) {
                 currentArticle.author.trim().takeIf {
                     it.isNotBlank() && !it.equals("Anonymous Author", ignoreCase = true)
@@ -1195,6 +1179,44 @@ fun ArticleReaderView(
                     if (!host.isNullOrBlank()) "https://www.google.com/s2/favicons?domain=$host&sz=64" else ""
                 }
             }
+
+            val isExtraBold = (readerHighlightBold == "extra_bold")
+            val cachedMatchData by produceState<CachedArticleMatchData?>(
+                initialValue = remember(currentArticle.id, currentArticle.content.hashCode(), vocabIndex?.signature, readerMatchMode, readerMinWordLength) {
+                    vocabIndex?.let { idx ->
+                        ArticleMatchCacheEngine.getCachedFromMemoryOnly(
+                            article = currentArticle,
+                            vocabSignature = idx.signature,
+                            matchMode = readerMatchMode,
+                            minWordLength = readerMinWordLength
+                        )
+                    }
+                },
+                key1 = currentArticle.id,
+                key2 = currentArticle.content.hashCode(),
+                key3 = Triple(vocabIndex?.signature, readerMatchMode, readerMinWordLength)
+            ) {
+                val idx = vocabIndex ?: return@produceState
+                value = withContext(Dispatchers.IO) {
+                    ArticleMatchCacheEngine.getOrComputeArticleMatchData(
+                        cacheRootDir = cacheRootDir,
+                        article = currentArticle,
+                        vocabIndex = idx,
+                        matchMode = readerMatchMode,
+                        minWordLength = readerMinWordLength
+                    )
+                }
+            }
+
+            val parsedBlocks = cachedMatchData?.parsedBlocks ?: remember(currentArticle.id, currentArticle.content.hashCode()) {
+                ArticleRichContentParser.parseBlocks(currentArticle.content)
+            }
+            val readableContent = cachedMatchData?.readableContent ?: remember(parsedBlocks) {
+                ArticleMatchCacheEngine.toCleanReaderTextFromBlocks(parsedBlocks, currentArticle.content)
+            }
+            val wordCount = cachedMatchData?.wordCount ?: listMeta.wordCount
+            val estReadingMinutes = (wordCount / 180).coerceAtLeast(1)
+
             val blockImageUrls = remember(parsedBlocks) {
                 parsedBlocks.filterIsInstance<ArticleContentBlock.ImageBlock>().map { it.url }.toSet()
             }
@@ -1202,75 +1224,73 @@ fun ArticleReaderView(
                 currentArticle.coverImageUrl.takeIf { it.isNotBlank() && it !in blockImageUrls }
             }
 
-            val wordCount = remember(readableContent) {
-                readableContent.split(Regex("""\s+""")).count { it.isNotBlank() }
-            }
-            val estReadingMinutes = (wordCount / 180).coerceAtLeast(1)
-            val isExtraBold = (readerHighlightBold == "extra_bold")
-
-            val tokenToWordsMap = remember(currentArticle.id, currentArticle.content, place1MultiMap, place2MultiMap, place3MultiMap, readerMatchMode, readerMinWordLength) {
-                mutableMapOf<String, List<VocabularyWordEntity>>()
-            }
-
-            val renderedBlocks = remember(
-                parsedBlocks,
-                place1MultiMap,
-                place2MultiMap,
-                place3MultiMap,
+            val renderStyleKey = remember(
+                currentArticle.id,
+                cachedMatchData?.contentHash,
+                cachedMatchData?.vocabSignature,
                 readerMatchMode,
                 readerMinWordLength,
                 isExtraBold,
                 isReaderNightMode,
-                selectedLatinFont
+                readerFontFamily
             ) {
-                tokenToWordsMap.clear()
-                val seenKeys = mutableSetOf<String>()
-                fun highlightCell(raw: String, weight: FontWeight) = buildPlaceHighlightedAnnotatedString(
-                    content = raw,
-                    place1MultiMap = place1MultiMap,
-                    place2MultiMap = place2MultiMap,
-                    place3MultiMap = place3MultiMap,
-                    matchMode = readerMatchMode,
-                    minWordLengthSetting = readerMinWordLength,
-                    isExtraBold = isExtraBold,
-                    isNightMode = isReaderNightMode,
-                    latinFontFamily = selectedLatinFont,
-                    baseFontWeight = weight,
-                    seenKeys = seenKeys,
-                    parseInlineLinks = true,
-                    tokenToWordsMap = tokenToWordsMap
-                )
+                "${currentArticle.id}|${cachedMatchData?.contentHash}|${cachedMatchData?.vocabSignature}|$readerMatchMode|$readerMinWordLength|$isExtraBold|$isReaderNightMode|$readerFontFamily"
+            }
 
-                parsedBlocks.map { block ->
-                    when (block) {
-                        is ArticleContentBlock.Heading -> RenderedReaderBlock(
-                            block = block,
-                            text = highlightCell(block.text, FontWeight.Bold)
-                        )
-                        is ArticleContentBlock.BulletItem -> RenderedReaderBlock(
-                            block = block,
-                            text = highlightCell(block.text, FontWeight.Normal)
-                        )
-                        is ArticleContentBlock.Blockquote -> RenderedReaderBlock(
-                            block = block,
-                            text = highlightCell(block.text, FontWeight.Normal)
-                        )
-                        is ArticleContentBlock.Paragraph -> RenderedReaderBlock(
-                            block = block,
-                            text = highlightCell(block.text, FontWeight.Normal)
-                        )
-                        is ArticleContentBlock.TableBlock -> RenderedReaderBlock(
-                            block = block,
-                            tableHeaders = block.headers.map { highlightCell(it, FontWeight.Bold) },
-                            tableRows = block.rows.map { row ->
-                                row.map { cell -> highlightCell(cell, FontWeight.Normal) }
+            val renderedBundle by produceState<RenderedArticleBundle?>(
+                initialValue = remember(renderStyleKey) {
+                    RenderedArticleUiCache.get(renderStyleKey)
+                        ?: cachedMatchData?.let { data ->
+                            vocabIndex?.let { idx ->
+                                buildRenderedArticleBundleFromCache(
+                                    blocks = data.parsedBlocks,
+                                    matchedTokens = data.matchedTokens,
+                                    vocabIndex = idx,
+                                    isExtraBold = isExtraBold,
+                                    isNightMode = isReaderNightMode,
+                                    latinFontFamily = selectedLatinFont
+                                ).also { RenderedArticleUiCache.put(renderStyleKey, it) }
                             }
+                        }
+                },
+                key1 = renderStyleKey,
+                key2 = cachedMatchData,
+                key3 = vocabIndex
+            ) {
+                RenderedArticleUiCache.get(renderStyleKey)?.let {
+                    value = it
+                    return@produceState
+                }
+                val data = cachedMatchData
+                val idx = vocabIndex
+                val built = withContext(Dispatchers.Default) {
+                    if (data != null && idx != null) {
+                        buildRenderedArticleBundleFromCache(
+                            blocks = data.parsedBlocks,
+                            matchedTokens = data.matchedTokens,
+                            vocabIndex = idx,
+                            isExtraBold = isExtraBold,
+                            isNightMode = isReaderNightMode,
+                            latinFontFamily = selectedLatinFont
                         )
-                        is ArticleContentBlock.ImageBlock,
-                        is ArticleContentBlock.CodeBlock,
-                        is ArticleContentBlock.DividerBlock -> RenderedReaderBlock(block = block)
+                    } else {
+                        buildPlainArticleBundle(
+                            blocks = parsedBlocks,
+                            isNightMode = isReaderNightMode,
+                            latinFontFamily = selectedLatinFont
+                        )
                     }
                 }
+                if (data != null && idx != null) {
+                    RenderedArticleUiCache.put(renderStyleKey, built)
+                }
+                value = built
+            }
+
+            val renderedBlocks = renderedBundle?.blocks ?: emptyList()
+            val tokenToWordsMap = renderedBundle?.tokenToWordsMap ?: emptyMap()
+            val articleListState = remember(currentArticle.id) {
+                androidx.compose.foundation.lazy.LazyListState()
             }
 
             fun handleRichTextTap(annotated: AnnotatedString, offset: Int) {
@@ -1510,6 +1530,7 @@ fun ArticleReaderView(
 
                             // Scrollable Rich Article Content
                             LazyColumn(
+                                state = articleListState,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth(),
@@ -1618,19 +1639,21 @@ fun ArticleReaderView(
                                 // Rich Structured Blocks (Headings, Images, Blockquotes, Bullets, Paragraphs)
                                 if (renderedBlocks.isEmpty()) {
                                     item(key = "empty_fallback") {
-                                        val fallbackAnnotated = buildPlaceHighlightedAnnotatedString(
-                                            content = readableContent,
-                                            place1MultiMap = place1MultiMap,
-                                            place2MultiMap = place2MultiMap,
-                                            place3MultiMap = place3MultiMap,
-                                            matchMode = readerMatchMode,
-                                            minWordLengthSetting = readerMinWordLength,
-                                            isExtraBold = isExtraBold,
-                                            isNightMode = isReaderNightMode,
-                                            latinFontFamily = selectedLatinFont,
-                                            parseInlineLinks = false,
-                                            tokenToWordsMap = tokenToWordsMap
-                                        )
+                                        val fallbackAnnotated = remember(readableContent, vocabIndex, readerMatchMode, readerMinWordLength, isExtraBold, isReaderNightMode, selectedLatinFont) {
+                                            buildPlaceHighlightedAnnotatedString(
+                                                content = readableContent,
+                                                place1MultiMap = place1MultiMap,
+                                                place2MultiMap = place2MultiMap,
+                                                place3MultiMap = place3MultiMap,
+                                                matchMode = readerMatchMode,
+                                                minWordLengthSetting = readerMinWordLength,
+                                                isExtraBold = isExtraBold,
+                                                isNightMode = isReaderNightMode,
+                                                latinFontFamily = selectedLatinFont,
+                                                parseInlineLinks = false,
+                                                tokenToWordsMap = mutableMapOf()
+                                            )
+                                        }
                                         ClickableText(
                                             text = fallbackAnnotated,
                                             style = TextStyle(
@@ -1647,7 +1670,7 @@ fun ArticleReaderView(
                                 } else {
                                     items(
                                         count = renderedBlocks.size,
-                                        key = { idx -> "block_$idx" }
+                                        key = { idx -> "${currentArticle.id}_block_$idx" }
                                     ) { idx ->
                                         val item = renderedBlocks[idx]
                                         val block = item.block
@@ -2168,6 +2191,21 @@ fun ArticleReaderView(
         }
     }
 
+    if (isAddArticleDialogVisible) {
+        AddArticleDialog(
+            initialDraft = pendingSharedArticleDraft,
+            onImportFromLink = onImportArticleFromLink,
+            onSavePastedText = onSavePastedArticle,
+            onDismiss = {
+                showLocalAddArticleDialog = false
+                onDismissAddArticle()
+                if (pendingSharedArticleDraft != null) {
+                    onConsumePendingSharedArticleDraft()
+                }
+            }
+        )
+    }
+
     if (isCatalogDialogVisible) {
         AdminArticlesCatalogDialog(
             catalogArticles = catalogArticles,
@@ -2177,6 +2215,11 @@ fun ArticleReaderView(
             catalogLoadError = catalogLoadError,
             isUserSignedIn = isUserSignedIn,
             onRefresh = onRefreshCatalog,
+            onOpenLogin = {
+                showLocalCatalogDialog = false
+                onDismissCatalog()
+                onOpenLogin()
+            },
             onDownload = onDownloadCatalogArticle,
             onDismiss = {
                 showLocalCatalogDialog = false
@@ -2359,7 +2402,10 @@ fun ArticleReaderView(
                                 tts?.stop()
                                 isSpeaking = false
                             } else {
-                                tts?.speak(currentArticle.content, TextToSpeech.QUEUE_FLUSH, null, "article_tts")
+                                val cleanSpeech = ArticleMatchCacheEngine.getOrComputeListMeta(currentArticle).let {
+                                    ArticleRichContentParser.toCleanReaderText(currentArticle.content)
+                                }
+                                tts?.speak(cleanSpeech.ifBlank { currentArticle.content }, TextToSpeech.QUEUE_FLUSH, null, "article_tts")
                                 isSpeaking = true
                             }
                         },
@@ -2680,7 +2726,7 @@ fun ArticleReaderView(
                 showLocalReaderSettings = false
                 onDismissReaderSettings()
                 showLocalCatalogDialog = true
-                if (isUserSignedIn) onRefreshCatalog()
+                onRefreshCatalog()
             },
             onToggleSelectionMode = {
                 showLocalReaderSettings = false
@@ -2981,6 +3027,173 @@ private data class RenderedReaderBlock(
     val tableHeaders: List<AnnotatedString> = emptyList(),
     val tableRows: List<List<AnnotatedString>> = emptyList()
 )
+
+private data class RenderedArticleBundle(
+    val blocks: List<RenderedReaderBlock>,
+    val tokenToWordsMap: Map<String, List<VocabularyWordEntity>>
+)
+
+private object RenderedArticleUiCache {
+    private val map = object : LinkedHashMap<String, RenderedArticleBundle>(20, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RenderedArticleBundle>?): Boolean =
+            size > 16
+    }
+
+    @Synchronized
+    fun get(key: String): RenderedArticleBundle? = map[key]
+
+    @Synchronized
+    fun put(key: String, bundle: RenderedArticleBundle) {
+        map[key] = bundle
+    }
+}
+
+private val readerTokenSplitRegex = Regex("""[\w\u0980-\u09FF]+|[^\w\s\u0980-\u09FF]+|\s+""")
+
+private fun buildPlainArticleBundle(
+    blocks: List<ArticleContentBlock>,
+    isNightMode: Boolean,
+    latinFontFamily: FontFamily
+): RenderedArticleBundle {
+    return buildRenderedArticleBundleFromCache(
+        blocks = blocks,
+        matchedTokens = emptyMap(),
+        vocabIndex = null,
+        isExtraBold = false,
+        isNightMode = isNightMode,
+        latinFontFamily = latinFontFamily
+    )
+}
+
+private fun buildRenderedArticleBundleFromCache(
+    blocks: List<ArticleContentBlock>,
+    matchedTokens: Map<String, CachedTokenMatch>,
+    vocabIndex: VocabPlaceIndex?,
+    isExtraBold: Boolean,
+    isNightMode: Boolean,
+    latinFontFamily: FontFamily
+): RenderedArticleBundle {
+    val seenKeys = HashSet<String>()
+    val tokenToWordsMap = HashMap<String, List<VocabularyWordEntity>>(matchedTokens.size.coerceAtLeast(8))
+    val targetWeight = if (isExtraBold) FontWeight.Black else FontWeight.ExtraBold
+    val place1Color = if (isNightMode) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+    val place2Color = if (isNightMode) Color(0xFF34D399) else Color(0xFF047857)
+    val place3Color = if (isNightMode) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val linkColor = if (isNightMode) Color(0xFF60A5FA) else Color(0xFF2563EB)
+    val codeBg = if (isNightMode) Color(0xFF1E293B) else Color(0xFFF1F5F9)
+
+    fun renderText(raw: String, baseFontWeight: FontWeight): AnnotatedString {
+        val segments = ArticleRichContentParser.parseInlineSegments(raw)
+        return buildAnnotatedString {
+            for (seg in segments) {
+                val isLink = seg.url != null
+                val segWeight = if (seg.isBold) FontWeight.Bold else baseFontWeight
+                val segStyle = if (seg.isItalic) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal
+                val segDecoration = when {
+                    isLink && seg.isStrikethrough -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                    isLink -> TextDecoration.Underline
+                    seg.isStrikethrough -> TextDecoration.LineThrough
+                    else -> TextDecoration.None
+                }
+                if (isLink) {
+                    pushStringAnnotation(tag = "LINK_URL", annotation = seg.url!!)
+                }
+
+                for (m in readerTokenSplitRegex.findAll(seg.text)) {
+                    val token = m.value
+                    val cleanToken = token.trim().lowercase(Locale.ROOT)
+                    val cachedMatch = if (cleanToken.isNotEmpty()) matchedTokens[cleanToken] else null
+                    val resolvedWords = if (cachedMatch != null && vocabIndex != null && !seenKeys.contains(cleanToken)) {
+                        vocabIndex.resolveWordIds(cachedMatch.wordIds)
+                    } else emptyList()
+
+                    if (cachedMatch != null && resolvedWords.isNotEmpty() && seenKeys.add(cleanToken)) {
+                        tokenToWordsMap[cleanToken] = resolvedWords
+                        val isBengali = isBengaliText(token)
+                        val highlightColor = when (cachedMatch.place) {
+                            1 -> place1Color
+                            2 -> place2Color
+                            else -> place3Color
+                        }
+                        pushStringAnnotation(tag = "VOCAB_MATCH", annotation = cleanToken)
+                        withStyle(
+                            SpanStyle(
+                                color = highlightColor,
+                                fontWeight = targetWeight,
+                                fontStyle = segStyle,
+                                background = if (seg.isCode) codeBg else Color.Unspecified,
+                                fontFamily = when {
+                                    seg.isCode && !isBengali -> FontFamily.Monospace
+                                    isBengali -> AikyaFontFamily
+                                    else -> latinFontFamily
+                                },
+                                textDecoration = segDecoration,
+                                fontSynthesis = FontSynthesis.All
+                            )
+                        ) {
+                            append(token)
+                        }
+                        pop()
+                    } else {
+                        val isBengali = isBengaliText(token)
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = when {
+                                    seg.isCode && !isBengali -> FontFamily.Monospace
+                                    isBengali -> AikyaFontFamily
+                                    else -> latinFontFamily
+                                },
+                                fontWeight = segWeight,
+                                fontStyle = segStyle,
+                                background = if (seg.isCode) codeBg else Color.Unspecified,
+                                color = if (isLink) linkColor else Color.Unspecified,
+                                textDecoration = segDecoration
+                            )
+                        ) {
+                            append(token)
+                        }
+                    }
+                }
+
+                if (isLink) {
+                    pop()
+                }
+            }
+        }
+    }
+
+    val rendered = blocks.map { block ->
+        when (block) {
+            is ArticleContentBlock.Heading -> RenderedReaderBlock(
+                block = block,
+                text = renderText(block.text, FontWeight.Bold)
+            )
+            is ArticleContentBlock.BulletItem -> RenderedReaderBlock(
+                block = block,
+                text = renderText(block.text, FontWeight.Normal)
+            )
+            is ArticleContentBlock.Blockquote -> RenderedReaderBlock(
+                block = block,
+                text = renderText(block.text, FontWeight.Normal)
+            )
+            is ArticleContentBlock.Paragraph -> RenderedReaderBlock(
+                block = block,
+                text = renderText(block.text, FontWeight.Normal)
+            )
+            is ArticleContentBlock.TableBlock -> RenderedReaderBlock(
+                block = block,
+                tableHeaders = block.headers.map { renderText(it, FontWeight.Bold) },
+                tableRows = block.rows.map { row ->
+                    row.map { cell -> renderText(cell, FontWeight.Normal) }
+                }
+            )
+            is ArticleContentBlock.ImageBlock,
+            is ArticleContentBlock.CodeBlock,
+            is ArticleContentBlock.DividerBlock -> RenderedReaderBlock(block = block)
+        }
+    }
+    return RenderedArticleBundle(blocks = rendered, tokenToWordsMap = tokenToWordsMap)
+}
 
 @Composable
 private fun ArticleReaderTableCard(
@@ -4256,6 +4469,7 @@ fun AdminArticlesCatalogDialog(
     catalogLoadError: String?,
     isUserSignedIn: Boolean,
     onRefresh: () -> Unit,
+    onOpenLogin: () -> Unit = {},
     onDownload: (RemoteCatalogItem) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -4350,3 +4564,463 @@ fun AdminArticlesCatalogDialog(
         }
     )
 }
+
+@Composable
+private fun AddArticleDialog(
+    initialDraft: com.example.data.parser.SharedArticleDraft? = null,
+    onImportFromLink: suspend (url: String, title: String, author: String) -> Result<List<ArticleEntity>>,
+    onSavePastedText: suspend (rawText: String, title: String, author: String) -> Result<List<ArticleEntity>>,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalAppPalette.current
+    val accent = appAccentColor(palette.isDark)
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+
+    var selectedTab by remember(initialDraft) {
+        mutableIntStateOf(
+            when {
+                initialDraft == null -> 0
+                initialDraft.isUrlShare -> 0
+                else -> 1
+            }
+        )
+    } // 0 = From Link, 1 = Paste Text
+    var linkUrl by remember(initialDraft) {
+        mutableStateOf(if (initialDraft?.isUrlShare == true) initialDraft.url else "")
+    }
+    var linkTitle by remember(initialDraft) {
+        mutableStateOf(if (initialDraft?.isUrlShare == true) initialDraft.suggestedTitle else "")
+    }
+    var linkAuthor by remember { mutableStateOf("") }
+
+    var pasteTitle by remember(initialDraft) {
+        mutableStateOf(if (initialDraft != null && !initialDraft.isUrlShare) initialDraft.suggestedTitle else "")
+    }
+    var pasteAuthor by remember { mutableStateOf("") }
+    var pasteContent by remember(initialDraft) {
+        mutableStateOf(if (initialDraft != null && !initialDraft.isUrlShare) initialDraft.rawText else "")
+    }
+
+    var isSubmitting by remember { mutableStateOf(false) }
+    var errorMessage by remember(initialDraft) { mutableStateOf(initialDraft?.errorMessage) }
+
+    val detectedBatchCount = remember(pasteContent, selectedTab) {
+        if (selectedTab != 1 || pasteContent.isBlank()) 0
+        else ArticleParser.parseArticles(pasteContent).size
+    }
+
+    Dialog(
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 20.dp)
+                .widthIn(max = 440.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = palette.surface,
+            shadowElevation = 16.dp,
+            border = BorderStroke(1.dp, palette.border.copy(alpha = 0.6f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Add Article",
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = "Import from link or paste text",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 11.5.sp,
+                                color = palette.textMuted
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { if (!isSubmitting) onDismiss() },
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(palette.background)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                // Segmented Mode Selector (From Link vs Paste Text)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.background)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        Triple(0, "From Link", Icons.Default.Link),
+                        Triple(1, "Paste Text", Icons.Default.ContentPaste)
+                    ).forEach { (idx, label, icon) ->
+                        val isSelected = selectedTab == idx
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (isSelected) accent else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 42.dp)
+                                .clickable(enabled = !isSubmitting) {
+                                    selectedTab = idx
+                                    errorMessage = null
+                                }
+                                .testTag(if (idx == 0) "add_article_tab_link" else "add_article_tab_paste")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (isSelected) Color.White else palette.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = label,
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isSelected) Color.White else palette.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (selectedTab == 0) {
+                    // FROM LINK TAB
+                    OutlinedTextField(
+                        value = linkUrl,
+                        onValueChange = {
+                            linkUrl = it
+                            errorMessage = null
+                        },
+                        label = { Text("Article or Google Doc URL", fontSize = 12.sp) },
+                        placeholder = { Text("https://... or Google Doc link", fontSize = 12.sp) },
+                        singleLine = true,
+                        enabled = !isSubmitting,
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (linkUrl.isNotBlank()) {
+                                    IconButton(
+                                        onClick = { linkUrl = "" },
+                                        enabled = !isSubmitting
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Clear,
+                                            contentDescription = "Clear URL",
+                                            tint = palette.textMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val clipText = clipboard.getText()?.text?.trim().orEmpty()
+                                        if (clipText.isNotBlank()) {
+                                            linkUrl = clipText
+                                            errorMessage = null
+                                        }
+                                    },
+                                    enabled = !isSubmitting
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentPaste,
+                                        contentDescription = "Paste Link",
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_article_url_input")
+                    )
+
+                    Text(
+                        text = "Supports news/blog web links and public Google Docs links.",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 11.sp,
+                        color = palette.textMuted
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = linkTitle,
+                            onValueChange = { linkTitle = it },
+                            label = { Text("Title (optional)", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = linkAuthor,
+                            onValueChange = { linkAuthor = it },
+                            label = { Text("Author (optional)", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    // PASTE TEXT TAB
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = pasteTitle,
+                            onValueChange = { pasteTitle = it },
+                            label = { Text("Title (optional)", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("add_article_paste_title_input")
+                        )
+                        OutlinedTextField(
+                            value = pasteAuthor,
+                            onValueChange = { pasteAuthor = it },
+                            label = { Text("Author (optional)", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Article Content",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                        TextButton(
+                            onClick = {
+                                val clipText = clipboard.getText()?.text.orEmpty()
+                                if (clipText.isNotBlank()) {
+                                    pasteContent = clipText
+                                    errorMessage = null
+                                }
+                            },
+                            enabled = !isSubmitting,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.ContentPaste,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Paste",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accent
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = pasteContent,
+                        onValueChange = {
+                            pasteContent = it
+                            errorMessage = null
+                        },
+                        placeholder = {
+                            Text(
+                                text = "Paste your article text here...\nTip: Separate multiple articles with --- or use # Title",
+                                fontSize = 12.sp
+                            )
+                        },
+                        minLines = 5,
+                        maxLines = 9,
+                        enabled = !isSubmitting,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_article_paste_content_input")
+                    )
+
+                    if (pasteContent.isNotBlank()) {
+                        val wordCount = remember(pasteContent) {
+                            pasteContent.trim().split(Regex("""\s+""")).count { it.isNotBlank() }
+                        }
+                        val infoText = if (detectedBatchCount > 1) {
+                            "$detectedBatchCount articles detected • $wordCount words"
+                        } else {
+                            "$wordCount words"
+                        }
+                        Text(
+                            text = infoText,
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 11.sp,
+                            color = if (detectedBatchCount > 1) accent else palette.textMuted
+                        )
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = RoseError.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorMessage!!,
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 12.sp,
+                            color = RoseError,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !isSubmitting,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier
+                            .weight(0.8f)
+                            .height(48.dp)
+                    ) {
+                        Text("Cancel", fontFamily = PoppinsFontFamily, fontSize = 13.sp, color = palette.textMuted)
+                    }
+
+                    Button(
+                        onClick = {
+                            errorMessage = null
+                            isSubmitting = true
+                            scope.launch {
+                                val res = if (selectedTab == 0) {
+                                    onImportFromLink(linkUrl, linkTitle, linkAuthor)
+                                } else {
+                                    onSavePastedText(pasteContent, pasteTitle, pasteAuthor)
+                                }
+                                isSubmitting = false
+                                res.onSuccess {
+                                    onDismiss()
+                                }.onFailure { err ->
+                                    errorMessage = err.message ?: "Failed to add article."
+                                }
+                            }
+                        },
+                        enabled = !isSubmitting && (
+                            (selectedTab == 0 && linkUrl.isNotBlank()) ||
+                                (selectedTab == 1 && pasteContent.isNotBlank())
+                            ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .height(48.dp)
+                            .testTag("add_article_submit_button")
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (selectedTab == 0) "Importing..." else "Saving...",
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = Color.White
+                            )
+                        } else {
+                            Text(
+                                text = when {
+                                    selectedTab == 0 -> "Import Article"
+                                    detectedBatchCount > 1 -> "Save $detectedBatchCount Articles"
+                                    else -> "Save Article"
+                                },
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

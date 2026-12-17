@@ -10,6 +10,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.backup.DriveBackupDomain
 import com.example.data.backup.GoogleDriveBackupCoordinator
 import com.example.data.backup.GoogleDriveBackupUiState
+import com.example.data.cache.HomeStatsCacheStore
+import com.example.data.cache.HomeStatsCalculator
+import com.example.data.cache.HomeStatsSnapshot
 import com.example.data.firebase.AdminVisibilityFilter
 import com.example.data.firebase.AdminVisibilityPrefsStore
 import com.example.data.firebase.AdminVisibilityState
@@ -19,10 +22,14 @@ import com.example.data.firebase.FirestoreErrorHandler
 import com.example.data.firebase.FirestoreSyncRepository
 import com.example.data.firebase.GlobalAppConfig
 import com.example.data.firebase.GoogleSignInResult
+import com.example.data.firebase.PackageAccessResolver
+import com.example.data.firebase.PackageBundleBreakdown
+import com.example.data.firebase.PackageEntitlements
 import com.example.data.firebase.PhoneVerificationEvent
 import com.example.data.firebase.RemoteCatalogItem
 import com.example.data.firebase.RemoteExamControlItem
 import com.example.data.firebase.RemoteExamCourseItem
+import com.example.data.firebase.RemotePackageAdItem
 import com.example.data.local.AppDatabase
 import com.example.data.model.*
 import com.example.data.repository.*
@@ -36,6 +43,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MemorizerViewModel(application: Application) : AndroidViewModel(application) {
@@ -90,31 +98,105 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _catalogLoadError = MutableStateFlow<String?>(null)
     val catalogLoadError: StateFlow<String?> = _catalogLoadError.asStateFlow()
 
-    val catalogCourses: StateFlow<List<RemoteCatalogItem>> = _adminVisibilityState
-        .map { it.activeCourses.sortedBy { item -> item.title.lowercase() } }
+    private val _cachedPackageAds = MutableStateFlow<List<RemotePackageAdItem>>(
+        HomeStatsCacheStore.loadPackageAds(application)
+    )
+    private val _guestUnlockedFreePackageIds = MutableStateFlow<Set<String>>(
+        prefs.getStringSet("guest_unlocked_free_package_ids", emptySet())?.toSet() ?: emptySet()
+    )
+
+    val packageAds: StateFlow<List<RemotePackageAdItem>> = combine(
+        _adminVisibilityState,
+        _cachedPackageAds
+    ) { visState, cached ->
+        if (visState.hasPackagesLoaded) visState.activePackageAds
+        else cached
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    private val _rawPackageEntitlements = MutableStateFlow(PackageEntitlements())
+    private val _remoteEnrolledPackageEntitlements = MutableStateFlow(PackageEntitlements())
+    private val _remoteEnrolledCourseEntitlements = MutableStateFlow(PackageEntitlements())
+    private val _remoteEnrolledExamCourseIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _remoteEmailEntitlements = MutableStateFlow(PackageEntitlements())
+    private val _activatingPackageIds = MutableStateFlow<Set<String>>(emptySet())
+    val activatingPackageIds: StateFlow<Set<String>> = _activatingPackageIds.asStateFlow()
+
+    val packageEntitlements: StateFlow<PackageEntitlements> = combine(
+        combine(_rawPackageEntitlements, _remoteEmailEntitlements) { raw, emailEnt ->
+            raw.mergeWith(emailEnt)
+        },
+        _remoteEnrolledPackageEntitlements,
+        _remoteEnrolledCourseEntitlements,
+        _remoteEnrolledExamCourseIds,
+        combine(packageAds, _guestUnlockedFreePackageIds) { pkgs, guestIds -> pkgs to guestIds }
+    ) { rawAndEmail, enrolledPkgEnt, enrolledCourseEnt, extraExamCourses, (pkgs, guestIds) ->
+        val validGuestFreeIds = pkgs.filter { it.isActive && it.isFreePackage && it.id in guestIds }.map { it.id }.toSet()
+        val merged = rawAndEmail
+            .mergeWith(enrolledPkgEnt)
+            .mergeWith(enrolledCourseEnt)
+            .mergeWith(
+                PackageEntitlements(
+                    activePackageIds = validGuestFreeIds,
+                    directEnrolledExamCourseIds = extraExamCourses
+                )
+            )
+        PackageAccessResolver.expandEntitlementsWithPackages(merged, pkgs)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            PackageEntitlements()
+        )
+
+    val catalogCourses: StateFlow<List<RemoteCatalogItem>> = combine(
+        _adminVisibilityState,
+        packageAds,
+        packageEntitlements
+    ) { visState, pkgs, entitlements ->
+        val packagesReady = visState.hasPackagesLoaded || pkgs.isNotEmpty()
+        if (!packagesReady) return@combine emptyList()
+        val accessible = PackageAccessResolver.collectAccessibleKeys(pkgs, entitlements)
+        visState.activeCourses
+            .filter { PackageAccessResolver.isCourseCatalogItemAccessible(it, accessible) }
+            .sortedBy { it.title.lowercase() }
+    }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val catalogQBFiles: StateFlow<List<RemoteCatalogItem>> = _adminVisibilityState
-        .map { it.activeQbFiles.sortedBy { item -> item.title.lowercase() } }
+    val catalogQBFiles: StateFlow<List<RemoteCatalogItem>> = combine(
+        _adminVisibilityState,
+        packageAds,
+        packageEntitlements
+    ) { visState, pkgs, entitlements ->
+        val packagesReady = visState.hasPackagesLoaded || pkgs.isNotEmpty()
+        if (!packagesReady) return@combine emptyList()
+        val accessible = PackageAccessResolver.collectAccessibleKeys(pkgs, entitlements)
+        visState.activeQbFiles
+            .filter { PackageAccessResolver.isQbCatalogItemAccessible(it, accessible) }
+            .sortedBy { it.title.lowercase() }
+    }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val catalogBooks: StateFlow<List<RemoteCatalogItem>> = _adminVisibilityState
         .map { it.activeBooks.sortedBy { item -> item.title.lowercase() } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val catalogArticles: StateFlow<List<RemoteCatalogItem>> = _adminVisibilityState
         .map { it.activeArticles.sortedBy { item -> item.title.lowercase() } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val catalogExamCourses: StateFlow<List<RemoteExamCourseItem>> = _adminVisibilityState
-        .map { it.activeExamCourses.sortedBy { item -> item.title.lowercase() } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var catalogObserverJob: Job? = null
     private var autoSyncJob: Job? = null
+    private var entitlementReconcileJob: Job? = null
     private var pendingForceDriveProbe = false
     private var pendingIncludeHeavyBooks = false
     private var lastForegroundProbeAt: Long = 0L
+    private var lastEntitlementFetchAt: Long = 0L
 
     // Admin User Directory State (retained only for internal session tracking)
     private val _managedUsers = MutableStateFlow<List<ManagedUserRecord>>(emptyList())
@@ -144,11 +226,14 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     val isAdminEmailVerified: StateFlow<Boolean> = _isAdminEmailVerified.asStateFlow()
 
     // Auth State
-    private val _currentUser = MutableStateFlow<UserSession?>(resolveInitialUserSession())
+    private val _currentUser = MutableStateFlow<UserSession?>(resolveInitialUserSession(checkLocalAvatarFile = false))
     val currentUser: StateFlow<UserSession?> = _currentUser.asStateFlow()
 
+    private val _showLoginScreen = MutableStateFlow(false)
+    val showLoginScreen: StateFlow<Boolean> = _showLoginScreen.asStateFlow()
+
     val isUserSignedIn: StateFlow<Boolean> = _currentUser
-        .map { it != null && !it.isGuest && firebaseAuthManager.currentUser != null }
+        .map { AuthLoginPolicy.isSignedInAccount(it, firebaseAuthManager.currentUser != null) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), firebaseAuthManager.currentUser != null)
 
     private val _loginError = MutableStateFlow<String?>(null)
@@ -162,12 +247,36 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         _loginInfo.value = null
     }
 
-    private fun resolveInitialUserSession(): UserSession {
+    fun openLoginPage() {
+        _loginError.value = null
+        _loginInfo.value = null
+        _phoneVerificationId.value = null
+        phoneResendToken = null
+        _showLoginScreen.value = true
+    }
+
+    fun dismissLoginPage() {
+        _loginError.value = null
+        _loginInfo.value = null
+        _phoneVerificationId.value = null
+        phoneResendToken = null
+        _showLoginScreen.value = false
+        if (_currentUser.value == null) {
+            skipLoginAsGuest()
+        }
+    }
+
+    private fun resolveInitialUserSession(checkLocalAvatarFile: Boolean = true): UserSession? {
         val fbUser = firebaseAuthManager.currentUser
         if (fbUser != null) {
-            return buildSessionFromFirebaseUser(fbUser)
+            return buildSessionFromFirebaseUser(fbUser, checkLocalAvatarFile = checkLocalAvatarFile)
         }
-        return loadSavedUserSession()
+        val hasEnteredBefore = profilePrefs.getBoolean("auth_has_entered", false)
+        return if (AuthLoginPolicy.shouldRestoreGuestOnBoot(hasFirebaseUser = false, hasEnteredBefore = hasEnteredBefore)) {
+            loadSavedUserSession(checkLocalAvatarFile = checkLocalAvatarFile)
+        } else {
+            null
+        }
     }
 
     private fun loadManagedUsersFromPrefs(): List<ManagedUserRecord> {
@@ -455,9 +564,23 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _isSyncingCloud.value = true
             val uid = _currentUser.value?.userId ?: "1235"
+            firebaseAuthManager.currentUser?.let { fbUser ->
+                firestoreSyncRepository.fetchPackageEntitlementsOnce().onSuccess { fetched ->
+                    _rawPackageEntitlements.value = fetched
+                    persistMergedEntitlementsCache(fbUser.uid)
+                    reconcilePackageEntitlements()
+                }
+            }
+            val rawVisState = _adminVisibilityState.value
+            val effectiveVisState = if (rawVisState.hasPackagesLoaded || _cachedPackageAds.value.isEmpty()) {
+                rawVisState
+            } else {
+                rawVisState.copy(packageAds = _cachedPackageAds.value, hasPackagesLoaded = true)
+            }
             val catalogSummary = catalogAutoSyncCoordinator.syncAllActiveCatalogs(
-                state = _adminVisibilityState.value,
+                state = effectiveVisState,
                 userId = uid,
+                entitlements = currentMergedEntitlements(),
                 forceDriveProbe = true,
                 includeHeavyBooks = true,
                 onLinksUpdated = { _catalogLinksVersion.value += 1 }
@@ -469,11 +592,10 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 _lastCloudSyncAt.value = summary.syncedAt
                 prefs.edit().putLong("last_cloud_sync_at", summary.syncedAt).apply()
                 if (showToast) {
-                    val pulledTotal = summary.pulledCourses + summary.pulledWords + summary.pulledQb + summary.pulledArticles + catalogSummary.totalUpdated
-                    _statusMessage.value = if (pulledTotal > 0) {
-                        "Cloud synced: pulled $pulledTotal updates, pushed ${summary.pushedCount} items"
+                    _statusMessage.value = if (catalogSummary.totalUpdated > 0) {
+                        "Synced ${catalogSummary.totalUpdated} catalog updates. Personal data saves to Google Drive."
                     } else {
-                        "Cloud synced (${summary.pushedCount} items up to date)"
+                        "Catalog & enrollments up to date. Personal data saves to Google Drive."
                     }
                 }
             }.onFailure { err ->
@@ -543,7 +665,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun buildSessionFromFirebaseUser(
         fbUser: FirebaseUser,
-        useStoredProfilePrefs: Boolean = true
+        useStoredProfilePrefs: Boolean = true,
+        checkLocalAvatarFile: Boolean = true
     ): UserSession {
         val email = fbUser.email?.takeIf { it.isNotBlank() }
         val phone = fbUser.phoneNumber?.takeIf { it.isNotBlank() } ?: ""
@@ -571,11 +694,13 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             profilePrefs.getString("avatar_uri", null)
         } else null
         if (savedAvatar.isNullOrBlank()) {
-            val localAvatar = java.io.File(getApplication<Application>().filesDir, "profile_avatar.jpg")
-            if (useStoredProfilePrefs && localAvatar.exists() && localAvatar.length() > 0) {
-                savedAvatar = Uri.fromFile(localAvatar).toString()
+            val localAvatar = if (checkLocalAvatarFile && useStoredProfilePrefs) {
+                java.io.File(getApplication<Application>().filesDir, "profile_avatar.jpg")
+            } else null
+            savedAvatar = if (localAvatar != null && localAvatar.exists() && localAvatar.length() > 0) {
+                Uri.fromFile(localAvatar).toString()
             } else {
-                savedAvatar = fbUser.photoUrl?.toString()
+                fbUser.photoUrl?.toString()
             }
         }
         val savedExam = if (useStoredProfilePrefs) {
@@ -605,10 +730,10 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    private fun loadSavedUserSession(): UserSession {
+    private fun loadSavedUserSession(checkLocalAvatarFile: Boolean = true): UserSession {
         val fbUser = firebaseAuthManager.currentUser
         if (fbUser != null) {
-            return buildSessionFromFirebaseUser(fbUser)
+            return buildSessionFromFirebaseUser(fbUser, checkLocalAvatarFile = checkLocalAvatarFile)
         }
         val method = profilePrefs.getString("auth_method", "guest") ?: "guest"
         val savedEmail = profilePrefs.getString("auth_email", null)?.takeIf { it.isNotBlank() }
@@ -621,7 +746,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val savedName = profilePrefs.getString("display_name", defaultName)?.takeIf { it.isNotBlank() } ?: defaultName
         var savedAvatar = profilePrefs.getString("avatar_uri", null)
-        if (savedAvatar.isNullOrBlank()) {
+        if (savedAvatar.isNullOrBlank() && checkLocalAvatarFile) {
             val localAvatar = java.io.File(getApplication<Application>().filesDir, "profile_avatar.jpg")
             if (localAvatar.exists() && localAvatar.length() > 0) {
                 savedAvatar = Uri.fromFile(localAvatar).toString()
@@ -697,27 +822,84 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // Courses State & Persistent Active Course (Strictly filtered by active Admin catalog)
+    private val hasRoomCoursesEmitted = MutableStateFlow(false)
+    private val hasRoomWordsEmitted = MutableStateFlow(false)
+
     private val rawCourses: StateFlow<List<CourseEntity>> = repository.allCourses
+        .onEach { hasRoomCoursesEmitted.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val rawWords: StateFlow<List<VocabularyWordEntity>> = repository.allWords
+        .onEach { hasRoomWordsEmitted.value = true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val courseWordStatsSummary: StateFlow<Pair<Map<String, Int>, Map<String, Int>>> = rawWords
+        .map { words ->
+            val counts = HashMap<String, Int>()
+            val scores = HashMap<String, Int>()
+            for (w in words) {
+                counts[w.courseId] = (counts[w.courseId] ?: 0) + 1
+                val isStudied = (w.status.isNotBlank() && w.status != "unrated") ||
+                    w.timesReviewed > 0 || w.quizCorrectCount > 0 || w.quizIncorrectCount > 0
+                if (isStudied) {
+                    scores[w.courseId] = (scores[w.courseId] ?: 0) + 1
+                }
+            }
+            counts to scores
+        }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap<String, Int>() to emptyMap())
+
     val allCourses: StateFlow<List<CourseEntity>> = combine(
-        rawCourses,
+        combine(rawCourses, courseWordStatsSummary) { courses, stats -> courses to stats },
         _adminVisibilityState,
-        _catalogLinksVersion
-    ) { localCourses, visState, _ ->
+        _catalogLinksVersion,
+        packageAds,
+        packageEntitlements
+    ) { (localCourses, wordStats), visState, _, pkgs, entitlements ->
+        val packagesReady = visState.hasPackagesLoaded || pkgs.isNotEmpty()
+        if (!packagesReady) return@combine emptyList()
         val app = getApplication<Application>()
         val links = AdminVisibilityPrefsStore.loadLinksForModule(app, "course")
+        val (wordCounts, progressScores) = wordStats
+        val accessible = PackageAccessResolver.collectAccessibleKeys(pkgs, entitlements)
+        val entitledCourses = localCourses.filter { course ->
+            PackageAccessResolver.isLocalCourseAccessible(
+                course = course,
+                linkMeta = links[course.id],
+                state = visState,
+                accessible = accessible
+            )
+        }
         AdminVisibilityFilter.filterVisibleCourses(
-            localCourses = localCourses,
+            localCourses = entitledCourses,
             state = visState,
             courseLinks = links,
             fallbackAllowedCourseIds = AdminVisibilityPrefsStore.getAllowedCourses(app),
-            fallbackBlockedCourseIds = AdminVisibilityPrefsStore.getBlockedCourses(app)
+            fallbackBlockedCourseIds = AdminVisibilityPrefsStore.getBlockedCourses(app),
+            wordCountsByCourseId = wordCounts,
+            progressScoresByCourseId = progressScores
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val coursePrefs = application.getSharedPreferences("memorizer_course_prefs", android.content.Context.MODE_PRIVATE)
     val activeCourseId = MutableStateFlow(coursePrefs.getString("saved_active_course_id", "") ?: "")
+
+    private fun currentStatsCacheUserKey(): String =
+        firebaseAuthManager.currentUser?.uid
+            ?: prefs.getString("last_active_user_uid", null)?.takeIf { it.isNotBlank() }
+            ?: "default"
+
+    private fun loadInitialHomeStatsSnapshot(): HomeStatsSnapshot {
+        if (firebaseAuthManager.currentUser == null) return HomeStatsSnapshot()
+        return HomeStatsCacheStore.loadSnapshot(getApplication(), currentStatsCacheUserKey())
+            ?: HomeStatsSnapshot()
+    }
+
+    private val _homeStatsSnapshot = MutableStateFlow(HomeStatsSnapshot())
+    val homeStatsSnapshot: StateFlow<HomeStatsSnapshot> = _homeStatsSnapshot.asStateFlow()
 
     private fun loadSavedSelectedCourseIds(): Set<String>? {
         val csv = coursePrefs.getString("selected_course_ids_csv", null)
@@ -733,7 +915,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             .putString("selected_course_ids_csv", ids.joinToString(","))
             .putStringSet("selected_course_ids", HashSet(ids))
             .putBoolean("has_configured_course_selection", true)
-            .commit()
+            .apply()
     }
 
     // Selected Courses State (Multi-Course Selection for Study & Backup)
@@ -756,18 +938,21 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         autoSyncJob?.cancel()
         val fbUser = firebaseAuthManager.currentUser
         val app = getApplication<Application>()
-        if (fbUser == null) {
-            AdminVisibilityPrefsStore.clearSessionVisibility(app)
-            _adminVisibilityState.value = AdminVisibilityState(isAuthenticated = false)
-            _catalogLoadError.value = null
-            _isRefreshingCatalog.value = false
-            return
-        }
+        val isSignedIn = fbUser != null
 
-        AdminVisibilityPrefsStore.setSignedIn(app, true)
+        AdminVisibilityPrefsStore.setSignedIn(app, isSignedIn)
+        if (!isSignedIn) {
+            _rawPackageEntitlements.value = PackageEntitlements()
+            _remoteEnrolledPackageEntitlements.value = PackageEntitlements()
+            _remoteEnrolledCourseEntitlements.value = PackageEntitlements()
+            _remoteEnrolledExamCourseIds.value = emptySet()
+            _remoteEmailEntitlements.value = PackageEntitlements()
+        }
         _catalogLoadError.value = null
         _isRefreshingCatalog.value = true
-        _adminVisibilityState.value = AdminVisibilityState(isAuthenticated = true)
+        _adminVisibilityState.update { cur ->
+            cur.copy(isAuthenticated = isSignedIn)
+        }
 
         catalogObserverJob = viewModelScope.launch {
             launch {
@@ -777,7 +962,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                         _catalogLoadError.value = null
                         _adminVisibilityState.update { cur ->
                             cur.copy(
-                                isAuthenticated = true,
+                                isAuthenticated = firebaseAuthManager.currentUser != null,
                                 hasContentCatalogLoaded = true,
                                 contentCatalog = items
                             )
@@ -796,7 +981,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                     result.onSuccess { items ->
                         _adminVisibilityState.update { cur ->
                             cur.copy(
-                                isAuthenticated = true,
+                                isAuthenticated = firebaseAuthManager.currentUser != null,
                                 hasExamCatalogLoaded = true,
                                 examCourseCatalog = items
                             )
@@ -817,12 +1002,381 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                     result.onSuccess { controls ->
                         _adminVisibilityState.update { cur ->
                             cur.copy(
-                                isAuthenticated = true,
+                                isAuthenticated = firebaseAuthManager.currentUser != null,
                                 hasExamControlsLoaded = true,
                                 examControls = controls
                             )
                         }
                     }
+                }
+            }
+            launch {
+                firestoreSyncRepository.observePackageAds().collect { result ->
+                    result.onSuccess { items ->
+                        _adminVisibilityState.update { cur ->
+                            cur.copy(
+                                isAuthenticated = firebaseAuthManager.currentUser != null,
+                                hasPackagesLoaded = true,
+                                packageAds = items
+                            )
+                        }
+                        val active = items.filter { it.isActive }
+                            .sortedWith(compareBy<RemotePackageAdItem> { it.displayOrder }.thenByDescending { it.updatedAt })
+                        _cachedPackageAds.value = active
+                        HomeStatsCacheStore.savePackageAds(app, active)
+                        if (firebaseAuthManager.currentUser != null) {
+                            schedulePackageEntitlementReconcile()
+                        }
+                        if (_adminVisibilityState.value.hasContentCatalogLoaded || _adminVisibilityState.value.hasExamCatalogLoaded) {
+                            triggerBackgroundCatalogSync(forceDriveProbe = false, includeHeavyBooks = false)
+                        }
+                    }
+                }
+            }
+            if (fbUser != null) {
+                launch {
+                    firestoreSyncRepository.observePackageEntitlements().collect { result ->
+                        result.onSuccess { ent ->
+                            _rawPackageEntitlements.value = ent
+                            persistMergedEntitlementsCache(fbUser.uid)
+                            schedulePackageEntitlementReconcile()
+                        }
+                    }
+                }
+                launch {
+                    firestoreSyncRepository.observeUserEnrolledPackages().collect { result ->
+                        result.onSuccess { pkgEnt ->
+                            _remoteEnrolledPackageEntitlements.value = pkgEnt
+                            persistMergedEntitlementsCache(fbUser.uid)
+                            schedulePackageEntitlementReconcile()
+                        }
+                    }
+                }
+                launch {
+                    firestoreSyncRepository.observeUserEnrolledCourses().collect { result ->
+                        result.onSuccess { courseEnt ->
+                            _remoteEnrolledCourseEntitlements.value = courseEnt
+                            persistMergedEntitlementsCache(fbUser.uid)
+                            schedulePackageEntitlementReconcile()
+                        }
+                    }
+                }
+                launch {
+                    firestoreSyncRepository.observeUserExamEnrollments().collect { result ->
+                        result.onSuccess { examCourseIds ->
+                            _remoteEnrolledExamCourseIds.value = examCourseIds
+                            persistMergedEntitlementsCache(fbUser.uid)
+                            schedulePackageEntitlementReconcile()
+                        }
+                    }
+                }
+                launch {
+                    firestoreSyncRepository.observeEmailAndPackageEnrollments().collect { result ->
+                        result.onSuccess { emailEnt ->
+                            _remoteEmailEntitlements.value = emailEnt
+                            persistMergedEntitlementsCache(fbUser.uid)
+                            schedulePackageEntitlementReconcile()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun currentMergedEntitlements(): PackageEntitlements {
+        val raw = _rawPackageEntitlements.value
+        val merged = raw
+            .mergeWith(_remoteEmailEntitlements.value)
+            .mergeWith(_remoteEnrolledPackageEntitlements.value)
+            .mergeWith(_remoteEnrolledCourseEntitlements.value)
+            .mergeWith(PackageEntitlements(directEnrolledExamCourseIds = _remoteEnrolledExamCourseIds.value))
+        val pkgs = _adminVisibilityState.value.packageAds.ifEmpty { _cachedPackageAds.value }
+        return PackageAccessResolver.expandEntitlementsWithPackages(merged, pkgs)
+    }
+
+    private fun persistMergedEntitlementsCache(uid: String) {
+        HomeStatsCacheStore.savePackageEntitlements(
+            getApplication(),
+            uid,
+            currentMergedEntitlements()
+        )
+    }
+
+    private fun schedulePackageEntitlementReconcile() {
+        if (firebaseAuthManager.currentUser == null) return
+        entitlementReconcileJob?.cancel()
+        entitlementReconcileJob = viewModelScope.launch {
+            delay(200L)
+            reconcilePackageEntitlements()
+        }
+    }
+
+    private suspend fun reconcilePackageEntitlements() {
+        val fbUser = firebaseAuthManager.currentUser ?: return
+        val visState = _adminVisibilityState.value
+        if (!visState.isAuthenticated) return
+        val entitlements = currentMergedEntitlements()
+        if (!entitlements.hasAnyEntitlements()) return
+
+        val app = getApplication<Application>()
+        val entitledKeys = PackageAccessResolver.collectAccessibleKeys(emptyList(), entitlements)
+        var newlyUnlockedCount = 0
+
+        // 1. Unlock & sync entitled Vocabulary Courses (multi-key: ID, DriveFileId, CourseKey, Direct Enrollment)
+        if (visState.hasContentCatalogLoaded &&
+            (entitledKeys.courseIds.isNotEmpty() || entitledKeys.courseDriveFileIds.isNotEmpty() || entitledKeys.courseKeys.isNotEmpty())
+        ) {
+            val existingCourses = repository.getAllCoursesList()
+            val courseLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "course")
+
+            for (item in visState.activeCourses) {
+                if (!PackageAccessResolver.isCourseCatalogItemAccessible(item, entitledKeys)) continue
+
+                val existingMatch = existingCourses.firstOrNull { c ->
+                    AdminVisibilityFilter.matchesCatalogItem(c.id, c.title, c.description.orEmpty(), courseLinks[c.id], item)
+                }
+                if (existingMatch != null) continue
+
+                AdminVisibilityPrefsStore.clearCatalogItemDismissed(app, "course", item.id)
+                val res = repository.syncCatalogCourseItem(
+                    item = item,
+                    preserveProgress = true,
+                    userId = fbUser.uid,
+                    existingCourseIdOverride = null
+                )
+                res.onSuccess { outcome ->
+                    val detail = outcome.detail
+                    if (detail.courseId.isNotBlank()) {
+                        AdminVisibilityPrefsStore.saveCatalogLink(
+                            context = app,
+                            module = "course",
+                            localKey = detail.courseId,
+                            catalogId = item.id,
+                            driveFileId = item.driveFileId,
+                            title = item.title,
+                            syncedFingerprint = item.syncFingerprint(),
+                            syncedContentHash = outcome.contentSha256,
+                            syncedAt = System.currentTimeMillis()
+                        )
+                        applyNewlyAddedAutoSyncedCourses(listOf(detail.courseId))
+                        if (activeCourseId.value.isBlank()) {
+                            selectCourse(detail.courseId)
+                        }
+                        newlyUnlockedCount++
+                    }
+                }
+            }
+        }
+
+        // 2. Unlock & sync entitled Question Banks (ID or DriveFileId)
+        if (visState.hasContentCatalogLoaded &&
+            (entitledKeys.qbIds.isNotEmpty() || entitledKeys.qbDriveFileIds.isNotEmpty())
+        ) {
+            val existingBanks = repository.getDistinctQbBankNamesList()
+            val qbLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "qb")
+
+            for (item in visState.activeQbFiles) {
+                if (!PackageAccessResolver.isQbCatalogItemAccessible(item, entitledKeys)) continue
+
+                val existingBank = existingBanks.firstOrNull { bank ->
+                    AdminVisibilityFilter.matchesCatalogItem(bank, bank, "", qbLinks[bank], item)
+                }
+                if (existingBank != null) continue
+
+                AdminVisibilityPrefsStore.clearCatalogItemDismissed(app, "qb", item.id)
+                val res = repository.syncCatalogQuestionBankItem(item = item)
+                res.onSuccess { outcome ->
+                    AdminVisibilityPrefsStore.saveCatalogLink(
+                        context = app,
+                        module = "qb",
+                        localKey = outcome.bankName,
+                        catalogId = item.id,
+                        driveFileId = item.driveFileId,
+                        title = item.title,
+                        syncedFingerprint = item.syncFingerprint(),
+                        syncedContentHash = outcome.contentSha256,
+                        syncedAt = System.currentTimeMillis(),
+                        linkedBookIds = item.linkedBookIds,
+                        linkedBookTitles = item.linkedBookTitles
+                    )
+                    newlyUnlockedCount++
+                }
+            }
+        }
+
+        // 3. Unlock & enroll entitled Exam Courses & Exam Papers (never escalate single-exam unlocks to full batch)
+        if (entitledKeys.examCourseIds.isNotEmpty() || entitledKeys.examIds.isNotEmpty()) {
+            val existingExamCourses = repository.getAllExamCoursesList()
+            val existingExams = if (entitledKeys.examIds.isNotEmpty()) repository.getAllExamsList() else emptyList()
+            val examLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course")
+
+            val parentCourseIdsFromExams = if (entitledKeys.examIds.isNotEmpty()) {
+                existingExams
+                    .filter { PackageAccessResolver.anyIdMatches(it.id, entitledKeys.examIds) }
+                    .flatMap { it.effectiveCourseIds() }
+                    .toSet()
+            } else emptySet()
+
+            for (local in existingExamCourses) {
+                val link = examLinks[local.id]
+                val candidates = listOfNotNull(
+                    local.id,
+                    link?.catalogId?.takeIf { it.isNotBlank() },
+                    link?.driveFileId?.takeIf { it.isNotBlank() }
+                )
+                val matchesFullCourse = candidates.any { PackageAccessResolver.anyIdMatches(it, entitledKeys.examCourseIds) }
+                val hasUnlockedExamInCourse = local.id in parentCourseIdsFromExams ||
+                    parentCourseIdsFromExams.any { PackageAccessResolver.anyIdMatches(local.id, listOf(it)) }
+                if ((matchesFullCourse || hasUnlockedExamInCourse) && !local.isEnrolled) {
+                    repository.setExamCourseEnrolled(local.id, true)
+                    newlyUnlockedCount++
+                }
+            }
+
+            if (visState.hasExamCatalogLoaded) {
+                for (item in visState.activeExamCourses) {
+                    val matchesRemote = PackageAccessResolver.isExamCourseCatalogItemAccessible(
+                        item = item,
+                        accessible = entitledKeys,
+                        localCourses = existingExamCourses,
+                        examLinks = examLinks,
+                        localExams = existingExams
+                    )
+                    if (!matchesRemote) continue
+
+                    val matchedLocal = existingExamCourses.firstOrNull { local ->
+                        AdminVisibilityFilter.matchesExamCourse(local, examLinks[local.id], item)
+                    }
+                    val hasPapers = matchedLocal != null && repository.getExamsByCourseIdList(matchedLocal.id).isNotEmpty()
+                    val remoteKeys = listOfNotNull(
+                        item.id.takeIf { it.isNotBlank() },
+                        item.excelCourseId.takeIf { it.isNotBlank() },
+                        item.driveFileId.takeIf { it.isNotBlank() },
+                        matchedLocal?.id?.takeIf { it.isNotBlank() }
+                    )
+                    val isFullRemoteCourse = remoteKeys.any { PackageAccessResolver.anyIdMatches(it, entitledKeys.examCourseIds) }
+                    val hasPartialLocal = matchedLocal != null && matchedLocal.id in parentCourseIdsFromExams
+                    if (matchedLocal == null || !hasPapers || ((isFullRemoteCourse || hasPartialLocal) && !matchedLocal.isEnrolled)) {
+                        val res = repository.syncCatalogExamCourseItem(
+                            item = item,
+                            enroll = if (isFullRemoteCourse || hasPartialLocal) true else null,
+                            existingCourseIdOverride = matchedLocal?.id
+                        )
+                        res.onSuccess { outcome ->
+                            outcome.result.courses.forEach { course ->
+                                AdminVisibilityPrefsStore.saveCatalogLink(
+                                    context = app,
+                                    module = "exam_course",
+                                    localKey = course.id,
+                                    catalogId = item.id,
+                                    driveFileId = item.driveFileId,
+                                    title = item.title,
+                                    syncedFingerprint = item.syncFingerprint(),
+                                    syncedContentHash = outcome.contentSha256,
+                                    syncedAt = System.currentTimeMillis(),
+                                    linkedBookIds = item.linkedBookIds,
+                                    linkedBookTitles = item.linkedBookTitles
+                                )
+                            }
+                            newlyUnlockedCount++
+                        }
+                    }
+                }
+            }
+        }
+
+        if (newlyUnlockedCount > 0) {
+            _catalogLinksVersion.value += 1
+        }
+    }
+
+    fun markExternalCheckoutOpened() {
+        lastEntitlementFetchAt = 0L
+    }
+
+    fun activateFreePackage(
+        pkg: RemotePackageAdItem,
+        activity: Activity?,
+        onNavigateAfterUnlock: (String) -> Unit
+    ) {
+        if (!pkg.isFreePackage) return
+        if (currentMergedEntitlements().isPackageEnrolled(pkg.id)) {
+            val route = pkg.targetRoute.trim()
+                .ifBlank { PackageAccessResolver.resolvePrimaryInAppRouteForPackage(pkg).orEmpty() }
+            if (route.isNotBlank()) {
+                onNavigateAfterUnlock(route)
+            }
+            return
+        }
+        if (pkg.id in _activatingPackageIds.value) return
+
+        viewModelScope.launch {
+            _activatingPackageIds.value = _activatingPackageIds.value + pkg.id
+            try {
+                val fbUser = firebaseAuthManager.currentUser
+                if (fbUser == null) {
+                    val updatedGuestIds = _guestUnlockedFreePackageIds.value + pkg.id
+                    _guestUnlockedFreePackageIds.value = updatedGuestIds
+                    prefs.edit().putStringSet("guest_unlocked_free_package_ids", HashSet(updatedGuestIds)).apply()
+                    _activatingPackageIds.value = _activatingPackageIds.value - pkg.id
+                    _statusMessage.value = "প্যাকেজটি বিনামূল্যে আনলক হয়েছে!"
+                    val route = pkg.targetRoute.trim()
+                        .ifBlank { PackageAccessResolver.resolvePrimaryInAppRouteForPackage(pkg).orEmpty() }
+                    if (route.isNotBlank()) {
+                        onNavigateAfterUnlock(route)
+                    }
+                    triggerBackgroundCatalogSync(forceDriveProbe = false, includeHeavyBooks = false)
+                    return@launch
+                }
+
+                val visState = _adminVisibilityState.value
+                val res = firestoreSyncRepository.activateFreePackageInFirestore(
+                    pkg = pkg,
+                    catalogCourses = visState.activeCourses,
+                    catalogQbFiles = visState.activeQbFiles,
+                    catalogExamCourses = visState.activeExamCourses
+                )
+                res.onSuccess { unlockedEnt ->
+                    _rawPackageEntitlements.value = _rawPackageEntitlements.value.mergeWith(unlockedEnt)
+                    persistMergedEntitlementsCache(fbUser.uid)
+                    _activatingPackageIds.value = _activatingPackageIds.value - pkg.id
+                    _statusMessage.value = "প্যাকেজটি বিনামূল্যে আনলক হয়েছে!"
+                    val route = pkg.targetRoute.trim()
+                        .ifBlank { PackageAccessResolver.resolvePrimaryInAppRouteForPackage(pkg).orEmpty() }
+                    if (route.isNotBlank()) {
+                        onNavigateAfterUnlock(route)
+                    }
+                    viewModelScope.launch {
+                        reconcilePackageEntitlements()
+                        triggerBackgroundCatalogSync(forceDriveProbe = false, includeHeavyBooks = false)
+                    }
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreErrorHandler.toUserFriendlyMessage(
+                        err,
+                        "ফ্রি প্যাকেজ আনলক করা যায়নি"
+                    )
+                }
+            } finally {
+                _activatingPackageIds.value = _activatingPackageIds.value - pkg.id
+            }
+        }
+    }
+
+    fun refreshPackageEntitlementsFromCloud(showToastOnUnlock: Boolean = false) {
+        val fbUser = firebaseAuthManager.currentUser ?: return
+        viewModelScope.launch {
+            val prevActiveCount = currentMergedEntitlements().activePackageIds.size
+            val prevCourseCount = currentMergedEntitlements().unlockedCourseIds.size
+            firestoreSyncRepository.fetchPackageEntitlementsOnce().onSuccess { fetched ->
+                _rawPackageEntitlements.value = fetched
+                persistMergedEntitlementsCache(fbUser.uid)
+                reconcilePackageEntitlements()
+                val mergedAfter = currentMergedEntitlements()
+                if (showToastOnUnlock &&
+                    (mergedAfter.activePackageIds.size > prevActiveCount ||
+                        mergedAfter.unlockedCourseIds.size > prevCourseCount)
+                ) {
+                    _statusMessage.value = "প্যাকেজ আনলক ও অ্যাকাউন্টে সিঙ্ক হয়েছে!"
                 }
             }
         }
@@ -864,19 +1418,26 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             pendingForceDriveProbe = false
             pendingIncludeHeavyBooks = false
 
-            val visState = _adminVisibilityState.value
-            if (!visState.isAuthenticated || (!visState.hasContentCatalogLoaded && !visState.hasExamCatalogLoaded)) {
+            val rawVisState = _adminVisibilityState.value
+            if (!rawVisState.hasContentCatalogLoaded && !rawVisState.hasExamCatalogLoaded) {
                 return@launch
+            }
+            val effectiveVisState = if (rawVisState.hasPackagesLoaded || _cachedPackageAds.value.isEmpty()) {
+                rawVisState
+            } else {
+                rawVisState.copy(packageAds = _cachedPackageAds.value, hasPackagesLoaded = true)
             }
             val uid = _currentUser.value?.userId ?: "1235"
             val summary = catalogAutoSyncCoordinator.syncAllActiveCatalogs(
-                state = visState,
+                state = effectiveVisState,
                 userId = uid,
+                entitlements = currentMergedEntitlements(),
                 forceDriveProbe = probe,
                 includeHeavyBooks = heavy,
                 onLinksUpdated = { _catalogLinksVersion.value += 1 }
             )
             applyNewlyAddedAutoSyncedCourses(summary.newlyAddedCourseIds)
+            reconcilePackageEntitlements()
             _isRefreshingCatalog.value = false
             if (showCompletionToast) {
                 _statusMessage.value = if (summary.totalUpdated > 0) {
@@ -889,8 +1450,11 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onAppForegrounded() {
-        if (firebaseAuthManager.currentUser == null) return
         val now = System.currentTimeMillis()
+        if (firebaseAuthManager.currentUser != null && now - lastEntitlementFetchAt >= 2_500L) {
+            lastEntitlementFetchAt = now
+            refreshPackageEntitlementsFromCloud(showToastOnUnlock = true)
+        }
         if (now - lastForegroundProbeAt < FOREGROUND_PROBE_INTERVAL_MS) return
         lastForegroundProbeAt = now
         val visState = _adminVisibilityState.value
@@ -902,16 +1466,13 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshAdminCatalogs(showToast: Boolean = false) {
-        if (firebaseAuthManager.currentUser == null) {
-            if (showToast) {
-                _statusMessage.value = "Sign in to view active Admin courses & materials."
-            }
-            return
-        }
         _isRefreshingCatalog.value = true
         lastForegroundProbeAt = System.currentTimeMillis()
         if (catalogObserverJob == null || catalogObserverJob?.isActive != true) {
             startAdminCatalogObservers()
+        }
+        if (firebaseAuthManager.currentUser != null) {
+            refreshPackageEntitlementsFromCloud(showToastOnUnlock = showToast)
         }
         triggerBackgroundCatalogSync(
             forceDriveProbe = true,
@@ -1036,6 +1597,11 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun downloadCatalogCourse(item: RemoteCatalogItem) {
+        val accessible = PackageAccessResolver.collectAccessibleKeys(packageAds.value, currentMergedEntitlements())
+        if (!PackageAccessResolver.isCourseCatalogItemAccessible(item, accessible)) {
+            _statusMessage.value = "Purchase a package containing '${item.title}' to unlock this course."
+            return
+        }
         val fid = item.id
         if (fid in downloadingCourseFileIds.value) return
         downloadingCourseFileIds.value = downloadingCourseFileIds.value + fid
@@ -1084,6 +1650,11 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun downloadCatalogQB(item: RemoteCatalogItem) {
+        val accessible = PackageAccessResolver.collectAccessibleKeys(packageAds.value, currentMergedEntitlements())
+        if (!PackageAccessResolver.isQbCatalogItemAccessible(item, accessible)) {
+            _statusMessage.value = "Purchase a package containing '${item.title}' to unlock this Question Bank."
+            return
+        }
         val fid = item.id
         if (fid in downloadingCourseFileIds.value) return
         downloadingCourseFileIds.value = downloadingCourseFileIds.value + fid
@@ -1111,7 +1682,9 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                     title = item.title,
                     syncedFingerprint = item.syncFingerprint(),
                     syncedContentHash = outcome.contentSha256,
-                    syncedAt = System.currentTimeMillis()
+                    syncedAt = System.currentTimeMillis(),
+                    linkedBookIds = item.linkedBookIds,
+                    linkedBookTitles = item.linkedBookTitles
                 )
                 _catalogLinksVersion.value += 1
                 _statusMessage.value = "'${outcome.bankName}' synced (${outcome.questionCount} questions)!"
@@ -1190,7 +1763,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectCourse(id: String) {
         if (id.isNotBlank()) {
-            coursePrefs.edit().putString("saved_active_course_id", id).commit()
+            coursePrefs.edit().putString("saved_active_course_id", id).apply()
             val curSel = _selectedCourseIds.value.toMutableSet()
             if (!curSel.contains(id)) {
                 curSel.add(id)
@@ -1283,11 +1856,12 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             articleLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "article"),
             fallbackAllowedArticleIds = AdminVisibilityPrefsStore.getAllowedArticles(app)
         )
-        if (visState.isAuthenticated && visState.hasContentCatalogLoaded) {
+        if (visState.hasContentCatalogLoaded) {
             AdminVisibilityPrefsStore.saveAllowedArticles(app, filtered.map { it.id }.toSet())
         }
         filtered
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allArticleBookGroups: StateFlow<List<ArticleBookGroupEntity>> = repository.allArticleBookGroups
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1342,7 +1916,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setDarkTheme(enabled: Boolean) {
         isDarkTheme.value = enabled
-        prefs.edit().putBoolean("is_dark_theme", enabled).commit()
+        prefs.edit().putBoolean("is_dark_theme", enabled).apply()
     }
 
     fun toggleDarkTheme() {
@@ -1354,7 +1928,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setFlipAnimationEnabled(enabled: Boolean) {
         isFlipAnimationEnabled.value = enabled
-        prefs.edit().putBoolean("is_flip_animation_enabled", enabled).commit()
+        prefs.edit().putBoolean("is_flip_animation_enabled", enabled).apply()
         _statusMessage.value = if (enabled) "Card flip animation enabled" else "Card flip animation disabled"
     }
 
@@ -1363,7 +1937,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setHapticEnabled(enabled: Boolean) {
         isHapticEnabled.value = enabled
-        prefs.edit().putBoolean("is_haptic_enabled", enabled).commit()
+        prefs.edit().putBoolean("is_haptic_enabled", enabled).apply()
         _statusMessage.value = if (enabled) "Haptic feedback enabled" else "Haptic feedback disabled"
     }
 
@@ -1376,8 +1950,24 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setFocusMode(enabled: Boolean) {
         isFocusMode.value = enabled
-        prefs.edit().putBoolean("is_focus_mode", enabled).commit()
+        prefs.edit().putBoolean("is_focus_mode", enabled).apply()
     }
+
+    // Exam Marksheet Explanation Default Visibility (false = click to open, true = open by default)
+    val isExamExplanationExpandedByDefault = MutableStateFlow(
+        prefs.getBoolean("exam_explanation_expanded_by_default", false)
+    )
+
+    fun setExamExplanationExpandedByDefault(enabled: Boolean) {
+        isExamExplanationExpandedByDefault.value = enabled
+        prefs.edit().putBoolean("exam_explanation_expanded_by_default", enabled).apply()
+    }
+
+    // Durable Exam Question Flag Tags (local SharedPreferences + background Firestore sync)
+    val examQuestionFlags = MutableStateFlow(ExamQuestionFlagsStore.load(getApplication()))
+
+    // Session cache of aggregate per-question participant stats keyed by examId
+    private val examQuestionStatsCache = mutableMapOf<String, Pair<Long, Map<String, ExamQuestionParticipantStats>>>()
 
     // Home Widget State
     val widgetCategory = MutableStateFlow("all") // "all", "know", "almost_learned", "confusion", "dont_know", "unrated"
@@ -1424,7 +2014,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 title = title,
                 content = content,
                 author = author,
-                courseId = activeCourseId.value,
+                courseId = activeCourseId.value.ifBlank { "course_default" },
                 articleId = id,
                 sourceUrl = sourceUrl,
                 websiteName = websiteName,
@@ -1456,7 +2046,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveParsedArticlesBatch(items: List<com.example.data.parser.ParsedArticleItem>) {
         viewModelScope.launch {
-            val entities = repository.saveParsedArticlesBatch(items, activeCourseId.value)
+            val entities = repository.saveParsedArticlesBatch(items, activeCourseId.value.ifBlank { "course_default" })
             if (entities.isNotEmpty()) {
                 activeArticle.value = entities.first()
                 if (firebaseAuthManager.currentUser != null) {
@@ -1467,17 +2057,201 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    suspend fun importArticleFromLink(
+        urlInput: String,
+        customTitle: String = "",
+        customAuthor: String = "",
+        fallbackTitle: String = ""
+    ): Result<List<ArticleEntity>> {
+        val trimmedUrl = urlInput.trim()
+        if (trimmedUrl.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter a valid article or Google Docs link."))
+        }
+        val normalizedUrl = if (
+            !trimmedUrl.startsWith("http://", ignoreCase = true) &&
+            !trimmedUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            "https://$trimmedUrl"
+        } else {
+            trimmedUrl
+        }
+        val targetCourseId = activeCourseId.value.ifBlank { "course_default" }
+        return try {
+            val savedList = if (normalizedUrl.contains("docs.google.com/document", ignoreCase = true)) {
+                val docText = com.example.data.parser.ArticleParser.fetchGoogleDocText(normalizedUrl).getOrThrow()
+                val parsedItems = com.example.data.parser.ArticleParser.parseArticles(
+                    rawText = docText,
+                    fallbackTitle = customTitle.trim().ifBlank { fallbackTitle.trim() }.ifBlank { "Google Doc Article" },
+                    fallbackAuthor = customAuthor.trim().ifBlank { "Anonymous Author" }
+                )
+                if (parsedItems.isEmpty()) {
+                    return Result.failure(IllegalStateException("No readable article content found in this Google Doc."))
+                }
+                val enriched = parsedItems.mapIndexed { idx, item ->
+                    item.copy(
+                        title = if (idx == 0 && customTitle.isNotBlank()) customTitle.trim() else item.title,
+                        author = customAuthor.trim().ifBlank { item.author },
+                        sourceUrl = normalizedUrl,
+                        websiteName = item.websiteName.ifBlank { "Google Docs" }
+                    )
+                }
+                if (enriched.size == 1) {
+                    val item = enriched.first()
+                    listOf(
+                        repository.saveArticle(
+                            title = item.title,
+                            content = item.content,
+                            author = item.author,
+                            courseId = targetCourseId,
+                            sourceUrl = item.sourceUrl,
+                            websiteName = item.websiteName,
+                            publishedDate = item.publishedDate,
+                            faviconUrl = item.faviconUrl,
+                            coverImageUrl = item.coverImageUrl
+                        )
+                    )
+                } else {
+                    repository.saveParsedArticlesBatch(enriched, targetCourseId)
+                }
+            } else {
+                val parsed = com.example.data.parser.ArticleParser.fetchWebArticle(normalizedUrl).getOrThrow()
+                val parsedCleanTitle = parsed.title.trim()
+                val finalTitle = customTitle.trim().ifBlank {
+                    if (parsedCleanTitle.isBlank() || parsedCleanTitle == "Imported Article" || parsedCleanTitle == "Untitled Article") {
+                        fallbackTitle.trim().ifBlank { parsedCleanTitle }
+                    } else {
+                        parsedCleanTitle
+                    }
+                }
+                val finalAuthor = customAuthor.trim().ifBlank { parsed.author }
+                val saved = repository.saveArticle(
+                    title = finalTitle,
+                    content = parsed.content,
+                    author = finalAuthor,
+                    courseId = targetCourseId,
+                    sourceUrl = parsed.sourceUrl.ifBlank { normalizedUrl },
+                    websiteName = parsed.websiteName,
+                    publishedDate = parsed.publishedDate,
+                    faviconUrl = parsed.faviconUrl,
+                    coverImageUrl = parsed.coverImageUrl
+                )
+                listOf(saved)
+            }
+            if (savedList.isNotEmpty()) {
+                activeArticle.value = savedList.first()
+                if (firebaseAuthManager.currentUser != null) {
+                    savedList.forEach { firestoreSyncRepository.syncSingleArticle(it) }
+                }
+                _statusMessage.value = if (savedList.size == 1) {
+                    "Article '${savedList.first().title}' added!"
+                } else {
+                    "${savedList.size} articles imported from link!"
+                }
+            }
+            Result.success(savedList)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importArticlesFromPastedText(
+        rawText: String,
+        customTitle: String = "",
+        customAuthor: String = ""
+    ): Result<List<ArticleEntity>> {
+        val trimmedText = rawText.trim()
+        if (trimmedText.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please paste article text to save."))
+        }
+        val targetCourseId = activeCourseId.value.ifBlank { "course_default" }
+        return try {
+            val parsedItems = com.example.data.parser.ArticleParser.parseArticles(
+                rawText = trimmedText,
+                fallbackTitle = customTitle.trim().ifBlank { "" },
+                fallbackAuthor = customAuthor.trim().ifBlank { "Anonymous Author" }
+            )
+            val savedList = if (parsedItems.size <= 1) {
+                val single = parsedItems.firstOrNull()
+                val finalTitle = customTitle.trim().ifBlank { single?.title.orEmpty() }
+                    .ifBlank {
+                        trimmedText.lines().firstOrNull { it.isNotBlank() }?.trim()?.take(80) ?: "Untitled Article"
+                    }
+                val finalAuthor = customAuthor.trim().ifBlank { single?.author ?: "Anonymous Author" }
+                val finalContent = single?.content?.ifBlank { trimmedText } ?: trimmedText
+                listOf(
+                    repository.saveArticle(
+                        title = finalTitle,
+                        content = finalContent,
+                        author = finalAuthor,
+                        courseId = targetCourseId
+                    )
+                )
+            } else {
+                val enriched = parsedItems.mapIndexed { idx, item ->
+                    item.copy(
+                        title = if (idx == 0 && customTitle.isNotBlank()) customTitle.trim() else item.title,
+                        author = customAuthor.trim().ifBlank { item.author }
+                    )
+                }
+                repository.saveParsedArticlesBatch(enriched, targetCourseId)
+            }
+            if (savedList.isNotEmpty()) {
+                activeArticle.value = savedList.first()
+                if (firebaseAuthManager.currentUser != null) {
+                    savedList.forEach { firestoreSyncRepository.syncSingleArticle(it) }
+                }
+                _statusMessage.value = if (savedList.size == 1) {
+                    "Article '${savedList.first().title}' saved!"
+                } else {
+                    "${savedList.size} articles saved!"
+                }
+            }
+            Result.success(savedList)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun consumePendingSharedArticleDraft() {
+        _pendingSharedArticleDraft.value = null
+    }
+
+    fun handleSharedArticlePayload(sharedText: String, sharedSubject: String = "") {
+        val draft = com.example.data.parser.SharedArticleIntentParser.parse(sharedText, sharedSubject) ?: return
+        setRoute("article_reader")
+        activeArticle.value = null
+        if (draft.isUrlShare) {
+            _pendingSharedArticleDraft.value = null
+            _isImportingSharedArticle.value = true
+            _statusMessage.value = "Importing shared article..."
+            viewModelScope.launch {
+                val res = importArticleFromLink(
+                    urlInput = draft.url,
+                    fallbackTitle = draft.suggestedTitle
+                )
+                _isImportingSharedArticle.value = false
+                res.onFailure { err ->
+                    _pendingSharedArticleDraft.value = draft.copy(
+                        errorMessage = err.message ?: "Could not import shared link."
+                    )
+                }
+            }
+        } else {
+            _pendingSharedArticleDraft.value = draft
+        }
+    }
+
     fun saveArticlesBatch(articles: List<Triple<String, String, String>>) {
         viewModelScope.launch {
             val entities = articles.mapIndexed { index, (title, content, author) ->
-                val id = "art_${System.currentTimeMillis()}_$index"
+                val id = "user_art_${System.currentTimeMillis()}_$index"
                 val count = content.split("\\s+".toRegex()).count { it.isNotBlank() }
                 com.example.data.model.ArticleEntity(
                     id = id,
                     title = title.ifBlank { "Article ${index + 1}" },
                     content = content,
                     author = author.ifBlank { "Anonymous Author" },
-                    courseId = activeCourseId.value,
+                    courseId = activeCourseId.value.ifBlank { "course_default" },
                     createdAt = System.currentTimeMillis() + (articles.size - index),
                     wordCount = count
                 )
@@ -1584,20 +2358,19 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     fun setActiveArticle(article: ArticleEntity?) = selectArticle(article)
 
     // Vocabulary State (Strictly filtered by visible active Admin courses)
-    private val rawWords: StateFlow<List<VocabularyWordEntity>> = repository.allWords
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val allWords: StateFlow<List<VocabularyWordEntity>> = combine(
         rawWords,
         allCourses
     ) { words, visibleCourses ->
         AdminVisibilityFilter.filterVisibleWords(words, visibleCourses)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val distinctGroups: StateFlow<List<String>> = combine(allWords, activeCourseId) { words, actId ->
         val relevantWords = if (actId.isNotBlank()) words.filter { it.courseId == actId } else words
         relevantWords.mapNotNull { it.group?.takeIf { g -> g.isNotBlank() } }.distinct().sorted()
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Flashcard Screen Filters, Sorting & Navigation (Persisted across sessions)
     private val savedGroups: Set<String> = prefs.getString("selected_card_groups_csv", null)?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
@@ -1668,7 +2441,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             .putStringSet("selected_card_statuses", HashSet(selectedStatuses.value))
             .putString("card_sort_order", cardSortOrder.value)
             .putBoolean("has_user_set_status", hasUserExplicitlySetStatus.value)
-            .commit()
+            .apply()
     }
 
     fun toggleGroup(group: String) {
@@ -1805,6 +2578,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         isFlipAnimationEnabled.value = prefs.getBoolean("is_flip_animation_enabled", true)
         isFocusMode.value = prefs.getBoolean("is_focus_mode", false)
         isHapticEnabled.value = prefs.getBoolean("is_haptic_enabled", true)
+        isExamExplanationExpandedByDefault.value = prefs.getBoolean("exam_explanation_expanded_by_default", false)
         cardSortOrder.value = prefs.getString("card_sort_order", "default") ?: "default"
 
         val savedG = prefs.getString("selected_card_groups_csv", null)?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
@@ -1834,53 +2608,167 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     val allQuestions: StateFlow<List<QuestionBankEntity>> = combine(
         rawQuestions,
         _adminVisibilityState,
-        _catalogLinksVersion
-    ) { qs, visState, _ ->
+        _catalogLinksVersion,
+        packageAds,
+        packageEntitlements
+    ) { qs, visState, _, pkgs, entitlements ->
+        val packagesReady = visState.hasPackagesLoaded || pkgs.isNotEmpty()
+        if (!packagesReady) return@combine emptyList()
         val app = getApplication<Application>()
-        val filtered = AdminVisibilityFilter.filterVisibleQuestions(
+        val qbLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "qb")
+        val adminVisible = AdminVisibilityFilter.filterVisibleQuestions(
             allQuestions = qs,
             state = visState,
-            qbLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "qb"),
+            qbLinks = qbLinks,
             fallbackAllowedBankNames = AdminVisibilityPrefsStore.getAllowedQbBanks(app)
         )
-        if (visState.isAuthenticated && visState.hasContentCatalogLoaded) {
-            AdminVisibilityPrefsStore.saveAllowedQbBanks(app, filtered.map { it.bankName }.toSet())
+        val accessible = PackageAccessResolver.collectAccessibleKeys(pkgs, entitlements)
+        val allowedBanks = adminVisible.map { it.bankName }.distinct().filter { bank ->
+            PackageAccessResolver.isLocalQbBankAccessible(bank, qbLinks[bank], visState, accessible)
+        }.toSet()
+        val filtered = adminVisible.filter { it.bankName in allowedBanks }
+        if (visState.hasContentCatalogLoaded) {
+            AdminVisibilityPrefsStore.saveAllowedQbBanks(app, allowedBanks)
         }
-        filtered
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        filtered.sortedWith { a, b -> com.example.data.model.NaturalOrderComparator.compare(a.id, b.id) }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Exams State (Strictly filtered by active Admin catalog & examControls)
+    // Exams State (Strictly filtered by active Admin catalog, examControls, & active Free/Purchased packages)
     private val rawExamCourses: StateFlow<List<ExamCourseEntity>> = repository.allExamCourses
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val rawExams: StateFlow<List<ExamEntity>> = repository.allExams
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val allExamCourses: StateFlow<List<ExamCourseEntity>> = combine(
-        rawExamCourses,
+        combine(rawExamCourses, rawExams) { c, e -> c to e },
         _adminVisibilityState,
-        _catalogLinksVersion
-    ) { courses, visState, _ ->
+        _catalogLinksVersion,
+        packageAds,
+        packageEntitlements
+    ) { (courses, exams), visState, _, pkgs, entitlements ->
+        val packagesReady = visState.hasPackagesLoaded || pkgs.isNotEmpty()
+        if (!packagesReady) return@combine emptyList()
         val app = getApplication<Application>()
-        val filtered = AdminVisibilityFilter.filterVisibleExamCourses(
+        val examLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course")
+        val adminVisible = AdminVisibilityFilter.filterVisibleExamCourses(
             localCourses = courses,
             state = visState,
-            examCourseLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course"),
+            examCourseLinks = examLinks,
             fallbackAllowedCourseIds = AdminVisibilityPrefsStore.getAllowedExamCourses(app)
         )
-        if (visState.isAuthenticated && visState.hasExamCatalogLoaded) {
+        val accessible = PackageAccessResolver.collectAccessibleKeys(pkgs, entitlements)
+        val filtered = adminVisible.filter { ec ->
+            PackageAccessResolver.isLocalExamCourseAccessible(
+                course = ec,
+                linkMeta = examLinks[ec.id],
+                state = visState,
+                accessible = accessible,
+                localExamsForCourse = exams.filter { exam ->
+                    val cids = exam.effectiveCourseIds()
+                    ec.id in cids || cids.any { PackageAccessResolver.anyIdMatches(ec.id, listOf(it)) }
+                }
+            )
+        }
+        if (visState.hasExamCatalogLoaded) {
             AdminVisibilityPrefsStore.saveAllowedExamCourses(app, filtered.map { it.id }.toSet())
         }
         filtered
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    private val rawExams: StateFlow<List<ExamEntity>> = repository.allExams
+    }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allExams: StateFlow<List<ExamEntity>> = combine(
         rawExams,
         allExamCourses,
-        _adminVisibilityState
-    ) { exams, visibleCourses, visState ->
+        _adminVisibilityState,
+        packageAds,
+        packageEntitlements
+    ) { exams, visibleCourses, visState, pkgs, entitlements ->
+        val packagesReady = visState.hasPackagesLoaded || pkgs.isNotEmpty()
+        if (!packagesReady) return@combine emptyList()
+        val app = getApplication<Application>()
+        val examLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course")
+        val courseById = visibleCourses.associateBy { it.id }
+        val accessible = PackageAccessResolver.collectAccessibleKeys(pkgs, entitlements)
         AdminVisibilityFilter.filterAndPatchVisibleExams(exams, visibleCourses, visState)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+            .filter { exam ->
+                val matchingCourses = exam.effectiveCourseIds().mapNotNull { courseById[it] }
+                if (matchingCourses.isNotEmpty()) {
+                    matchingCourses.any { matchedCourse ->
+                        PackageAccessResolver.isExamEntityAccessible(
+                            exam = exam,
+                            course = matchedCourse,
+                            courseLinkMeta = examLinks[matchedCourse.id],
+                            state = visState,
+                            accessible = accessible
+                        )
+                    }
+                } else {
+                    PackageAccessResolver.isExamEntityAccessible(
+                        exam = exam,
+                        course = null,
+                        courseLinkMeta = examLinks[exam.courseId],
+                        state = visState,
+                        accessible = accessible
+                    )
+                }
+            }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val catalogExamCourses: StateFlow<List<RemoteExamCourseItem>> = combine(
+        combine(rawExamCourses, rawExams) { c, e -> c to e },
+        _adminVisibilityState,
+        packageAds,
+        packageEntitlements,
+        _catalogLinksVersion
+    ) { (localCourses, localExams), visState, pkgs, entitlements, _ ->
+        val packagesReady = visState.hasPackagesLoaded || pkgs.isNotEmpty()
+        if (!packagesReady) return@combine emptyList()
+        val app = getApplication<Application>()
+        val examLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course")
+        val accessible = PackageAccessResolver.collectAccessibleKeys(pkgs, entitlements)
+        visState.activeExamCourses
+            .filter {
+                PackageAccessResolver.isExamCourseCatalogItemAccessible(
+                    item = it,
+                    accessible = accessible,
+                    localCourses = localCourses,
+                    examLinks = examLinks,
+                    localExams = localExams
+                )
+            }
+            .sortedBy { it.title.lowercase() }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val packageBundleBreakdowns: StateFlow<Map<String, PackageBundleBreakdown>> = combine(
+        combine(rawCourses, rawExamCourses, rawExams) { c, ec, e -> Triple(c, ec, e) },
+        _adminVisibilityState,
+        packageAds,
+        _catalogLinksVersion
+    ) { (localCourses, localExamCourses, localExams), visState, pkgs, _ ->
+        if (pkgs.isEmpty()) return@combine emptyMap()
+        val app = getApplication<Application>()
+        val courseLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "course")
+        val examLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course")
+        pkgs.associate { pkg ->
+            pkg.id to PackageAccessResolver.resolvePackageBreakdown(
+                pkg = pkg,
+                activeCourses = visState.activeCourses,
+                activeQbFiles = visState.activeQbFiles,
+                activeExamCourses = visState.activeExamCourses,
+                examControls = visState.examControls,
+                localCourses = localCourses,
+                localExamCourses = localExamCourses,
+                localExams = localExams,
+                courseLinks = courseLinks,
+                examLinks = examLinks
+            )
+        }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val allExamAttempts: StateFlow<List<ExamAttemptEntity>> = repository.allExamAttempts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1900,6 +2788,12 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     // Notification / Toast Message
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _isImportingSharedArticle = MutableStateFlow(false)
+    val isImportingSharedArticle: StateFlow<Boolean> = _isImportingSharedArticle.asStateFlow()
+
+    private val _pendingSharedArticleDraft = MutableStateFlow<com.example.data.parser.SharedArticleDraft?>(null)
+    val pendingSharedArticleDraft: StateFlow<com.example.data.parser.SharedArticleDraft?> = _pendingSharedArticleDraft.asStateFlow()
 
     // Book Library State (Declared before init block so allBooks & activeBookTarget are initialized)
     private val rawBooks: StateFlow<List<BookEntity>> = bookRepository.allBooks
@@ -1921,7 +2815,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             AdminVisibilityPrefsStore.saveAllowedBooks(app, filtered.map { it.id }.toSet())
         }
         filtered
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allBookBookmarks: StateFlow<List<BookBookmarkEntity>> = bookRepository.allBookmarks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1939,33 +2834,63 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     val bookImportStatusText = MutableStateFlow<String?>(null)
 
     val activeBookTarget = MutableStateFlow<BookReaderTarget?>(null)
-    val ebookReaderPreferences = MutableStateFlow(bookRepository.loadEbookPreferences())
+    val ebookReaderPreferences = MutableStateFlow(EbookReaderPreferences())
 
     // Consolidated initialization AFTER all properties & StateFlows are initialized
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val fbUser = firebaseAuthManager.currentUser
+            if (fbUser != null) {
+                val cachedAds = HomeStatsCacheStore.loadPackageAds(app)
+                if (cachedAds.isNotEmpty() && _cachedPackageAds.value.isEmpty()) {
+                    _cachedPackageAds.value = cachedAds
+                }
+                val cachedEnt = HomeStatsCacheStore.loadPackageEntitlements(app, fbUser.uid)
+                if (_rawPackageEntitlements.value == PackageEntitlements()) {
+                    _rawPackageEntitlements.value = cachedEnt
+                }
+                val cachedStats = loadInitialHomeStatsSnapshot()
+                if (cachedStats.hasCachedContent && !_homeStatsSnapshot.value.hasCachedContent) {
+                    _homeStatsSnapshot.value = cachedStats
+                }
+            }
+            ebookReaderPreferences.value = bookRepository.loadEbookPreferences()
+            _managedUsers.value = loadManagedUsersFromPrefs()
+            val curUser = _currentUser.value
+            if (curUser != null && curUser.avatarUri.isNullOrBlank()) {
+                val localAvatar = java.io.File(app.filesDir, "profile_avatar.jpg")
+                if (localAvatar.exists() && localAvatar.length() > 0) {
+                    val uri = Uri.fromFile(localAvatar).toString()
+                    _currentUser.update { latest ->
+                        if (latest != null && latest.avatarUri.isNullOrBlank()) latest.copy(avatarUri = uri) else latest
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             allCourses.collect { courses ->
                 val app = getApplication<Application>()
                 val visibleIds = courses.map { it.id }.toSet()
                 val visState = _adminVisibilityState.value
-                if (visState.isAuthenticated && visState.hasContentCatalogLoaded) {
-                    val links = AdminVisibilityPrefsStore.loadLinksForModule(app, "course")
-                    val blockedIds = rawCourses.value.filter { lc ->
-                        val meta = links[lc.id]
-                        visState.inactiveCourses.any {
-                            com.example.data.firebase.AdminVisibilityFilter.matchesCatalogItem(
-                                lc.id, lc.title, lc.description.orEmpty(), meta, it
-                            )
-                        }
-                    }.map { it.id }.toSet()
-                    AdminVisibilityPrefsStore.saveAllowedCourses(
-                        context = app,
-                        hasGate = true,
-                        allowedCourseIds = visibleIds,
-                        blockedCourseIds = blockedIds
-                    )
-                } else if (!visState.isAuthenticated) {
-                    AdminVisibilityPrefsStore.clearSessionVisibility(app)
+                withContext(Dispatchers.IO) {
+                    if (visState.hasContentCatalogLoaded) {
+                        val links = AdminVisibilityPrefsStore.loadLinksForModule(app, "course")
+                        val blockedIds = rawCourses.value.filter { lc ->
+                            val meta = links[lc.id]
+                            visState.inactiveCourses.any {
+                                com.example.data.firebase.AdminVisibilityFilter.matchesCatalogItem(
+                                    lc.id, lc.title, lc.description.orEmpty(), meta, it
+                                )
+                            }
+                        }.map { it.id }.toSet()
+                        AdminVisibilityPrefsStore.saveAllowedCourses(
+                            context = app,
+                            hasGate = true,
+                            allowedCourseIds = visibleIds,
+                            blockedCourseIds = blockedIds
+                        )
+                    }
                 }
 
                 if (courses.isNotEmpty()) {
@@ -1991,12 +2916,12 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                             activeCourseId.value = savedActive
                         }
                     } else if (activeCourseId.value.isNotBlank() && courses.any { it.id == activeCourseId.value }) {
-                        coursePrefs.edit().putString("saved_active_course_id", activeCourseId.value).commit()
+                        coursePrefs.edit().putString("saved_active_course_id", activeCourseId.value).apply()
                     } else {
                         val fallback = _selectedCourseIds.value.firstOrNull { selId -> courses.any { it.id == selId } }
                             ?: courses.first().id
                         activeCourseId.value = fallback
-                        coursePrefs.edit().putString("saved_active_course_id", fallback).commit()
+                        coursePrefs.edit().putString("saved_active_course_id", fallback).apply()
                     }
                 } else {
                     activeCourseId.value = ""
@@ -2049,10 +2974,51 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
-        _managedUsers.value = loadManagedUsersFromPrefs()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (bookRepository.deduplicateBooks() > 0) {
+                _catalogLinksVersion.value += 1
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                combine(allCourses, allWords, activeCourseId) { c, w, a -> Triple(c, w, a) },
+                _adminVisibilityState,
+                packageAds,
+                hasRoomCoursesEmitted,
+                hasRoomWordsEmitted
+            ) { (courses, words, actId), visState, pkgs, roomCoursesReady, roomWordsReady ->
+                val packagesReady = visState.hasPackagesLoaded || pkgs.isNotEmpty()
+                Triple(Triple(courses, words, actId), visState, (roomCoursesReady && roomWordsReady) to packagesReady)
+            }
+                .map { (triple, visState, flags) ->
+                    val (courses, words, actId) = triple
+                    val (roomReady, packagesReady) = flags
+                    val currentCached = _homeStatsSnapshot.value
+                    if ((!roomReady || !packagesReady) && currentCached.hasCachedContent && courses.isEmpty() && words.isEmpty()) {
+                        return@map false to currentCached
+                    }
+                    if (courses.isEmpty() && words.isEmpty() && (!visState.hasContentCatalogLoaded || !visState.hasPackagesLoaded) && currentCached.hasCachedContent) {
+                        return@map false to currentCached
+                    }
+                    true to HomeStatsCalculator.computeSnapshot(courses, words, actId)
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { (shouldUpdate, snapshot) ->
+                    if (shouldUpdate) {
+                        _homeStatsSnapshot.value = snapshot
+                        if (snapshot.hasCachedContent || _adminVisibilityState.value.hasContentCatalogLoaded) {
+                            HomeStatsCacheStore.saveSnapshot(
+                                getApplication(),
+                                currentStatsCacheUserKey(),
+                                snapshot
+                            )
+                        }
+                    }
+                }
+        }
         startAdminCatalogObservers()
         firebaseAuthManager.currentUser?.let { existingUser ->
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 completeFirebaseSignIn(existingUser, existingUser.providerData.lastOrNull()?.providerId ?: "email", initialBoot = true)
             }
         }
@@ -2149,6 +3115,15 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
      */
     private suspend fun clearLocalAccountSessionState() {
         repository.clearLocalUserProgressForAccountSwitch()
+        HomeStatsCacheStore.clearUserStatsCache(getApplication())
+        _homeStatsSnapshot.value = HomeStatsSnapshot()
+        _cachedPackageAds.value = emptyList()
+        _rawPackageEntitlements.value = PackageEntitlements()
+        _remoteEmailEntitlements.value = PackageEntitlements()
+        _remoteEnrolledPackageEntitlements.value = PackageEntitlements()
+        _remoteEnrolledCourseEntitlements.value = PackageEntitlements()
+        _remoteEnrolledExamCourseIds.value = emptySet()
+        _activatingPackageIds.value = emptySet()
         currentWordIndex.value = 0
         selectedGroups.value = emptySet()
         selectedStatuses.value = emptySet()
@@ -2239,12 +3214,14 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             .putString("bio", session.bio)
             .apply()
 
+        val stayOnCurrentScreen = !initialBoot && _currentUser.value?.isGuest == true && _showLoginScreen.value
         _loginError.value = null
         _loginInfo.value = null
         _phoneVerificationId.value = null
         phoneResendToken = null
+        _showLoginScreen.value = false
         _currentUser.value = session
-        if (!initialBoot) {
+        if (!initialBoot && !stayOnCurrentScreen) {
             routeBackStack.clear()
             _currentRoute.value = "home"
         }
@@ -2263,6 +3240,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
         // Sync ONLY this signed-in account's Firestore data first, then check this Gmail's Google Drive
         viewModelScope.launch {
+            refreshPackageEntitlementsFromCloud(showToastOnUnlock = false)
             _isSyncingCloud.value = true
             val syncRes = firestoreSyncRepository.performFullHybridSync(appDatabase)
             _isSyncingCloud.value = false
@@ -2436,6 +3414,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun skipLoginAsGuest() {
+        val stayOnCurrentScreen = _currentUser.value != null && _showLoginScreen.value
         profilePrefs.edit()
             .putBoolean("auth_has_entered", true)
             .putString("auth_method", "guest")
@@ -2447,8 +3426,11 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         _loginError.value = null
         _loginInfo.value = null
         _phoneVerificationId.value = null
-        routeBackStack.clear()
-        _currentRoute.value = "home"
+        _showLoginScreen.value = false
+        if (!stayOnCurrentScreen) {
+            routeBackStack.clear()
+            _currentRoute.value = "home"
+        }
         val session = loadSavedUserSession()
         _currentUser.value = session
         startAdminCatalogObservers()
@@ -2479,7 +3461,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             _phoneVerificationId.value = null
             phoneResendToken = null
             _isAdminEmailVerified.value = false
-            _currentUser.value = loadSavedUserSession()
+            _showLoginScreen.value = false
+            _currentUser.value = null
             startAdminCatalogObservers()
             _statusMessage.value = "Signed out"
         }
@@ -2676,24 +3659,58 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         googleDriveBackupCoordinator.consumePendingAuthIntent()
     }
 
+    private suspend fun selectPreferredVisibleCourseAfterRestore() {
+        val app = getApplication<Application>()
+        val visState = _adminVisibilityState.value
+        val pkgs = packageAds.value
+        val entitlements = currentMergedEntitlements()
+        val links = AdminVisibilityPrefsStore.loadLinksForModule(app, "course")
+        val rawCourseList = repository.allCourses.firstOrNull() ?: emptyList()
+        val words = repository.allWords.firstOrNull() ?: emptyList()
+        val wordCounts = words.groupingBy { it.courseId }.eachCount()
+        val progressScores = words.groupingBy { it.courseId }.fold(0) { acc, w ->
+            val studied = (w.status.isNotBlank() && w.status != "unrated") ||
+                w.timesReviewed > 0 || w.quizCorrectCount > 0 || w.quizIncorrectCount > 0
+            if (studied) acc + 1 else acc
+        }
+        val visibleCourses = run {
+            val accessible = PackageAccessResolver.collectAccessibleKeys(pkgs, entitlements)
+            val entitled = rawCourseList.filter { c ->
+                PackageAccessResolver.isLocalCourseAccessible(c, links[c.id], visState, accessible)
+            }
+            AdminVisibilityFilter.filterVisibleCourses(
+                localCourses = entitled,
+                state = visState,
+                courseLinks = links,
+                fallbackAllowedCourseIds = AdminVisibilityPrefsStore.getAllowedCourses(app),
+                fallbackBlockedCourseIds = AdminVisibilityPrefsStore.getBlockedCourses(app),
+                wordCountsByCourseId = wordCounts,
+                progressScoresByCourseId = progressScores
+            )
+        }
+        val savedId = coursePrefs.getString("saved_active_course_id", "") ?: ""
+        if (visibleCourses.isNotEmpty()) {
+            val targetCourseId = if (savedId.isNotBlank() && visibleCourses.any { it.id == savedId }) {
+                savedId
+            } else {
+                visibleCourses.maxByOrNull { c ->
+                    (progressScores[c.id] ?: 0) * 20 + (wordCounts[c.id] ?: 0)
+                }?.id ?: visibleCourses.first().id
+            }
+            selectCourse(targetCourseId)
+        } else {
+            activeCourseId.value = ""
+            _selectedCourseIds.value = emptySet()
+            coursePrefs.edit().putString("saved_active_course_id", "").apply()
+        }
+    }
+
     private suspend fun refreshStateAfterDriveRestore(uid: String) {
         reloadProfileFromStorage()
         reloadAllPreferences()
+        examQuestionFlags.value = ExamQuestionFlagsStore.load(getApplication())
         repository.refreshProgressAndSync(uid)
-        val courses = repository.allCourses.firstOrNull() ?: emptyList()
-        val savedId = coursePrefs.getString("saved_active_course_id", "") ?: ""
-        val words = repository.allWords.firstOrNull() ?: emptyList()
-        if (courses.isNotEmpty()) {
-            val targetCourseId = if (savedId.isNotBlank() && courses.any { it.id == savedId }) {
-                savedId
-            } else {
-                courses.maxByOrNull { c ->
-                    val cWords = words.filter { it.courseId == c.id }
-                    cWords.count { it.status != "unrated" } * 20 + cWords.size
-                }?.id ?: courses.first().id
-            }
-            selectCourse(targetCourseId)
-        }
+        selectPreferredVisibleCourseAfterRestore()
     }
 
     fun triggerManualBackup() {
@@ -2729,20 +3746,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 reloadAllPreferences()
                 _statusMessage.value = "Successfully restored $count items from linked Drive folder!"
                 repository.refreshProgressAndSync(uid)
-                val courses = repository.allCourses.firstOrNull() ?: emptyList()
-                val savedId = coursePrefs.getString("saved_active_course_id", "") ?: ""
-                val words = repository.allWords.firstOrNull() ?: emptyList()
-                if (courses.isNotEmpty()) {
-                    val targetCourseId = if (savedId.isNotBlank() && courses.any { it.id == savedId }) {
-                        savedId
-                    } else {
-                        courses.maxByOrNull { c ->
-                            val cWords = words.filter { it.courseId == c.id }
-                            cWords.count { it.status != "unrated" } * 20 + cWords.size
-                        }?.id ?: courses.first().id
-                    }
-                    selectCourse(targetCourseId)
-                }
+                selectPreferredVisibleCourseAfterRestore()
             }
         }
     }
@@ -2777,20 +3781,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 reloadAllPreferences()
                 _statusMessage.value = "Successfully restored $count items from Google Drive / Storage!"
                 repository.refreshProgressAndSync(uid)
-                val courses = repository.allCourses.firstOrNull() ?: emptyList()
-                val savedId = coursePrefs.getString("saved_active_course_id", "") ?: ""
-                val words = repository.allWords.firstOrNull() ?: emptyList()
-                if (courses.isNotEmpty()) {
-                    val targetCourseId = if (savedId.isNotBlank() && courses.any { it.id == savedId }) {
-                        savedId
-                    } else {
-                        courses.maxByOrNull { c ->
-                            val cWords = words.filter { it.courseId == c.id }
-                            cWords.count { it.status != "unrated" } * 20 + cWords.size
-                        }?.id ?: courses.first().id
-                    }
-                    selectCourse(targetCourseId)
-                }
+                selectPreferredVisibleCourseAfterRestore()
             }.onFailure { err ->
                 _statusMessage.value = "Restore failed: ${err.message}"
             }
@@ -2811,20 +3802,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 reloadAllPreferences()
                 _statusMessage.value = "Successfully restored $count items across courses!"
                 repository.refreshProgressAndSync(uid)
-                val courses = repository.allCourses.firstOrNull() ?: emptyList()
-                val savedId = coursePrefs.getString("saved_active_course_id", "") ?: ""
-                val words = repository.allWords.firstOrNull() ?: emptyList()
-                if (courses.isNotEmpty()) {
-                    val targetCourseId = if (savedId.isNotBlank() && courses.any { it.id == savedId }) {
-                        savedId
-                    } else {
-                        courses.maxByOrNull { c ->
-                            val cWords = words.filter { it.courseId == c.id }
-                            cWords.count { it.status != "unrated" } * 20 + cWords.size
-                        }?.id ?: courses.first().id
-                    }
-                    selectCourse(targetCourseId)
-                }
+                selectPreferredVisibleCourseAfterRestore()
             }.onFailure { err ->
                 _statusMessage.value = "Restore failed: ${err.message}"
             }
@@ -2871,7 +3849,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun deleteQuestionsByBankName(bankName: String) {
+    fun deleteQuestionsByBankName(bankName: String, keepProgress: Boolean = true) {
         viewModelScope.launch {
             val app = getApplication<Application>()
             val linkedMeta = AdminVisibilityPrefsStore.loadLinksForModule(app, "qb")[bankName]
@@ -2882,8 +3860,12 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 AdminVisibilityPrefsStore.removeCatalogLinkByLocalKey(app, "qb", bankName)
                 _catalogLinksVersion.value += 1
             }
-            repository.deleteQuestionsByBankName(bankName)
-            _statusMessage.value = "Deleted Question Bank: $bankName"
+            repository.deleteQuestionsByBankName(bankName, keepProgress)
+            _statusMessage.value = if (keepProgress) {
+                "Removed Question Bank: $bankName (progress saved)"
+            } else {
+                "Deleted Question Bank & progress: $bankName"
+            }
         }
     }
 
@@ -3090,10 +4072,14 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun clearAllQuestionBank() {
+    fun clearAllQuestionBank(keepProgress: Boolean = true) {
         viewModelScope.launch {
-            repository.clearAllQuestionBank()
-            _statusMessage.value = "Question bank cleared"
+            repository.clearAllQuestionBank(keepProgress)
+            _statusMessage.value = if (keepProgress) {
+                "Question bank cleared (progress saved)"
+            } else {
+                "Question bank & progress cleared"
+            }
         }
     }
 
@@ -3169,6 +4155,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                     syncedContentHash = outcome.contentSha256,
                     syncedAt = System.currentTimeMillis()
                 )
+                bookRepository.deduplicateBooks()
                 _catalogLinksVersion.value += 1
                 _statusMessage.value = "'${book.title}' (${book.totalPages} pages) synced offline!"
             }.onFailure { err ->
@@ -3178,7 +4165,12 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun downloadAllCatalogBooks() {
-        val list = catalogBooks.value
+        val list = catalogBooks.value.distinctBy { item ->
+            item.driveFileId.takeIf { it.isNotBlank() }?.let { "drive:$it" }
+                ?: com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(item.title)
+                    .takeIf { it.isNotBlank() }?.let { "title:$it" }
+                ?: item.id
+        }
         if (list.isEmpty()) {
             _statusMessage.value = "No active Admin books available to download."
             return
@@ -3187,13 +4179,14 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             isImportingBooks.value = true
             var successCount = 0
             val app = getApplication<Application>()
-            val links = AdminVisibilityPrefsStore.loadLinksForModule(app, "book")
-            val existingBooks = bookRepository.getAllBooksList()
+            bookRepository.deduplicateBooks()
             list.forEachIndexed { idx, item ->
                 if (item.id !in downloadingBookFileIds.value) {
                     downloadingBookFileIds.value = downloadingBookFileIds.value + item.id
                     AdminVisibilityPrefsStore.clearCatalogItemDismissed(app, "book", item.id)
                     bookImportStatusText.value = "Downloading ${idx + 1}/${list.size}: ${item.title}"
+                    val links = AdminVisibilityPrefsStore.loadLinksForModule(app, "book")
+                    val existingBooks = bookRepository.getAllBooksList()
                     val existingBook = existingBooks.firstOrNull { bk ->
                         AdminVisibilityFilter.matchesCatalogItem(bk.id, bk.title, bk.sourceRef, links[bk.id], item)
                     }
@@ -3219,6 +4212,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                     downloadingBookFileIds.value = downloadingBookFileIds.value - item.id
                 }
             }
+            bookRepository.deduplicateBooks()
             _catalogLinksVersion.value += 1
             isImportingBooks.value = false
             bookImportStatusText.value = null
@@ -3370,8 +4364,190 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         return bookRepository.searchInsideBook(bookId, query)
     }
 
+    private suspend fun resolveLocalBookIdsForCatalogLinks(
+        linkedBookIds: List<String>,
+        linkedBookTitles: List<String>
+    ): Set<String> {
+        if (linkedBookIds.isEmpty() && linkedBookTitles.isEmpty()) return emptySet()
+        val app = getApplication<Application>()
+        val visState = _adminVisibilityState.value
+        val bookLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "book")
+        val normalizedTitles = linkedBookTitles
+            .map { com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        val candidateBooks = allBooks.value.ifEmpty { bookRepository.getAllBooksList() }
+        return candidateBooks.filter { bk ->
+            val meta = bookLinks[bk.id]
+            val bookKeys = buildList {
+                add(bk.id)
+                meta?.catalogId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                meta?.driveFileId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                com.example.data.firebase.AdminCatalogParser.extractDriveIdFromAny(bk.sourceRef)?.let { add(it) }
+                if (visState.hasContentCatalogLoaded) {
+                    visState.activeBooks.firstOrNull { catBook ->
+                        AdminVisibilityFilter.matchesCatalogItem(bk.id, bk.title, bk.sourceRef, meta, catBook)
+                    }?.let { matchedCat ->
+                        add(matchedCat.id)
+                        if (matchedCat.driveFileId.isNotBlank()) add(matchedCat.driveFileId)
+                    }
+                }
+            }
+            val idMatch = linkedBookIds.isNotEmpty() && bookKeys.any { key ->
+                PackageAccessResolver.anyIdMatches(key, linkedBookIds)
+            }
+            val titleMatch = normalizedTitles.isNotEmpty() &&
+                com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(bk.title) in normalizedTitles
+            idMatch || titleMatch
+        }.map { it.id }.toSet()
+    }
+
     suspend fun findBookPassagesForQuestion(questionItem: QuizQuestionItem): List<BookPassageMatch> {
-        return bookRepository.searchForMcqPassages(questionItem, maxResults = 3)
+        val bankName = questionItem.bankName.trim()
+        if (bankName.isBlank()) return emptyList()
+        val app = getApplication<Application>()
+        val visState = _adminVisibilityState.value
+        val qbLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "qb")
+        val localQbMeta = qbLinks[bankName]
+        val remoteQb = if (visState.hasContentCatalogLoaded) {
+            visState.activeQbFiles.firstOrNull { item ->
+                AdminVisibilityFilter.matchesCatalogItem(bankName, bankName, "", localQbMeta, item)
+            }
+        } else null
+
+        val linkedBookIds = (remoteQb?.linkedBookIds ?: localQbMeta?.linkedBookIds).orEmpty()
+        val linkedBookTitles = (remoteQb?.linkedBookTitles ?: localQbMeta?.linkedBookTitles).orEmpty()
+
+        if (remoteQb != null &&
+            (remoteQb.linkedBookIds != localQbMeta?.linkedBookIds || remoteQb.linkedBookTitles != localQbMeta?.linkedBookTitles)
+        ) {
+            AdminVisibilityPrefsStore.saveCatalogLink(
+                context = app,
+                module = "qb",
+                localKey = bankName,
+                catalogId = remoteQb.id,
+                driveFileId = remoteQb.driveFileId,
+                title = remoteQb.title,
+                linkedBookIds = remoteQb.linkedBookIds,
+                linkedBookTitles = remoteQb.linkedBookTitles
+            )
+        }
+
+        val matchedLocalBookIds = resolveLocalBookIdsForCatalogLinks(linkedBookIds, linkedBookTitles)
+        if (matchedLocalBookIds.isEmpty()) return emptyList()
+        return bookRepository.searchForMcqPassages(
+            questionItem = questionItem,
+            linkedBookIds = matchedLocalBookIds,
+            maxResults = 3
+        )
+    }
+
+    suspend fun findBookPassagesForExamQuestion(
+        exam: ExamEntity,
+        question: ExamQuestionEntity
+    ): List<BookPassageMatch> {
+        val effectiveCourseIds = exam.effectiveCourseIds()
+        if (effectiveCourseIds.isEmpty()) return emptyList()
+        val app = getApplication<Application>()
+        val visState = _adminVisibilityState.value
+        val examLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course")
+        val localExamCourses = rawExamCourses.value.ifEmpty { repository.getAllExamCoursesList() }
+
+        val matchedLocalCourses = localExamCourses.filter { ec ->
+            ec.id in effectiveCourseIds || PackageAccessResolver.anyIdMatches(ec.id, effectiveCourseIds)
+        }
+
+        val linkedBookIds = linkedSetOf<String>()
+        val linkedBookTitles = linkedSetOf<String>()
+
+        if (visState.hasExamCatalogLoaded) {
+            for (remoteCourse in visState.activeExamCourses) {
+                val matchedLocal = matchedLocalCourses.firstOrNull { lc ->
+                    AdminVisibilityFilter.matchesExamCourse(lc, examLinks[lc.id], remoteCourse)
+                }
+                val directIdMatch = PackageAccessResolver.anyIdMatches(remoteCourse.id, effectiveCourseIds) ||
+                    (remoteCourse.excelCourseId.isNotBlank() &&
+                        PackageAccessResolver.anyIdMatches(remoteCourse.excelCourseId, effectiveCourseIds)) ||
+                    (remoteCourse.driveFileId.isNotBlank() &&
+                        PackageAccessResolver.anyIdMatches(remoteCourse.driveFileId, effectiveCourseIds))
+
+                if (matchedLocal != null || directIdMatch) {
+                    linkedBookIds.addAll(remoteCourse.linkedBookIds)
+                    linkedBookTitles.addAll(remoteCourse.linkedBookTitles)
+
+                    val localKey = matchedLocal?.id
+                    val localMeta = localKey?.let { examLinks[it] }
+                    if (localKey != null &&
+                        (remoteCourse.linkedBookIds != localMeta?.linkedBookIds ||
+                            remoteCourse.linkedBookTitles != localMeta?.linkedBookTitles)
+                    ) {
+                        AdminVisibilityPrefsStore.saveCatalogLink(
+                            context = app,
+                            module = "exam_course",
+                            localKey = localKey,
+                            catalogId = remoteCourse.id,
+                            driveFileId = remoteCourse.driveFileId,
+                            title = remoteCourse.title,
+                            syncedFingerprint = localMeta?.syncedFingerprint ?: "",
+                            syncedContentHash = localMeta?.syncedContentHash ?: "",
+                            syncedAt = localMeta?.syncedAt ?: 0L,
+                            linkedBookIds = remoteCourse.linkedBookIds,
+                            linkedBookTitles = remoteCourse.linkedBookTitles
+                        )
+                    }
+                }
+            }
+        }
+
+        for (cid in effectiveCourseIds) {
+            examLinks[cid]?.let { meta ->
+                linkedBookIds.addAll(meta.linkedBookIds)
+                linkedBookTitles.addAll(meta.linkedBookTitles)
+            }
+        }
+        for ((localKey, meta) in examLinks) {
+            if (PackageAccessResolver.anyIdMatches(localKey, effectiveCourseIds) ||
+                (meta.catalogId.isNotBlank() && PackageAccessResolver.anyIdMatches(meta.catalogId, effectiveCourseIds))
+            ) {
+                linkedBookIds.addAll(meta.linkedBookIds)
+                linkedBookTitles.addAll(meta.linkedBookTitles)
+            }
+        }
+
+        val matchedLocalBookIds = resolveLocalBookIdsForCatalogLinks(
+            linkedBookIds = linkedBookIds.toList(),
+            linkedBookTitles = linkedBookTitles.toList()
+        )
+        if (matchedLocalBookIds.isEmpty()) return emptyList()
+
+        val resolved = com.example.data.parser.QuestionAnswerResolver.resolve(
+            rawOpt1 = question.opt1,
+            rawOpt2 = question.opt2,
+            rawOpt3 = question.opt3,
+            rawOpt4 = question.opt4,
+            rawOpt5 = question.opt5,
+            rawAnswer = question.answer
+        )
+        val adapterItem = QuizQuestionItem(
+            id = question.id,
+            sheetType = "exam",
+            question = question.question,
+            opt1 = resolved.cleanOpt1,
+            opt2 = resolved.cleanOpt2,
+            opt3 = resolved.cleanOpt3,
+            opt4 = resolved.cleanOpt4,
+            opt5 = resolved.cleanOpt5,
+            answer = resolved.correctAnswer,
+            explanation = question.explanation,
+            stem = question.stem,
+            bankName = exam.courseTitle.ifBlank { exam.title }
+        )
+        return bookRepository.searchForMcqPassages(
+            questionItem = adapterItem,
+            linkedBookIds = matchedLocalBookIds,
+            maxResults = 3
+        )
     }
 
     // ---------------------------------------------------------
@@ -3438,12 +4614,24 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun enrollCatalogExamCourse(item: RemoteExamCourseItem) {
+        val app = getApplication<Application>()
+        val existingLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course")
+        val accessible = PackageAccessResolver.collectAccessibleKeys(packageAds.value, currentMergedEntitlements())
+        if (!PackageAccessResolver.isExamCourseCatalogItemAccessible(
+                item = item,
+                accessible = accessible,
+                localCourses = rawExamCourses.value,
+                examLinks = existingLinks,
+                localExams = rawExams.value
+            )
+        ) {
+            _statusMessage.value = "Purchase a package containing '${item.title}' to unlock this Exam Batch."
+            return
+        }
         val eid = item.id
         if (eid in enrollingExamCourseIds.value) return
         enrollingExamCourseIds.value = enrollingExamCourseIds.value + eid
         viewModelScope.launch {
-            val app = getApplication<Application>()
-            val existingLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course")
             val existingCourse = repository.getAllExamCoursesList().firstOrNull { local ->
                 AdminVisibilityFilter.matchesExamCourse(local, existingLinks[local.id], item)
             }
@@ -3466,10 +4654,11 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                         title = item.title,
                         syncedFingerprint = currentFp,
                         syncedContentHash = linkMeta?.syncedContentHash,
-                        syncedAt = System.currentTimeMillis()
+                        syncedAt = System.currentTimeMillis(),
+                        linkedBookIds = item.linkedBookIds,
+                        linkedBookTitles = item.linkedBookTitles
                     )
                     _catalogLinksVersion.value += 1
-                    firestoreSyncRepository.syncExamEnrollment(updated)
                     _statusMessage.value = if (updated.isEnrolled) {
                         "Enrolled in ${updated.title}."
                     } else {
@@ -3504,13 +4693,16 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                         title = item.title,
                         syncedFingerprint = currentFp,
                         syncedContentHash = outcome.contentSha256,
-                        syncedAt = System.currentTimeMillis()
+                        syncedAt = System.currentTimeMillis(),
+                        linkedBookIds = item.linkedBookIds,
+                        linkedBookTitles = item.linkedBookTitles
                     )
-                    firestoreSyncRepository.syncExamEnrollment(course)
                 }
                 _catalogLinksVersion.value += 1
                 val targetCourseIds = targetCourses.map { it.id }.toSet()
-                val examCount = summary.exams.count { it.exam.courseId in targetCourseIds }
+                val examCount = summary.exams.count { bundle ->
+                    bundle.exam.effectiveCourseIds().any { it in targetCourseIds }
+                }
                 _statusMessage.value = when {
                     !nextEnroll -> "Unenrolled from '${item.title}'."
                     examCount > 0 -> "Enrolled in '${item.title}' ($examCount exams ready)!"
@@ -3522,15 +4714,37 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun toggleExamCourseEnrollment(courseId: String, enrolled: Boolean) {
+    fun toggleExamCourseEnrollment(courseId: String, enrolled: Boolean, keepProgress: Boolean = true) {
         viewModelScope.launch {
-            val updated = repository.setExamCourseEnrolled(courseId, enrolled)
+            if (enrolled) {
+                val app = getApplication<Application>()
+                val visState = _adminVisibilityState.value
+                val examLinks = AdminVisibilityPrefsStore.loadLinksForModule(app, "exam_course")
+                val accessible = PackageAccessResolver.collectAccessibleKeys(packageAds.value, currentMergedEntitlements())
+                val localCourse = repository.getAllExamCoursesList().firstOrNull { it.id == courseId }
+                val localExamsForCourse = repository.getExamsByCourseIdList(courseId)
+                if (localCourse == null || !PackageAccessResolver.isLocalExamCourseAccessible(
+                        course = localCourse,
+                        linkMeta = examLinks[localCourse.id],
+                        state = visState,
+                        accessible = accessible,
+                        localExamsForCourse = localExamsForCourse
+                    )
+                ) {
+                    _statusMessage.value = "Purchase a package to unlock this Exam Batch."
+                    return@launch
+                }
+            }
+            val updated = if (enrolled) {
+                repository.setExamCourseEnrolled(courseId, true)
+            } else {
+                repository.unenrollExamCourse(courseId, keepProgress)
+            }
             if (updated != null) {
-                firestoreSyncRepository.syncExamEnrollment(updated)
-                _statusMessage.value = if (enrolled) {
-                    "Enrolled in ${updated.title}."
-                } else {
-                    "Unenrolled from ${updated.title}."
+                _statusMessage.value = when {
+                    enrolled -> "Enrolled in ${updated.title}."
+                    keepProgress -> "Unenrolled from ${updated.title} (progress saved)."
+                    else -> "Unenrolled from ${updated.title} (progress deleted)."
                 }
             }
         }
@@ -3562,15 +4776,139 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 participantName = participantName
             )
             repository.recordExamAttempt(enriched)
+            examQuestionStatsCache.remove(exam.id)
             val courseAttempts = repository.getAttemptsForCourseList(exam.courseId)
+            val examQuestions = repository.getQuestionsForExamList(exam.id)
             firestoreSyncRepository.syncExamAttemptAndLeaderboard(
                 exam = exam,
                 attempt = enriched,
                 participantName = participantName,
-                courseAttemptsForUser = courseAttempts
+                courseAttemptsForUser = courseAttempts,
+                examQuestions = examQuestions
+            )
+            // Back up personal exam attempt/marksheet to user's Google Drive (not Firestore)
+            googleDriveBackupCoordinator.scheduleAutoBackupIfConnected(
+                userId = user?.userId ?: "1235",
+                accountEmail = user?.email.orEmpty(),
+                scope = viewModelScope
             )
         }
     }
+
+    fun setExamQuestionFlagTags(exam: ExamEntity, question: ExamQuestionEntity, tags: List<String>) {
+        val cleaned = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val updated = LinkedHashMap(examQuestionFlags.value)
+        if (cleaned.isEmpty()) {
+            updated.remove(question.id)
+        } else {
+            updated[question.id] = ExamQuestionFlag(
+                questionId = question.id,
+                examId = exam.id,
+                courseId = exam.courseId,
+                tags = cleaned,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        examQuestionFlags.value = updated
+        ExamQuestionFlagsStore.save(getApplication(), updated)
+        // Persist personal flag tags locally & schedule Google Drive backup (not Firestore)
+        val user = _currentUser.value
+        googleDriveBackupCoordinator.scheduleAutoBackupIfConnected(
+            userId = user?.userId ?: "1235",
+            accountEmail = user?.email.orEmpty(),
+            scope = viewModelScope
+        )
+    }
+
+    suspend fun loadAggregatedExamReviewRows(exams: List<ExamEntity>): List<ExamAggregatedReviewRow> =
+        withContext(Dispatchers.IO) {
+            if (exams.isEmpty()) return@withContext emptyList()
+            val attemptsByExam = allExamAttempts.value.groupBy { it.examId }
+            val flagsMap = examQuestionFlags.value
+            val targetExams = exams.filter { exam ->
+                !attemptsByExam[exam.id].isNullOrEmpty() || flagsMap.values.any { it.examId == exam.id }
+            }
+            if (targetExams.isEmpty()) return@withContext emptyList()
+
+            val allExamQuestions = repository.getQuestionsForExamsList(targetExams.map { it.id })
+                .groupBy { it.examId }
+
+            val rows = mutableListOf<ExamAggregatedReviewRow>()
+            var runningIdx = 0
+            targetExams
+                .sortedByDescending { attemptsByExam[it.id]?.maxOfOrNull { a -> a.attemptedAt } ?: 0L }
+                .forEach { exam ->
+                    val latestAttempt = attemptsByExam[exam.id]?.maxByOrNull { it.attemptedAt }
+                    val decodedAnswers = ExamCodec.decodeAnswersJson(latestAttempt?.answersJson)
+                    val questions = allExamQuestions[exam.id].orEmpty()
+                    questions.forEach { q ->
+                        val hasAttempt = latestAttempt != null
+                        val isFlagged = flagsMap[q.id]?.isFlagged == true
+                        if (!hasAttempt && !isFlagged) return@forEach
+
+                        val chosen = if (hasAttempt) decodedAnswers[q.id] else null
+                        val isSkip = chosen.isNullOrBlank()
+                        val isRight = !isSkip && chosen.trim().equals(q.answer.trim(), ignoreCase = true)
+                        rows.add(
+                            ExamAggregatedReviewRow(
+                                index = runningIdx++,
+                                exam = exam,
+                                question = q,
+                                chosenOption = chosen,
+                                isCorrect = isRight,
+                                isSkipped = isSkip,
+                                attemptedAt = latestAttempt?.attemptedAt ?: 0L,
+                                attemptId = latestAttempt?.id ?: ""
+                            )
+                        )
+                    }
+                }
+            rows
+        }
+
+    suspend fun loadExamQuestionStats(examId: String): Map<String, ExamQuestionParticipantStats> =
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val cached = examQuestionStatsCache[examId]
+            if (cached != null && now - cached.first < 60_000L && cached.second.isNotEmpty()) {
+                return@withContext cached.second
+            }
+
+            // Build real local stats fallback from user's own attempt (never fake data)
+            val localStats = linkedMapOf<String, ExamQuestionParticipantStats>()
+            val attempts = allExamAttempts.value.filter { it.examId == examId }
+            val latest = attempts.firstOrNull { it.isRunningAttempt } ?: attempts.maxByOrNull { it.attemptedAt }
+            if (latest != null) {
+                val questions = repository.getQuestionsForExamList(examId)
+                val answers = ExamCodec.decodeAnswersJson(latest.answersJson)
+                questions.forEach { q ->
+                    val chosen = answers[q.id]?.trim().orEmpty()
+                    val isSkip = chosen.isBlank()
+                    val isRight = !isSkip && chosen.equals(q.answer.trim(), ignoreCase = true)
+                    localStats[q.id] = ExamQuestionParticipantStats(
+                        rightCount = if (isRight) 1 else 0,
+                        wrongCount = if (!isSkip && !isRight) 1 else 0,
+                        skippedCount = if (isSkip) 1 else 0,
+                        isGlobal = false
+                    )
+                }
+            }
+
+            if (firebaseAuthManager.currentUser != null) {
+                val remote = firestoreSyncRepository.fetchAllQuestionStatsForExam(examId).getOrNull()
+                if (!remote.isNullOrEmpty()) {
+                    val merged = LinkedHashMap(localStats)
+                    merged.putAll(remote)
+                    examQuestionStatsCache[examId] = now to merged
+                    return@withContext merged
+                }
+            }
+
+            if (localStats.isNotEmpty()) {
+                examQuestionStatsCache[examId] = now to localStats
+            }
+            localStats
+        }
 
     suspend fun loadExamLeaderboard(exam: ExamEntity): Pair<List<ExamLeaderboardEntry>, String?> {
         val currentUid = firebaseAuthManager.currentUser?.uid ?: _currentUser.value?.userId ?: "local_user"
@@ -3631,7 +4969,6 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             .values
             .mapNotNull { list ->
                 list.filter { it.isRunningAttempt }.minByOrNull { it.attemptedAt }
-                    ?: list.maxByOrNull { it.obtainedMarks }
             }
 
         val cloudResult = firestoreSyncRepository.fetchCourseLeaderboard(courseId)

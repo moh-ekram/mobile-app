@@ -234,6 +234,8 @@
         "revision": { "type": "integer" },
         "driveModifiedTime": { "type": "string" },
         "itemCount": { "type": "integer" },
+        "linkedBookIds": { "type": "array", "items": { "type": "string" } },
+        "linkedBookTitles": { "type": "array", "items": { "type": "string" } },
         "isActive": { "type": "boolean" },
         "updatedAt": { "type": "integer" }
       },
@@ -276,6 +278,51 @@
         "updatedAt": { "type": "integer" }
       },
       "required": ["examId", "isActive"]
+    },
+    "PackageAdItem": {
+      "title": "PackageAdItem",
+      "description": "Promotional course/package banner managed from Web Admin Console (custom image or template) at /packages/{docId}",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "badgeText": { "type": "string" },
+        "bannerMode": { "type": "string", "enum": ["template", "image"] },
+        "imageUrl": { "type": "string" },
+        "features": { "type": "array", "items": { "type": "string" } },
+        "courseIds": { "type": "array", "items": { "type": "string" } },
+        "qbIds": { "type": "array", "items": { "type": "string" } },
+        "examCourseIds": { "type": "array", "items": { "type": "string" } },
+        "examIds": { "type": "array", "items": { "type": "string" } },
+        "priceText": { "type": "string" },
+        "originalPriceText": { "type": "string" },
+        "accentColorHex": { "type": "string" },
+        "ctaLabel": { "type": "string" },
+        "targetRoute": { "type": "string" },
+        "actionUrl": { "type": "string" },
+        "description": { "type": "string" },
+        "displayOrder": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["title", "isActive"]
+    },
+    "UserEnrolledPackage": {
+      "title": "UserEnrolledPackage",
+      "description": "Purchased/enrolled package record verified from checkout transaction claim at /users/{userId}/enrolledPackages/{packageId}",
+      "type": "object",
+      "properties": {
+        "packageId": { "type": "string" },
+        "userId": { "type": "string" },
+        "transactionId": { "type": "string" },
+        "status": { "type": "string" },
+        "courseIds": { "type": "array", "items": { "type": "string" } },
+        "qbIds": { "type": "array", "items": { "type": "string" } },
+        "examCourseIds": { "type": "array", "items": { "type": "string" } },
+        "examIds": { "type": "array", "items": { "type": "string" } },
+        "enrolledAt": { "type": "integer" }
+      },
+      "required": ["packageId", "userId"]
     }
   },
   "firestore": {
@@ -338,6 +385,14 @@
     "/examControls/{docId}": {
       "schema": { "$ref": "#/entities/ExamControlItem" },
       "description": "Per-exam live visibility, title, date, and duration overrides"
+    },
+    "/packages/{docId}": {
+      "schema": { "$ref": "#/entities/PackageAdItem" },
+      "description": "Admin-managed promotional package cards and banner images shown on Home screen"
+    },
+    "/users/{userId}/enrolledPackages/{packageId}": {
+      "schema": { "$ref": "#/entities/UserEnrolledPackage" },
+      "description": "Per-user verified package enrollments unlocked via web storefront checkout"
     }
   }
 }

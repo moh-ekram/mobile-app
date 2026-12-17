@@ -61,7 +61,10 @@ import com.example.ui.components.MinimalChip
 import com.example.ui.components.MinimalPrimaryButton
 import com.example.ui.components.MinimalSecondaryButton
 import com.example.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -139,8 +142,15 @@ fun HybridBookReaderScreen(
         }
     }
 
-    LaunchedEffect(currentPage) {
+    val latestCurrentPage by rememberUpdatedState(currentPage)
+    LaunchedEffect(book.id, currentPage) {
+        delay(450L)
         onUpdateReadingProgress(book.id, currentPage)
+    }
+    DisposableEffect(book.id) {
+        onDispose {
+            onUpdateReadingProgress(book.id, latestCurrentPage)
+        }
     }
 
     BackHandler {
@@ -196,46 +206,47 @@ fun HybridBookReaderScreen(
         notes.filter { it.pageNumber == currentPage }
     }
 
-    // Word count & estimated reading time for the Editorial Running Header (matching ArticleReaderScreen)
-    val pageWordCount = remember(pageText) {
-        pageText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+    // Word count & estimated reading time for the Editorial Running Header (prefer precomputed DB wordCount)
+    val pageWordCount = remember(currentPageEntity?.pageNumber, currentPageEntity?.wordCount, pageText) {
+        val stored = currentPageEntity?.wordCount ?: 0
+        if (stored > 0) stored else pageText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
     }
     val estReadingMinutes = remember(pageWordCount) {
         maxOf(1, (pageWordCount / 180f).roundToInt())
     }
 
-    // Audio Reading (Text-To-Speech) — exact ArticleReaderScreen parity
+    // Audio Reading (Text-To-Speech) — initialized lazily on first tap so book opens & scrolls instantaneously
     var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+    var isTtsInitializing by remember { mutableStateOf(false) }
+    var pendingSpeakText by remember { mutableStateOf<String?>(null) }
     var isSpeaking by remember { mutableStateOf(false) }
 
-    DisposableEffect(context) {
-        var engine: TextToSpeech? = null
-        engine = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {}
-                    override fun onDone(utteranceId: String?) {
-                        if (utteranceId == "book_tts_last") {
-                            isSpeaking = false
-                        }
-                    }
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        isSpeaking = false
-                    }
-                    override fun onError(utteranceId: String?, errorCode: Int) {
-                        isSpeaking = false
-                    }
-                })
-                ttsEngine = engine
-            }
+    fun speakPageText(engine: TextToSpeech, rawText: String) {
+        val spokenText = rawText.trim()
+        if (spokenText.isBlank()) return
+        val targetLocale = if (isBengaliText(spokenText)) Locale("bn", "BD") else Locale.US
+        val langResult = engine.setLanguage(targetLocale)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            engine.setLanguage(Locale.getDefault())
         }
+        val chunks = chunkTextForTts(spokenText, maxChars = 3200)
+        chunks.forEachIndexed { idx, chunk ->
+            val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val uttId = if (idx == chunks.lastIndex) "book_tts_last" else "book_tts_$idx"
+            engine.speak(chunk, queueMode, null, uttId)
+        }
+        isSpeaking = true
+    }
+
+    DisposableEffect(context) {
         onDispose {
             runCatching {
-                engine?.stop()
-                engine?.shutdown()
+                ttsEngine?.stop()
+                ttsEngine?.shutdown()
             }
             ttsEngine = null
+            pendingSpeakText = null
+            isTtsInitializing = false
             isSpeaking = false
         }
     }
@@ -245,31 +256,57 @@ fun HybridBookReaderScreen(
             ttsEngine?.stop()
             isSpeaking = false
         }
+        pendingSpeakText = null
     }
 
     fun toggleAudioReading() {
-        val engine = ttsEngine ?: return
         if (isSpeaking) {
-            engine.stop()
+            ttsEngine?.stop()
             isSpeaking = false
+            pendingSpeakText = null
             return
         }
         val spokenText = pageText.trim()
         if (spokenText.isBlank()) return
-
-        val targetLocale = if (isBengaliText(spokenText)) Locale("bn", "BD") else Locale.US
-        val langResult = engine.setLanguage(targetLocale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            engine.setLanguage(Locale.getDefault())
+        val readyEngine = ttsEngine
+        if (readyEngine != null) {
+            speakPageText(readyEngine, spokenText)
+            return
         }
-
-        val chunks = chunkTextForTts(spokenText, maxChars = 3200)
-        chunks.forEachIndexed { idx, chunk ->
-            val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val uttId = if (idx == chunks.lastIndex) "book_tts_last" else "book_tts_$idx"
-            engine.speak(chunk, queueMode, null, uttId)
+        pendingSpeakText = spokenText
+        if (!isTtsInitializing) {
+            isTtsInitializing = true
+            var created: TextToSpeech? = null
+            created = TextToSpeech(context) { status ->
+                isTtsInitializing = false
+                val ready = created
+                if (status == TextToSpeech.SUCCESS && ready != null) {
+                    ready.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) {
+                            if (utteranceId == "book_tts_last") {
+                                isSpeaking = false
+                            }
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            isSpeaking = false
+                        }
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            isSpeaking = false
+                        }
+                    })
+                    ttsEngine = ready
+                    val queued = pendingSpeakText
+                    pendingSpeakText = null
+                    if (!queued.isNullOrBlank()) {
+                        speakPageText(ready, queued)
+                    }
+                } else {
+                    pendingSpeakText = null
+                }
+            }
         }
-        isSpeaking = true
     }
 
     fun toggleNightMode() {
@@ -650,12 +687,12 @@ fun HybridBookReaderScreen(
                             bookId = book.id,
                             bookTitle = cleanBookTitle,
                             pages = pages,
-                            currentPage = currentPage,
                             jumpTargetPage = jumpTargetPage,
                             jumpRevision = jumpRevision,
-                            chapterTitle = chapterTitle,
-                            pageHtml = pageHtml,
-                            pageText = pageText,
+                            fallbackPageNumber = currentPage,
+                            fallbackChapterTitle = chapterTitle,
+                            fallbackPageHtml = pageHtml,
+                            fallbackPageText = pageText,
                             ebookPrefs = ebookPreferences,
                             readerTheme = readerTheme,
                             paperBackgroundColor = paperBg,
@@ -888,12 +925,12 @@ private fun RichWordPageContent(
     bookId: String,
     bookTitle: String,
     pages: List<BookPageEntity>,
-    currentPage: Int,
     jumpTargetPage: Int,
     jumpRevision: Int,
-    chapterTitle: String,
-    pageHtml: String,
-    pageText: String,
+    fallbackPageNumber: Int,
+    fallbackChapterTitle: String,
+    fallbackPageHtml: String,
+    fallbackPageText: String,
     ebookPrefs: EbookReaderPreferences,
     readerTheme: ReaderThemePalette,
     paperBackgroundColor: Color,
@@ -904,31 +941,34 @@ private fun RichWordPageContent(
     onVisiblePageChanged: (Int) -> Unit
 ) {
     val sortedPages = remember(pages) { pages.sortedBy { it.pageNumber } }
-    // Render up to 120 pages in one seamless scrollable document; for giant books, center a generous 100-page window around jumpTargetPage.
-    val visibleWindowPages = remember(sortedPages, jumpTargetPage) {
+    // Keep a stable 120-page window anchor so scrolling or jumping inside the loaded window NEVER rebuilds HTML or reloads the WebView.
+    var windowAnchorPage by remember(bookId) { mutableIntStateOf(jumpTargetPage) }
+    val visibleWindowPages = remember(sortedPages, windowAnchorPage) {
         when {
             sortedPages.isEmpty() -> emptyList()
-            sortedPages.size <= 120 -> sortedPages
+            sortedPages.size <= 160 -> sortedPages
             else -> {
-                val targetIdx = sortedPages.indexOfFirst { it.pageNumber == jumpTargetPage }.coerceAtLeast(0)
-                val startIdx = (targetIdx - 35).coerceAtLeast(0)
-                val endIdx = (startIdx + 100).coerceAtMost(sortedPages.size)
+                val targetIdx = sortedPages.indexOfFirst { it.pageNumber == windowAnchorPage }.coerceAtLeast(0)
+                val startIdx = (targetIdx - 40).coerceAtLeast(0)
+                val endIdx = (startIdx + 120).coerceAtMost(sortedPages.size)
                 sortedPages.subList(startIdx, endIdx)
             }
         }
     }
+    val windowStartPage = visibleWindowPages.firstOrNull()?.pageNumber ?: fallbackPageNumber
+    val windowEndPage = visibleWindowPages.lastOrNull()?.pageNumber ?: fallbackPageNumber
+
+    LaunchedEffect(jumpTargetPage, sortedPages.size, windowStartPage, windowEndPage) {
+        if (sortedPages.size > 160 && (jumpTargetPage < windowStartPage || jumpTargetPage > windowEndPage)) {
+            windowAnchorPage = jumpTargetPage
+        }
+    }
 
     val highlightsByPage = remember(allHighlights) { allHighlights.groupBy { it.pageNumber } }
-    val windowStartPage = visibleWindowPages.firstOrNull()?.pageNumber ?: currentPage
-    val windowEndPage = visibleWindowPages.lastOrNull()?.pageNumber ?: currentPage
-
-    val fullHtml = remember(
+    val continuousCacheKey = remember(
         bookId,
         bookTitle,
         visibleWindowPages,
-        pageHtml,
-        pageText,
-        chapterTitle,
         ebookPrefs,
         readerTheme,
         paperBackgroundColor,
@@ -938,7 +978,8 @@ private fun RichWordPageContent(
         highlightParagraph
     ) {
         if (visibleWindowPages.isNotEmpty()) {
-            BookHtmlDocumentBuilder.buildContinuousBookHtml(
+            BookHtmlDocumentBuilder.buildContinuousCacheKey(
+                bookId = bookId,
                 pages = visibleWindowPages,
                 ebookPrefs = ebookPrefs,
                 readerTheme = readerTheme,
@@ -946,27 +987,61 @@ private fun RichWordPageContent(
                 searchHighlightPage = searchHighlightPage,
                 searchHighlightQuery = searchHighlightQuery,
                 highlightParagraph = highlightParagraph,
-                topInsetPx = 12,
-                bottomInsetPx = 32,
                 paperBackgroundColor = paperBackgroundColor,
                 bookTitle = bookTitle
             )
         } else {
-            BookHtmlDocumentBuilder.buildPageHtml(
-                pageNumber = currentPage,
-                chapterTitle = chapterTitle,
-                rawHtmlContent = pageHtml,
-                plainTextFallback = pageText,
-                ebookPrefs = ebookPrefs,
-                readerTheme = readerTheme,
-                userHighlights = highlightsByPage[currentPage].orEmpty(),
-                searchHighlightQuery = searchHighlightQuery,
-                highlightParagraph = highlightParagraph,
-                topInsetPx = 12,
-                bottomInsetPx = 32,
-                paperBackgroundColor = paperBackgroundColor,
-                bookTitle = bookTitle
-            )
+            ""
+        }
+    }
+
+    // Build continuous multi-page HTML off the main thread; passive page-to-page scrolling NEVER triggers recomputation!
+    val fullHtml by produceState<String?>(
+        initialValue = if (visibleWindowPages.isNotEmpty()) {
+            BookHtmlDocumentBuilder.peekCachedContinuousHtml(continuousCacheKey)
+        } else null,
+        key1 = continuousCacheKey,
+        key2 = if (visibleWindowPages.isEmpty()) Triple(fallbackPageNumber, fallbackPageHtml.hashCode(), fallbackChapterTitle) else Unit,
+        key3 = if (visibleWindowPages.isEmpty()) Triple(ebookPrefs, readerTheme.key, paperBackgroundColor.toArgb()) else Unit
+    ) {
+        if (visibleWindowPages.isNotEmpty()) {
+            BookHtmlDocumentBuilder.peekCachedContinuousHtml(continuousCacheKey)?.let { cached ->
+                value = cached
+                return@produceState
+            }
+        }
+        value = withContext(Dispatchers.Default) {
+            if (visibleWindowPages.isNotEmpty()) {
+                BookHtmlDocumentBuilder.buildContinuousBookHtml(
+                    pages = visibleWindowPages,
+                    ebookPrefs = ebookPrefs,
+                    readerTheme = readerTheme,
+                    highlightsByPage = highlightsByPage,
+                    searchHighlightPage = searchHighlightPage,
+                    searchHighlightQuery = searchHighlightQuery,
+                    highlightParagraph = highlightParagraph,
+                    topInsetPx = 12,
+                    bottomInsetPx = 32,
+                    paperBackgroundColor = paperBackgroundColor,
+                    bookTitle = bookTitle
+                )
+            } else {
+                BookHtmlDocumentBuilder.buildPageHtml(
+                    pageNumber = fallbackPageNumber,
+                    chapterTitle = fallbackChapterTitle,
+                    rawHtmlContent = fallbackPageHtml,
+                    plainTextFallback = fallbackPageText,
+                    ebookPrefs = ebookPrefs,
+                    readerTheme = readerTheme,
+                    userHighlights = highlightsByPage[fallbackPageNumber].orEmpty(),
+                    searchHighlightQuery = searchHighlightQuery,
+                    highlightParagraph = highlightParagraph,
+                    topInsetPx = 12,
+                    bottomInsetPx = 32,
+                    paperBackgroundColor = paperBackgroundColor,
+                    bookTitle = bookTitle
+                )
+            }
         }
     }
 
@@ -978,165 +1053,188 @@ private fun RichWordPageContent(
 
     var lastLoadedSignature by remember { mutableStateOf("") }
     var lastHandledJumpRevision by remember { mutableIntStateOf(-1) }
-    val contentSignature = remember(bookId, windowStartPage, windowEndPage, fullHtml) {
-        "${bookId}_${windowStartPage}_${windowEndPage}_${fullHtml.hashCode()}"
+    var lastAppliedBgArgb by remember { mutableIntStateOf(Int.MIN_VALUE) }
+    val resolvedHtml = fullHtml
+    val contentSignature = remember(bookId, windowStartPage, windowEndPage, resolvedHtml) {
+        if (resolvedHtml == null) "" else "${bookId}_${windowStartPage}_${windowEndPage}_${resolvedHtml.hashCode()}"
     }
 
     val htmlRef = remember { java.util.concurrent.atomic.AtomicReference("") }
     val loadRevisionRef = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     val suppressScrollSyncUntilMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    val lastReportedScrollPage = remember { java.util.concurrent.atomic.AtomicInteger(-1) }
 
-    AndroidView(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("rich_word_webview"),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setBackgroundColor(paperBackgroundColor.toArgb())
-                isVerticalScrollBarEnabled = true
-                isScrollbarFadingEnabled = true
-                isHorizontalScrollBarEnabled = false
-                isNestedScrollingEnabled = true
-                overScrollMode = WebView.OVER_SCROLL_IF_CONTENT_SCROLLS
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("rich_word_webview"),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(paperBackgroundColor.toArgb())
+                    isVerticalScrollBarEnabled = true
+                    isScrollbarFadingEnabled = true
+                    isHorizontalScrollBarEnabled = false
+                    isNestedScrollingEnabled = true
+                    overScrollMode = WebView.OVER_SCROLL_IF_CONTENT_SCROLLS
 
-                // Ensure Compose ancestors never intercept vertical scroll drags meant for the book WebView
-                setOnTouchListener { v, _ ->
-                    v.parent?.requestDisallowInterceptTouchEvent(true)
-                    false
-                }
-
-                // Sync the page pill gently as the reader scrolls through the continuous book
-                setOnScrollChangeListener { view, _, scrollY, _, _ ->
-                    val now = android.os.SystemClock.uptimeMillis()
-                    if (now < suppressScrollSyncUntilMs.get()) return@setOnScrollChangeListener
-                    val wv = view as? WebView ?: return@setOnScrollChangeListener
-                    val startP = latestWindowStart
-                    val endP = latestWindowEnd
-                    val pageSpan = (endP - startP).coerceAtLeast(0)
-                    if (pageSpan <= 0) return@setOnScrollChangeListener
-                    @Suppress("DEPRECATION")
-                    val contentPx = (wv.contentHeight * wv.scale).toInt()
-                    val maxScroll = (contentPx - wv.height).coerceAtLeast(1)
-                    if (maxScroll > 40) {
-                        val fraction = (scrollY.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
-                        val approxPage = (startP + (fraction * pageSpan).roundToInt()).coerceIn(startP, endP)
-                        latestOnVisiblePageChanged(approxPage)
-                    }
-                }
-
-                settings.apply {
-                    // Strict sandbox: zero JavaScript, zero file/content/geo access
-                    javaScriptEnabled = false
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = false
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    databaseEnabled = false
-                    domStorageEnabled = false
-                    setGeolocationEnabled(false)
-                    loadsImagesAutomatically = true
-                    blockNetworkLoads = false
-                    cacheMode = WebSettings.LOAD_NO_CACHE
-                    builtInZoomControls = true
-                    displayZoomControls = false
-                    useWideViewPort = true
-                    loadWithOverviewMode = false
-                    setSupportZoom(true)
-                    defaultTextEncodingName = "utf-8"
-                }
-
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): WebResourceResponse? {
-                        val uri = request?.url ?: return BookHtmlDocumentBuilder.interceptLocalAssetRequest(
-                            ctx,
-                            latestBookId,
-                            Uri.EMPTY
-                        )
-                        if (uri.scheme.equals("https", ignoreCase = true) &&
-                            uri.host.equals(BookHtmlDocumentBuilder.ASSET_HOST, ignoreCase = true) &&
-                            uri.path?.startsWith("/page/") == true
-                        ) {
-                            return BookHtmlDocumentBuilder.buildLocalHtmlResponse(htmlRef.get())
-                        }
-                        return BookHtmlDocumentBuilder.interceptLocalAssetRequest(ctx, latestBookId, uri)
+                    // Ensure Compose ancestors never intercept vertical scroll drags meant for the book WebView
+                    setOnTouchListener { v, _ ->
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                        false
                     }
 
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean {
-                        val uri = request?.url ?: return true
-                        val scheme = uri.scheme?.lowercase().orEmpty()
-                        // Allow only safe external http/https/mailto links via Android chooser; block all other schemes
-                        if (scheme == "https" || scheme == "http" || scheme == "mailto") {
-                            if (uri.host.equals(BookHtmlDocumentBuilder.ASSET_HOST, ignoreCase = true)) {
-                                return !(uri.path?.startsWith("/page/") == true && !uri.fragment.isNullOrBlank())
+                    // Sync the page pill gently as the reader scrolls through the continuous book
+                    setOnScrollChangeListener { view, _, scrollY, _, _ ->
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now < suppressScrollSyncUntilMs.get()) return@setOnScrollChangeListener
+                        val wv = view as? WebView ?: return@setOnScrollChangeListener
+                        val startP = latestWindowStart
+                        val endP = latestWindowEnd
+                        val pageSpan = (endP - startP).coerceAtLeast(0)
+                        if (pageSpan <= 0) return@setOnScrollChangeListener
+                        @Suppress("DEPRECATION")
+                        val contentPx = (wv.contentHeight * wv.scale).toInt()
+                        val maxScroll = (contentPx - wv.height).coerceAtLeast(1)
+                        if (maxScroll > 40) {
+                            val fraction = (scrollY.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
+                            val approxPage = (startP + (fraction * pageSpan).roundToInt()).coerceIn(startP, endP)
+                            if (lastReportedScrollPage.getAndSet(approxPage) != approxPage) {
+                                latestOnVisiblePageChanged(approxPage)
                             }
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+
+                    settings.apply {
+                        // Strict sandbox: zero JavaScript, zero file/content/geo access
+                        javaScriptEnabled = false
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        allowUniversalAccessFromFileURLs = false
+                        databaseEnabled = false
+                        domStorageEnabled = false
+                        setGeolocationEnabled(false)
+                        loadsImagesAutomatically = true
+                        blockNetworkLoads = false
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        builtInZoomControls = true
+                        displayZoomControls = false
+                        useWideViewPort = true
+                        loadWithOverviewMode = false
+                        setSupportZoom(true)
+                        defaultTextEncodingName = "utf-8"
+                    }
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val uri = request?.url ?: return BookHtmlDocumentBuilder.interceptLocalAssetRequest(
+                                ctx,
+                                latestBookId,
+                                Uri.EMPTY
+                            )
+                            if (uri.scheme.equals("https", ignoreCase = true) &&
+                                uri.host.equals(BookHtmlDocumentBuilder.ASSET_HOST, ignoreCase = true) &&
+                                uri.path?.startsWith("/page/") == true
+                            ) {
+                                return BookHtmlDocumentBuilder.buildLocalHtmlResponse(htmlRef.get())
+                            }
+                            return BookHtmlDocumentBuilder.interceptLocalAssetRequest(ctx, latestBookId, uri)
+                        }
+
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val uri = request?.url ?: return true
+                            val scheme = uri.scheme?.lowercase().orEmpty()
+                            // Allow only safe external http/https/mailto links via Android chooser; block all other schemes
+                            if (scheme == "https" || scheme == "http" || scheme == "mailto") {
+                                if (uri.host.equals(BookHtmlDocumentBuilder.ASSET_HOST, ignoreCase = true)) {
+                                    return !(uri.path?.startsWith("/page/") == true && !uri.fragment.isNullOrBlank())
                                 }
-                                ctx.startActivity(intent)
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    ctx.startActivity(intent)
+                                }
+                            }
+                            return true
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            val q = latestSearchQuery?.trim().orEmpty()
+                            if (q.length >= 2) {
+                                view?.findAllAsync(q)
+                            } else {
+                                view?.clearMatches()
                             }
                         }
-                        return true
-                    }
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        val q = latestSearchQuery?.trim().orEmpty()
-                        if (q.length >= 2) {
-                            view?.findAllAsync(q)
-                        } else {
-                            view?.clearMatches()
-                        }
                     }
                 }
-            }
-        },
-        update = { webView ->
-            webView.setBackgroundColor(paperBackgroundColor.toArgb())
-            val needsReload = lastLoadedSignature != contentSignature
-            val needsAnchorJump = lastHandledJumpRevision != jumpRevision
-
-            if (needsReload) {
-                lastLoadedSignature = contentSignature
-                lastHandledJumpRevision = jumpRevision
-                val rev = loadRevisionRef.incrementAndGet()
-                htmlRef.set(fullHtml)
-                suppressScrollSyncUntilMs.set(android.os.SystemClock.uptimeMillis() + 700L)
-                val anchor = when {
-                    !searchHighlightQuery.isNullOrBlank() || !highlightParagraph.isNullOrBlank() -> "#search-target"
-                    jumpTargetPage > windowStartPage -> "#page-$jumpTargetPage"
-                    else -> ""
+            },
+            update = { webView ->
+                val targetBgArgb = paperBackgroundColor.toArgb()
+                if (lastAppliedBgArgb != targetBgArgb) {
+                    lastAppliedBgArgb = targetBgArgb
+                    webView.setBackgroundColor(targetBgArgb)
                 }
-                webView.loadUrl("${BookHtmlDocumentBuilder.BASE_URL}page/$windowStartPage?rev=$rev$anchor")
-            } else if (needsAnchorJump) {
-                lastHandledJumpRevision = jumpRevision
-                suppressScrollSyncUntilMs.set(android.os.SystemClock.uptimeMillis() + 500L)
-                val rev = loadRevisionRef.get()
-                val anchor = if (jumpTargetPage <= windowStartPage) "" else "#page-$jumpTargetPage"
-                if (anchor.isEmpty()) {
-                    webView.scrollTo(0, 0)
-                } else {
+                if (resolvedHtml == null || contentSignature.isEmpty()) return@AndroidView
+
+                val needsReload = lastLoadedSignature != contentSignature
+                val needsAnchorJump = lastHandledJumpRevision != jumpRevision
+
+                if (needsReload) {
+                    lastLoadedSignature = contentSignature
+                    lastHandledJumpRevision = jumpRevision
+                    val rev = loadRevisionRef.incrementAndGet()
+                    htmlRef.set(resolvedHtml)
+                    lastReportedScrollPage.set(-1)
+                    suppressScrollSyncUntilMs.set(android.os.SystemClock.uptimeMillis() + 700L)
+                    val anchor = when {
+                        !searchHighlightQuery.isNullOrBlank() || !highlightParagraph.isNullOrBlank() -> "#search-target"
+                        jumpTargetPage > windowStartPage -> "#page-$jumpTargetPage"
+                        else -> ""
+                    }
                     webView.loadUrl("${BookHtmlDocumentBuilder.BASE_URL}page/$windowStartPage?rev=$rev$anchor")
+                } else if (needsAnchorJump) {
+                    lastHandledJumpRevision = jumpRevision
+                    suppressScrollSyncUntilMs.set(android.os.SystemClock.uptimeMillis() + 500L)
+                    val rev = loadRevisionRef.get()
+                    val anchor = if (jumpTargetPage <= windowStartPage) "" else "#page-$jumpTargetPage"
+                    if (anchor.isEmpty()) {
+                        webView.scrollTo(0, 0)
+                    } else {
+                        webView.loadUrl("${BookHtmlDocumentBuilder.BASE_URL}page/$windowStartPage?rev=$rev$anchor")
+                    }
                 }
+            },
+            onRelease = { webView ->
+                webView.stopLoading()
+                webView.destroy()
             }
-        },
-        onRelease = { webView ->
-            webView.stopLoading()
-            webView.destroy()
+        )
+
+        if (resolvedHtml == null) {
+            CircularProgressIndicator(
+                color = IndigoPrimary,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(28.dp)
+            )
         }
-    )
+    }
 }
 
 @Composable

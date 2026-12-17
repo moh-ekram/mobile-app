@@ -38,13 +38,12 @@ class CatalogAutoSyncCoordinator(
     suspend fun syncAllActiveCatalogs(
         state: AdminVisibilityState,
         userId: String,
+        entitlements: PackageEntitlements = PackageEntitlements(),
         forceDriveProbe: Boolean = false,
         includeHeavyBooks: Boolean = true,
         onLinksUpdated: () -> Unit = {}
     ): AutoSyncSummary = syncMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!state.isAuthenticated) return@withContext AutoSyncSummary()
-
             var updatedCourses = 0
             var updatedQb = 0
             var updatedBooks = 0
@@ -53,121 +52,151 @@ class CatalogAutoSyncCoordinator(
             val newCourseIds = mutableListOf<String>()
             val errors = mutableListOf<String>()
 
+            val packagesReady = state.hasPackagesLoaded || state.packageAds.isNotEmpty()
+            val accessible = PackageAccessResolver.collectAccessibleKeys(state.packageAds, entitlements)
+
             if (state.hasContentCatalogLoaded) {
-                // 1. Vocabulary Courses
-                try {
-                    val existingCourses = repository.getAllCoursesList()
-                    val courseLinks = AdminVisibilityPrefsStore.loadLinksForModule(context, "course")
-                    for (item in state.activeCourses) {
-                        val fp = item.syncFingerprint()
-                        if (AdminVisibilityPrefsStore.isCatalogItemDismissedForFingerprint(context, "course", item.id, fp)) {
-                            continue
-                        }
-                        val matchedCourse = existingCourses.firstOrNull { c ->
-                            AdminVisibilityFilter.matchesCatalogItem(c.id, c.title, c.description.orEmpty(), courseLinks[c.id], item)
-                        }
-                        val linkMeta = matchedCourse?.let { courseLinks[it.id] }
-                            ?: courseLinks.values.firstOrNull { it.catalogId == item.id }
+                // 1. Vocabulary Courses (only active free-package or purchased/entitled courses)
+                if (packagesReady) {
+                    try {
+                        val existingCourses = repository.getAllCoursesList()
+                        val courseLinks = AdminVisibilityPrefsStore.loadLinksForModule(context, "course")
+                        for (item in state.activeCourses) {
+                            if (!PackageAccessResolver.isCourseCatalogItemAccessible(item, accessible)) {
+                                continue
+                            }
+                            val fp = item.syncFingerprint()
+                            if (AdminVisibilityPrefsStore.isCatalogItemDismissedForFingerprint(context, "course", item.id, fp)) {
+                                continue
+                            }
+                            val matchedCourse = existingCourses.firstOrNull { c ->
+                                AdminVisibilityFilter.matchesCatalogItem(c.id, c.title, c.description.orEmpty(), courseLinks[c.id], item)
+                            }
+                            val linkMeta = matchedCourse?.let { courseLinks[it.id] }
+                                ?: courseLinks.values.firstOrNull { it.catalogId == item.id }
 
-                        val shouldSync = when {
-                            matchedCourse == null -> true
-                            linkMeta == null -> true
-                            linkMeta.syncedFingerprint != fp -> true
-                            forceDriveProbe && !item.hasInlinePayload() && item.effectiveDownloadTarget().isNotBlank() -> true
-                            else -> false
-                        }
-                        if (!shouldSync) continue
+                            val shouldSync = when {
+                                matchedCourse == null -> true
+                                linkMeta == null -> true
+                                linkMeta.syncedFingerprint != fp -> true
+                                forceDriveProbe && !item.hasInlinePayload() && item.effectiveDownloadTarget().isNotBlank() -> true
+                                else -> false
+                            }
+                            if (!shouldSync) continue
 
-                        val res = repository.syncCatalogCourseItem(
-                            item = item,
-                            preserveProgress = true,
-                            userId = userId,
-                            existingCourseIdOverride = matchedCourse?.id,
-                            knownContentSha256 = linkMeta?.syncedContentHash
-                        )
-                        res.onSuccess { outcome ->
-                            AdminVisibilityPrefsStore.clearCatalogItemDismissed(context, "course", item.id)
-                            AdminVisibilityPrefsStore.saveCatalogLink(
-                                context = context,
-                                module = "course",
-                                localKey = outcome.detail.courseId,
-                                catalogId = item.id,
-                                driveFileId = item.driveFileId,
-                                title = item.title,
-                                syncedFingerprint = fp,
-                                syncedContentHash = outcome.contentSha256,
-                                syncedAt = System.currentTimeMillis()
+                            val res = repository.syncCatalogCourseItem(
+                                item = item,
+                                preserveProgress = true,
+                                userId = userId,
+                                existingCourseIdOverride = matchedCourse?.id,
+                                knownContentSha256 = linkMeta?.syncedContentHash
                             )
-                            if (matchedCourse == null) {
-                                newCourseIds.add(outcome.detail.courseId)
+                            res.onSuccess { outcome ->
+                                AdminVisibilityPrefsStore.clearCatalogItemDismissed(context, "course", item.id)
+                                AdminVisibilityPrefsStore.saveCatalogLink(
+                                    context = context,
+                                    module = "course",
+                                    localKey = outcome.detail.courseId,
+                                    catalogId = item.id,
+                                    driveFileId = item.driveFileId,
+                                    title = item.title,
+                                    syncedFingerprint = fp,
+                                    syncedContentHash = outcome.contentSha256,
+                                    syncedAt = System.currentTimeMillis()
+                                )
+                                if (matchedCourse == null) {
+                                    newCourseIds.add(outcome.detail.courseId)
+                                }
+                                if (outcome.updated) {
+                                    updatedCourses++
+                                }
+                                onLinksUpdated()
+                            }.onFailure { err ->
+                                Log.w("CatalogAutoSync", "Course sync failed for ${item.title}: ${err.message}")
+                                errors.add("${item.title}: ${err.message}")
                             }
-                            if (outcome.updated) {
-                                updatedCourses++
-                                repository.getAllCoursesList()
-                                    .firstOrNull { it.id == outcome.detail.courseId }
-                                    ?.let { firestoreSyncRepository.syncSingleCourse(it) }
-                            }
-                            onLinksUpdated()
-                        }.onFailure { err ->
-                            Log.w("CatalogAutoSync", "Course sync failed for ${item.title}: ${err.message}")
-                            errors.add("${item.title}: ${err.message}")
                         }
+                    } catch (e: Exception) {
+                        Log.w("CatalogAutoSync", "Course pass failed: ${e.message}")
                     }
-                } catch (e: Exception) {
-                    Log.w("CatalogAutoSync", "Course pass failed: ${e.message}")
                 }
 
-                // 2. Question Banks
-                try {
-                    val existingBanks = repository.getDistinctQbBankNamesList()
-                    val qbLinks = AdminVisibilityPrefsStore.loadLinksForModule(context, "qb")
-                    for (item in state.activeQbFiles) {
-                        val fp = item.syncFingerprint()
-                        if (AdminVisibilityPrefsStore.isCatalogItemDismissedForFingerprint(context, "qb", item.id, fp)) {
-                            continue
-                        }
-                        val matchedBank = existingBanks.firstOrNull { bank ->
-                            AdminVisibilityFilter.matchesCatalogItem(bank, bank, "", qbLinks[bank], item)
-                        }
-                        val linkMeta = matchedBank?.let { qbLinks[it] }
-                            ?: qbLinks.values.firstOrNull { it.catalogId == item.id }
+                // 2. Question Banks (only active free-package or purchased/entitled QBs; also keep QB->eBook links fresh)
+                if (packagesReady) {
+                    try {
+                        val existingBanks = repository.getDistinctQbBankNamesList()
+                        val qbLinks = AdminVisibilityPrefsStore.loadLinksForModule(context, "qb")
+                        for (item in state.activeQbFiles) {
+                            if (!PackageAccessResolver.isQbCatalogItemAccessible(item, accessible)) {
+                                continue
+                            }
+                            val fp = item.syncFingerprint()
+                            if (AdminVisibilityPrefsStore.isCatalogItemDismissedForFingerprint(context, "qb", item.id, fp)) {
+                                continue
+                            }
+                            val matchedBank = existingBanks.firstOrNull { bank ->
+                                AdminVisibilityFilter.matchesCatalogItem(bank, bank, "", qbLinks[bank], item)
+                            }
+                            val linkMeta = matchedBank?.let { qbLinks[it] }
+                                ?: qbLinks.values.firstOrNull { it.catalogId == item.id }
 
-                        val shouldSync = when {
-                            matchedBank == null -> true
-                            linkMeta == null -> true
-                            linkMeta.syncedFingerprint != fp -> true
-                            forceDriveProbe && !item.hasInlinePayload() && item.effectiveDownloadTarget().isNotBlank() -> true
-                            else -> false
-                        }
-                        if (!shouldSync) continue
+                            if (matchedBank != null && linkMeta != null &&
+                                (linkMeta.linkedBookIds != item.linkedBookIds || linkMeta.linkedBookTitles != item.linkedBookTitles)
+                            ) {
+                                AdminVisibilityPrefsStore.saveCatalogLink(
+                                    context = context,
+                                    module = "qb",
+                                    localKey = matchedBank,
+                                    catalogId = item.id,
+                                    driveFileId = item.driveFileId,
+                                    title = item.title,
+                                    syncedFingerprint = linkMeta.syncedFingerprint,
+                                    syncedContentHash = linkMeta.syncedContentHash,
+                                    syncedAt = linkMeta.syncedAt,
+                                    linkedBookIds = item.linkedBookIds,
+                                    linkedBookTitles = item.linkedBookTitles
+                                )
+                            }
 
-                        val res = repository.syncCatalogQuestionBankItem(
-                            item = item,
-                            existingBankNameOverride = matchedBank,
-                            knownContentSha256 = linkMeta?.syncedContentHash
-                        )
-                        res.onSuccess { outcome ->
-                            AdminVisibilityPrefsStore.clearCatalogItemDismissed(context, "qb", item.id)
-                            AdminVisibilityPrefsStore.saveCatalogLink(
-                                context = context,
-                                module = "qb",
-                                localKey = outcome.bankName,
-                                catalogId = item.id,
-                                driveFileId = item.driveFileId,
-                                title = item.title,
-                                syncedFingerprint = fp,
-                                syncedContentHash = outcome.contentSha256,
-                                syncedAt = System.currentTimeMillis()
+                            val shouldSync = when {
+                                matchedBank == null -> true
+                                linkMeta == null -> true
+                                linkMeta.syncedFingerprint != fp -> true
+                                forceDriveProbe && !item.hasInlinePayload() && item.effectiveDownloadTarget().isNotBlank() -> true
+                                else -> false
+                            }
+                            if (!shouldSync) continue
+
+                            val res = repository.syncCatalogQuestionBankItem(
+                                item = item,
+                                existingBankNameOverride = matchedBank,
+                                knownContentSha256 = linkMeta?.syncedContentHash
                             )
-                            if (outcome.updated) updatedQb++
-                            onLinksUpdated()
-                        }.onFailure { err ->
-                            Log.w("CatalogAutoSync", "QB sync failed for ${item.title}: ${err.message}")
-                            errors.add("${item.title}: ${err.message}")
+                            res.onSuccess { outcome ->
+                                AdminVisibilityPrefsStore.clearCatalogItemDismissed(context, "qb", item.id)
+                                AdminVisibilityPrefsStore.saveCatalogLink(
+                                    context = context,
+                                    module = "qb",
+                                    localKey = outcome.bankName,
+                                    catalogId = item.id,
+                                    driveFileId = item.driveFileId,
+                                    title = item.title,
+                                    syncedFingerprint = fp,
+                                    syncedContentHash = outcome.contentSha256,
+                                    syncedAt = System.currentTimeMillis(),
+                                    linkedBookIds = item.linkedBookIds,
+                                    linkedBookTitles = item.linkedBookTitles
+                                )
+                                if (outcome.updated) updatedQb++
+                                onLinksUpdated()
+                            }.onFailure { err ->
+                                Log.w("CatalogAutoSync", "QB sync failed for ${item.title}: ${err.message}")
+                                errors.add("${item.title}: ${err.message}")
+                            }
                         }
+                    } catch (e: Exception) {
+                        Log.w("CatalogAutoSync", "QB pass failed: ${e.message}")
                     }
-                } catch (e: Exception) {
-                    Log.w("CatalogAutoSync", "QB pass failed: ${e.message}")
                 }
 
                 // 3. Articles
@@ -214,7 +243,6 @@ class CatalogAutoSyncCoordinator(
                             )
                             if (outcome.updated) {
                                 updatedArticles++
-                                firestoreSyncRepository.syncSingleArticle(outcome.article)
                             }
                             onLinksUpdated()
                         }.onFailure { err ->
@@ -228,9 +256,15 @@ class CatalogAutoSyncCoordinator(
 
                 // 4. Offline Books (.docx/.doc/.rtf)
                 try {
-                    val existingBooks = bookRepository.getAllBooksList()
+                    bookRepository.deduplicateBooks()
+                    var existingBooks = bookRepository.getAllBooksList()
                     val bookLinks = AdminVisibilityPrefsStore.loadLinksForModule(context, "book")
-                    for (item in state.activeBooks) {
+                    val distinctCatalogBooks = state.activeBooks.distinctBy { item ->
+                        item.driveFileId.takeIf { it.isNotBlank() }?.let { "drive:$it" }
+                            ?: AdminCatalogParser.normalizeComparableTitle(item.title).takeIf { it.isNotBlank() }?.let { "title:$it" }
+                            ?: "id:${item.id}"
+                    }
+                    for (item in distinctCatalogBooks) {
                         val fp = item.syncFingerprint()
                         if (AdminVisibilityPrefsStore.isCatalogItemDismissedForFingerprint(context, "book", item.id, fp)) {
                             continue
@@ -268,6 +302,7 @@ class CatalogAutoSyncCoordinator(
                                 syncedContentHash = outcome.contentSha256,
                                 syncedAt = System.currentTimeMillis()
                             )
+                            existingBooks = bookRepository.getAllBooksList()
                             if (outcome.reindexed || matchedBook == null || outcome.book.title != matchedBook.title) {
                                 updatedBooks++
                             }
@@ -277,15 +312,21 @@ class CatalogAutoSyncCoordinator(
                             errors.add("${item.title}: ${err.message}")
                         }
                     }
+                    bookRepository.deduplicateBooks()
                 } catch (e: Exception) {
                     Log.w("CatalogAutoSync", "Book pass failed: ${e.message}")
                 }
             }
 
-            // 5. Exam Courses & Papers (auto pre-parse while preserving existing enrollment status)
-            if (state.hasExamCatalogLoaded) {
+            // 5. Exam Courses & Papers (only active free-package or purchased/entitled exam courses)
+            if (state.hasExamCatalogLoaded && packagesReady) {
                 try {
                     val existingExamCourses = repository.getAllExamCoursesList()
+                    val expandedEnt = PackageAccessResolver.expandEntitlementsWithPackages(entitlements, state.packageAds)
+                    val allUnlockedExamCourseIds = expandedEnt.unlockedExamCourseIds + expandedEnt.directEnrolledExamCourseIds
+                    val existingExams = if (accessible.examIds.isNotEmpty() || expandedEnt.unlockedExamIds.isNotEmpty()) {
+                        repository.getAllExamsList()
+                    } else emptyList()
                     val loadedLinks = AdminVisibilityPrefsStore.loadLinksForModule(context, "exam_course")
                     // Auto-heal any polluted links where a local course was bound to a different remote course ID/title
                     val remoteById = state.activeExamCourses.associateBy { it.id }
@@ -301,11 +342,56 @@ class CatalogAutoSyncCoordinator(
                     }
                     val examLinks = AdminVisibilityPrefsStore.loadLinksForModule(context, "exam_course")
                     for (item in state.activeExamCourses) {
+                        if (!PackageAccessResolver.isExamCourseCatalogItemAccessible(
+                                item = item,
+                                accessible = accessible,
+                                localCourses = existingExamCourses,
+                                examLinks = examLinks,
+                                localExams = existingExams
+                            )
+                        ) {
+                            continue
+                        }
                         val fp = item.syncFingerprint()
                         val matchedCourse = existingExamCourses.firstOrNull { c ->
                             AdminVisibilityFilter.matchesExamCourse(c, examLinks[c.id], item)
                         }
+                        val isExplicitlyEntitled = PackageAccessResolver.anyIdMatches(
+                            item.id,
+                            allUnlockedExamCourseIds
+                        ) || (item.excelCourseId.isNotBlank() && PackageAccessResolver.anyIdMatches(
+                            item.excelCourseId,
+                            allUnlockedExamCourseIds
+                        )) || (item.driveFileId.isNotBlank() && PackageAccessResolver.anyIdMatches(
+                            item.driveFileId,
+                            allUnlockedExamCourseIds
+                        )) || (matchedCourse != null && PackageAccessResolver.anyIdMatches(
+                            matchedCourse.id,
+                            allUnlockedExamCourseIds
+                        ))
+                        if (isExplicitlyEntitled && matchedCourse != null && !matchedCourse.isEnrolled) {
+                            repository.setExamCourseEnrolled(matchedCourse.id, true)
+                        }
                         val linkMeta = matchedCourse?.let { examLinks[it.id] }
+                            ?: examLinks.values.firstOrNull { it.catalogId == item.id }
+                        if (matchedCourse != null && linkMeta != null &&
+                            (linkMeta.linkedBookIds != item.linkedBookIds || linkMeta.linkedBookTitles != item.linkedBookTitles)
+                        ) {
+                            AdminVisibilityPrefsStore.saveCatalogLink(
+                                context = context,
+                                module = "exam_course",
+                                localKey = matchedCourse.id,
+                                catalogId = item.id,
+                                driveFileId = item.driveFileId,
+                                title = item.title,
+                                syncedFingerprint = linkMeta.syncedFingerprint,
+                                syncedContentHash = linkMeta.syncedContentHash,
+                                syncedAt = linkMeta.syncedAt,
+                                linkedBookIds = item.linkedBookIds,
+                                linkedBookTitles = item.linkedBookTitles
+                            )
+                            onLinksUpdated()
+                        }
                         val hasExams = matchedCourse != null &&
                             repository.getExamsByCourseIdList(matchedCourse.id).isNotEmpty()
 
@@ -319,11 +405,10 @@ class CatalogAutoSyncCoordinator(
                         }
                         if (!shouldSync) continue
 
-                        // enroll = null: preserves existing enrollment, and inserts new courses with isEnrolled = false
-                        // so user can still explicitly tap Enroll while papers are already parsed & ready!
+                        // enroll = true if unlocked via packageEntitlements; otherwise preserve existing enrollment
                         val res = repository.syncCatalogExamCourseItem(
                             item = item,
-                            enroll = null,
+                            enroll = if (isExplicitlyEntitled) true else null,
                             existingCourseIdOverride = matchedCourse?.id,
                             knownContentSha256 = linkMeta?.syncedContentHash
                         )
@@ -343,7 +428,9 @@ class CatalogAutoSyncCoordinator(
                                     title = item.title,
                                     syncedFingerprint = fp,
                                     syncedContentHash = outcome.contentSha256,
-                                    syncedAt = System.currentTimeMillis()
+                                    syncedAt = System.currentTimeMillis(),
+                                    linkedBookIds = item.linkedBookIds,
+                                    linkedBookTitles = item.linkedBookTitles
                                 )
                             }
                             if (outcome.updated) updatedExams++

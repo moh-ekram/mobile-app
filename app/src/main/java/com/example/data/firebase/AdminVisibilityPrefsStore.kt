@@ -76,7 +76,6 @@ object AdminVisibilityPrefsStore {
 
     fun filterAllowedWords(context: Context, words: List<VocabularyWordEntity>): List<VocabularyWordEntity> {
         val p = prefs(context)
-        if (!p.getBoolean(KEY_IS_SIGNED_IN, false)) return emptyList()
         val allowed = p.getStringSet(KEY_ALLOWED_COURSES, emptySet()) ?: emptySet()
         val blocked = p.getStringSet(KEY_BLOCKED_COURSES, emptySet()) ?: emptySet()
         if (allowed.isEmpty()) return emptyList()
@@ -105,7 +104,9 @@ object AdminVisibilityPrefsStore {
         title: String,
         syncedFingerprint: String? = null,
         syncedContentHash: String? = null,
-        syncedAt: Long? = null
+        syncedAt: Long? = null,
+        linkedBookIds: List<String>? = null,
+        linkedBookTitles: List<String>? = null
     ) {
         if (localKey.isBlank()) return
         val p = prefs(context)
@@ -131,6 +132,8 @@ object AdminVisibilityPrefsStore {
             staleKeys.forEach { root.remove(it) }
         }
         val existingObj = root.optJSONObject("$prefix$localKey")
+        val resolvedBookIds = linkedBookIds ?: readJsonStringList(existingObj, "linkedBookIds")
+        val resolvedBookTitles = linkedBookTitles ?: readJsonStringList(existingObj, "linkedBookTitles")
         val entry = JSONObject().apply {
             put("catalogId", catalogId)
             put("driveFileId", driveFileId)
@@ -138,9 +141,21 @@ object AdminVisibilityPrefsStore {
             put("syncedFingerprint", syncedFingerprint ?: existingObj?.optString("syncedFingerprint", "").orEmpty())
             put("syncedContentHash", syncedContentHash ?: existingObj?.optString("syncedContentHash", "").orEmpty())
             put("syncedAt", syncedAt ?: existingObj?.optLong("syncedAt", System.currentTimeMillis()) ?: System.currentTimeMillis())
+            put("linkedBookIds", org.json.JSONArray().apply { resolvedBookIds.forEach { put(it) } })
+            put("linkedBookTitles", org.json.JSONArray().apply { resolvedBookTitles.forEach { put(it) } })
         }
         root.put("$prefix$localKey", entry)
         p.edit().putString(KEY_LINKS_JSON, root.toString()).apply()
+    }
+
+    private fun readJsonStringList(obj: JSONObject?, key: String): List<String> {
+        val arr = obj?.optJSONArray(key) ?: return emptyList()
+        val list = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val v = arr.optString(i, "").trim()
+            if (v.isNotEmpty()) list.add(v)
+        }
+        return list
     }
 
     fun loadLinksForModule(context: Context, module: String): Map<String, CatalogLinkMetadata> {
@@ -161,7 +176,9 @@ object AdminVisibilityPrefsStore {
                         title = obj.optString("title", ""),
                         syncedFingerprint = obj.optString("syncedFingerprint", ""),
                         syncedContentHash = obj.optString("syncedContentHash", ""),
-                        syncedAt = obj.optLong("syncedAt", 0L)
+                        syncedAt = obj.optLong("syncedAt", 0L),
+                        linkedBookIds = readJsonStringList(obj, "linkedBookIds"),
+                        linkedBookTitles = readJsonStringList(obj, "linkedBookTitles")
                     )
                 }
             }

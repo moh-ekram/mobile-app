@@ -3,6 +3,8 @@ package com.example
 import com.example.data.model.BookEntity
 import com.example.data.model.BookPageEntity
 import com.example.data.search.BookSearchEngine
+import com.example.ui.components.ExplanationBlock
+import com.example.ui.components.ExplanationParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -145,41 +147,20 @@ class BookSearchEngineTest {
     }
 
     @Test
-    fun `extractBookLinkIds parses id-xxx tags cleanly and ignores false substrings`() {
-        val tagged1 = sampleBook(id = "b1").copy(fileName = "id-akr_Bangla_Notes.docx")
-        val tagged2 = sampleBook(id = "b2").copy(fileName = "General Knowledge [ID-BCS46].pdf")
-        val tagged3 = sampleBook(id = "b3").copy(fileName = "Physics_id-phy2.pdf")
-        val untaggedWord = sampleBook(id = "b4").copy(fileName = "android-developer-guide.pdf")
-        val untaggedPlain = sampleBook(id = "b5").copy(fileName = "PlainNotes.docx")
+    fun `filterBooksByLinkedIds strictly limits search to Admin-linked book IDs`() {
+        val linked1 = sampleBook(id = "book_bangla").copy(title = "Bangla Grammar")
+        val linked2 = sampleBook(id = "book_gk").copy(title = "Bangladesh Affairs")
+        val unlinked = sampleBook(id = "book_physics").copy(title = "Physics Guide")
+        val library = listOf(linked1, linked2, unlinked)
 
-        assertEquals(setOf("akr"), BookSearchEngine.extractBookLinkIds(tagged1))
-        assertEquals(setOf("bcs46"), BookSearchEngine.extractBookLinkIds(tagged2))
-        assertEquals(setOf("phy2"), BookSearchEngine.extractBookLinkIds(tagged3))
-        assertTrue(BookSearchEngine.extractBookLinkIds(untaggedWord).isEmpty())
-        assertTrue(BookSearchEngine.extractBookLinkIds(untaggedPlain).isEmpty())
-    }
+        val matchedSingle = BookSearchEngine.filterBooksByLinkedIds(library, setOf("book_bangla"))
+        assertEquals(listOf("book_bangla"), matchedSingle.map { it.id })
 
-    @Test
-    fun `filterBooksForQuestion strictly links only matching id-xxx books to QB id prefix`() {
-        val akrBook = sampleBook(id = "b_akr").copy(fileName = "Bangladesh_id-akr.pdf")
-        val shortTagBook = sampleBook(id = "b_ak").copy(fileName = "Short_id-ak.pdf")
-        val phyBook = sampleBook(id = "b_phy").copy(fileName = "Physics_id-phy.docx")
-        val untaggedBook = sampleBook(id = "b_none").copy(fileName = "Untagged_Reference.pdf")
-        val library = listOf(akrBook, shortTagBook, phyBook, untaggedBook)
+        val matchedMultiple = BookSearchEngine.filterBooksByLinkedIds(library, setOf("book_bangla", "book_gk"))
+        assertEquals(listOf("book_bangla", "book_gk"), matchedMultiple.map { it.id })
 
-        val matchedForAkr1 = BookSearchEngine.filterBooksForQuestion(library, "akr_1")
-        assertEquals(listOf("b_akr"), matchedForAkr1.map { it.id })
-
-        val matchedForAkr2 = BookSearchEngine.filterBooksForQuestion(library, "AKR_2")
-        assertEquals(listOf("b_akr"), matchedForAkr2.map { it.id })
-
-        val matchedForAkrNum = BookSearchEngine.filterBooksForQuestion(library, "akr12")
-        assertEquals(listOf("b_akr"), matchedForAkrNum.map { it.id })
-
-        // Question with non-matching prefix or generated id must match zero books
-        assertTrue(BookSearchEngine.filterBooksForQuestion(library, "bio_1").isEmpty())
-        assertTrue(BookSearchEngine.filterBooksForQuestion(library, "akram_1").isEmpty())
-        assertTrue(BookSearchEngine.filterBooksForQuestion(library, "qb_general_r1").isEmpty())
+        assertTrue(BookSearchEngine.filterBooksByLinkedIds(library, emptySet()).isEmpty())
+        assertTrue(BookSearchEngine.filterBooksByLinkedIds(library, setOf("unknown_id")).isEmpty())
     }
 
     @Test
@@ -228,5 +209,107 @@ class BookSearchEngineTest {
         val para = "বাংলা সাহিত্যের প্রাচীনতম নিদর্শন হলো চর্যাপদ। এটি ১৯০৭ সালে নেপালের রাজদরবার থেকে হরপ্রসাদ শাস্ত্রী আবিষ্কার করেন। পরবর্তীতে বাংলা গদ্যের বিকাশ ঘটে।"
         val line = BookSearchEngine.findBestMatchingLine(para, "হরপ্রসাদ শাস্ত্রী নেপাল আবিষ্কার")
         assertEquals("এটি ১৯০৭ সালে নেপালের রাজদরবার থেকে হরপ্রসাদ শাস্ত্রী আবিষ্কার করেন।", line)
+    }
+
+    @Test
+    fun `long table snippet preserves row newlines, header row, and parses as TableBlock`() {
+        val book = sampleBook(id = "lit_book", title = "বাংলা সাহিত্য")
+        val booksById = mapOf(book.id to book)
+        val tableText = buildString {
+            appendLine("লেখক | বিখ্যাত সাহিত্যকর্ম | রচনার ধরন")
+            appendLine("রবীন্দ্রনাথ ঠাকুর | গীতাঞ্জলি | কাব্য")
+            appendLine("রবীন্দ্রনাথ ঠাকুর | গোরা | উপন্যাস")
+            appendLine("নীলিমা ইব্রাহিম | আমি বীরাঙ্গনা বলছি | মুক্তিযুদ্ধভিত্তিক গ্রন্থ")
+            appendLine("প্রমথ চৌধুরী | চার-ইয়ারী কথা | গল্পগ্রন্থ")
+            appendLine("বঙ্কিমচন্দ্র | দুর্গেশনন্দিনী | উপন্যাস")
+            appendLine("বিভূতিভূষণ | পথের পাঁচালী | উপন্যাস")
+            appendLine("মীর মশাররফ | বিষাদ-সিন্ধু | উপন্যাস")
+            appendLine("মুনীর চৌধুরী | কবর | নাটক")
+            appendLine("গোবিন্দচন্দ্র দাস | মগের মুল্লুক | ব্যঙ্গকবিতা")
+            appendLine("মুহম্মদ শহীদুল্লাহ | বাংলা ভাষার ইতিবৃত্ত | গবেষণাগ্রন্থ")
+            appendLine("হ্যালহেড | A Grammar of the Bengal Language | ব্যাকরণ")
+            appendLine("ফয়জুন্নেসা | রূপজালাল | আখ্যানধর্মী রচনা")
+            appendLine("ঈশ্বরচন্দ্র বিদ্যাসাগর | বেতালপঞ্চবিংশতি | গদ্যরচনা")
+            appendLine("মাইকেল মধুসূদন দত্ত | মেঘনাদবধ কাব্য | মহাকাব্য")
+            appendLine("কাজী নজরুল ইসলাম | অগ্নিবীণা | কাব্যগ্রন্থ")
+            appendLine("জসীমউদ্দীন | নকশী কাঁথার মাঠ | কাহিনীকাব্য")
+            appendLine("সুফিয়া কামাল | সাঁঝের মায়া | কাব্যগ্রন্থ")
+            appendLine("শামসুর রাহমান | স্বাধীনতা তুমি | কবিতা")
+            appendLine("আল মাহমুদ | সোনালী কাবিন | কাব্যগ্রন্থ")
+            appendLine("হুমায়ূন আহমেদ | নন্দিত নরকে | উপন্যাস")
+            appendLine("সৈয়দ ওয়ালীউল্লাহ | লালসালু | উপন্যাস")
+            appendLine("শওকত ওসমান | ক্রীতদাসের হাসি | উপন্যাস")
+            appendLine("দীনবন্ধু মিত্র | নীলদর্পণ | নাটক")
+            append("শরৎচন্দ্র চট্টোপাধ্যায় | শ্রীকান্ত | উপন্যাস")
+        }
+        assertTrue("Expected table length > 900, was ${tableText.length}", tableText.length > 900)
+
+        val pages = listOf(
+            BookPageEntity(
+                id = "${book.id}_p25",
+                bookId = book.id,
+                pageNumber = 25,
+                chapterTitle = "সাহিত্যকর্ম",
+                textContent = tableText,
+                wordCount = 140
+            )
+        )
+
+        val profile = BookSearchEngine.buildMcqSearchProfile(
+            question = "নীলদর্পণ নাটকটির রচয়িতা কে?",
+            options = listOf("ডাকঘর", "রক্তকরবী", "বিসর্জন", "দীনবন্ধু মিত্র"),
+            rawAnswer = "দীনবন্ধু মিত্র"
+        )
+
+        val results = BookSearchEngine.rankPagesForMcq(pages, booksById, profile)
+        assertTrue(results.isNotEmpty())
+        val snippet = results.first().passageSnippet
+        assertTrue("Snippet should preserve newlines between table rows", snippet.contains("\n"))
+        assertTrue("Snippet should preserve table header row", snippet.contains("লেখক | বিখ্যাত সাহিত্যকর্ম | রচনার ধরন"))
+        assertTrue("Snippet should include matched row", snippet.contains("দীনবন্ধু মিত্র | নীলদর্পণ | নাটক"))
+
+        val parsedBlocks = ExplanationParser.parse(snippet)
+        assertEquals(1, parsedBlocks.size)
+        val table = parsedBlocks.first() as ExplanationBlock.TableBlock
+        assertEquals(listOf("লেখক", "বিখ্যাত সাহিত্যকর্ম", "রচনার ধরন"), table.headers)
+        assertTrue(table.rows.any { it == listOf("দীনবন্ধু মিত্র", "নীলদর্পণ", "নাটক") })
+    }
+
+    @Test
+    fun `explanation parser extracts markdown, html, and tab tables alongside text`() {
+        val markdownWithIntro = """
+            সংক্ষিপ্ত তালিকা:
+            | কবি | কাব্য | ধরণ |
+            | --- | --- | --- |
+            | নজরুল | অগ্নিবীণা | বিদ্রোহী |
+            | জসীমউদ্দীন | সোজন বাদিয়ার ঘাট | পল্লী |
+            আরও পড়ুন।
+        """.trimIndent()
+        val mdBlocks = ExplanationParser.parse(markdownWithIntro)
+        assertEquals(3, mdBlocks.size)
+        assertTrue(mdBlocks[0] is ExplanationBlock.TextBlock)
+        val mdTable = mdBlocks[1] as ExplanationBlock.TableBlock
+        assertEquals(listOf("কবি", "কাব্য", "ধরণ"), mdTable.headers)
+        assertEquals(2, mdTable.rows.size)
+        assertTrue(mdBlocks[2] is ExplanationBlock.TextBlock)
+
+        val htmlExplanation = """
+            Note: Compare values below.
+            <table>
+              <tr><th>Term</th><th>Formula</th></tr>
+              <tr><td>Force</td><td>F = ma</td></tr>
+              <tr><td>Work</td><td>W = Fs</td></tr>
+            </table>
+        """.trimIndent()
+        val htmlBlocks = ExplanationParser.parse(htmlExplanation)
+        assertEquals(2, htmlBlocks.size)
+        val htmlTable = htmlBlocks[1] as ExplanationBlock.TableBlock
+        assertEquals(listOf("Term", "Formula"), htmlTable.headers)
+        assertEquals(listOf(listOf("Force", "F = ma"), listOf("Work", "W = Fs")), htmlTable.rows)
+
+        val singlePipeLine = "Logical OR is written as A | B in boolean algebra."
+        val singleBlocks = ExplanationParser.parse(singlePipeLine)
+        assertEquals(1, singleBlocks.size)
+        assertTrue(singleBlocks[0] is ExplanationBlock.TextBlock)
     }
 }

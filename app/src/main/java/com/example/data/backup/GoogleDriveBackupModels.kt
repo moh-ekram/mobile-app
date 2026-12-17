@@ -117,6 +117,8 @@ data class GoogleDriveBackupUiState(
     val autoBackupEnabled: Boolean = true,
     val autoRestorePromptEnabled: Boolean = true,
     val lastBackupAt: Long = 0L,
+    val lastSavedFileCount: Int = 0,
+    val hasUnsavedChanges: Boolean = false,
     val isBackingUp: Boolean = false,
     val isCheckingRestore: Boolean = false,
     val isRestoring: Boolean = false,
@@ -137,6 +139,7 @@ object GoogleDriveBackupPreferences {
     private const val KEY_AUTO_BACKUP_ENABLED = "gdrive_auto_backup_enabled"
     private const val KEY_AUTO_RESTORE_PROMPT_ENABLED = "gdrive_auto_restore_prompt_enabled"
     private const val KEY_LAST_BACKUP_AT = "gdrive_last_backup_at"
+    private const val KEY_LAST_SAVED_FILE_COUNT = "gdrive_last_saved_file_count"
     private const val KEY_LAST_RESTORED_MANIFEST_TS = "gdrive_last_restored_manifest_ts"
     private const val KEY_LAST_DISMISSED_MANIFEST_TS = "gdrive_last_dismissed_manifest_ts"
     private const val KEY_CONNECT_PROMPT_DISMISSED_EMAIL = "gdrive_connect_prompt_dismissed_email"
@@ -191,6 +194,13 @@ object GoogleDriveBackupPreferences {
         prefs(context).edit().putLong(KEY_LAST_BACKUP_AT, timestamp).apply()
     }
 
+    fun getLastSavedFileCount(context: Context): Int =
+        prefs(context).getInt(KEY_LAST_SAVED_FILE_COUNT, 0)
+
+    fun setLastSavedFileCount(context: Context, count: Int) {
+        prefs(context).edit().putInt(KEY_LAST_SAVED_FILE_COUNT, count).apply()
+    }
+
     fun getLastRestoredManifestTimestamp(context: Context): Long =
         prefs(context).getLong(KEY_LAST_RESTORED_MANIFEST_TS, 0L)
 
@@ -222,6 +232,7 @@ object GoogleDriveBackupPreferences {
             .remove(KEY_FOLDER_ID)
             .remove(KEY_ACCOUNT_EMAIL)
             .remove(KEY_LAST_BACKUP_AT)
+            .remove(KEY_LAST_SAVED_FILE_COUNT)
             .remove(KEY_LAST_RESTORED_MANIFEST_TS)
             .remove(KEY_LAST_DISMISSED_MANIFEST_TS)
             .remove(KEY_CONNECT_PROMPT_DISMISSED_EMAIL)

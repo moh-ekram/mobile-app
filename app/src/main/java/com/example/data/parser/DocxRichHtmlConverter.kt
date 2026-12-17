@@ -512,26 +512,31 @@ object DocxRichHtmlConverter {
         } else null
 
         val explicitHeading = effectivePara.headingLevel?.coerceIn(1, 6) ?: 0
+        val isLargeFont = (effectivePara.runStyle.fontSizePt ?: ctx.baseFontPt) >= ctx.baseFontPt * 1.15f
+        val isStandaloneBoldHeadline = !inTableCell && listMarker == null && allRunsBold && hasAnyText &&
+            !hasVisualMedia && plainClean.length in 3..85 &&
+            !plainClean.endsWith(".") && !plainClean.endsWith("।") &&
+            (isLargeFont || (!plainClean.contains(". ") && plainClean.count { it == ' ' } <= 10))
         val inferredHeading = when {
             explicitHeading > 0 -> explicitHeading
-            !inTableCell && listMarker == null && allRunsBold && hasAnyText &&
-                !hasVisualMedia && plainClean.length in 3..85 && !plainClean.endsWith(".") &&
-                (effectivePara.runStyle.fontSizePt ?: ctx.baseFontPt) >= ctx.baseFontPt * 1.15f -> 2
+            isStandaloneBoldHeadline -> 2
             else -> 0
         }
 
-        val css = buildParagraphStyleCss(effectivePara, listMarker, inTableCell)
+        val isHeadingBlock = inferredHeading in 1..6 && !inTableCell
+        val css = buildParagraphStyleCss(effectivePara, listMarker, inTableCell, isHeadingBlock)
         val dirAttr = if (effectivePara.bidi == true) """ dir="rtl"""" else ""
         val isCallout = effectivePara.shadingFillHex != null || effectivePara.borders != null
 
+        val rawInnerHtml = innerHtml.toString()
+        val cleanedInnerHtml = if (isHeadingBlock || listMarker != null) {
+            stripLeadingHtmlTabsAndSpaces(rawInnerHtml)
+        } else {
+            rawInnerHtml
+        }
+
         val blockHtml = when {
-            listMarker != null -> {
-                val indentLeft = max(listMarker.indentPt, effectivePara.indentLeftPt ?: 0f)
-                val padLeftCss = String.format(Locale.US, "padding-left: %.1fpt;", indentLeft.coerceIn(14f, 110f))
-                val extraClass = if (listMarker.isBullet) "word-li word-bullet" else "word-li word-ordered"
-                """<div class="$extraClass"$dirAttr style="$padLeftCss $css"><span class="word-li-marker">${DocxXmlUtils.htmlEscape(listMarker.markerText)}</span><span class="word-li-body">$innerHtml</span></div>"""
-            }
-            inferredHeading in 1..6 && !inTableCell -> {
+            isHeadingBlock -> {
                 val tag = "h$inferredHeading"
                 val extraClass = buildString {
                     append("word-h$inferredHeading")
@@ -542,14 +547,23 @@ object DocxRichHtmlConverter {
                     }
                     if (isCallout) append(" word-box")
                 }
-                """<$tag class="$extraClass"$dirAttr style="$css">$innerHtml</$tag>"""
+                val markerPrefix = if (listMarker != null && !plainClean.startsWith(listMarker.markerText)) {
+                    "${DocxXmlUtils.htmlEscape(listMarker.markerText)} "
+                } else ""
+                """<$tag class="$extraClass"$dirAttr style="$css">$markerPrefix$cleanedInnerHtml</$tag>"""
+            }
+            listMarker != null -> {
+                val indentLeft = max(listMarker.indentPt, effectivePara.indentLeftPt ?: 0f)
+                val padLeftCss = String.format(Locale.US, "padding-left: %.1fpt;", indentLeft.coerceIn(14f, 110f))
+                val extraClass = if (listMarker.isBullet) "word-li word-bullet" else "word-li word-ordered"
+                """<div class="$extraClass"$dirAttr style="$padLeftCss $css"><span class="word-li-marker">${DocxXmlUtils.htmlEscape(listMarker.markerText)}</span><span class="word-li-body">$cleanedInnerHtml</span></div>"""
             }
             else -> {
                 val cls = buildString {
                     append(if (inTableCell) "word-cell-p" else "word-p")
                     if (isCallout) append(" word-box")
                 }
-                """<p class="$cls"$dirAttr style="$css">$innerHtml</p>"""
+                """<p class="$cls"$dirAttr style="$css">$cleanedInnerHtml</p>"""
             }
         }
 
@@ -572,14 +586,25 @@ object DocxRichHtmlConverter {
         )
     }
 
+    private fun stripLeadingHtmlTabsAndSpaces(rawHtml: String): String {
+        var s = rawHtml
+        val leadingTabRegex = Regex("""^(?:\s|&nbsp;|&#160;|<span class="word-tab">.*?</span>|<br\s*/?>)+""", RegexOption.IGNORE_CASE)
+        s = s.replaceFirst(leadingTabRegex, "")
+        // Also clean leading spaces/nbsp right inside an opening inline tag like <strong>&nbsp; Title</strong>
+        val innerLeadRegex = Regex("""^((?:<(?:strong|b|em|i|span|u|font)\b[^>]*>)+)(?:\s|&nbsp;|&#160;)+""", RegexOption.IGNORE_CASE)
+        s = s.replaceFirst(innerLeadRegex, "$1")
+        return s
+    }
+
     private fun buildParagraphStyleCss(
         style: DocxParaStyle,
         listMarker: ListMarkerInfo?,
-        inTableCell: Boolean
+        inTableCell: Boolean,
+        isHeading: Boolean = false
     ): String {
         val sb = StringBuilder()
         style.align?.let { sb.append("text-align:$it;") }
-        if (listMarker == null) {
+        if (listMarker == null && !isHeading) {
             style.indentLeftPt?.takeIf { it > 0.5f }?.let {
                 sb.append(String.format(Locale.US, "margin-left:%.1fpt;", it.coerceAtMost(90f)))
             }

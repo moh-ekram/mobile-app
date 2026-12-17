@@ -66,9 +66,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.firebase.AdminVisibilityFilter
 import com.example.data.firebase.AdminVisibilityPrefsStore
+import com.example.data.firebase.PackageAccessResolver
+import com.example.data.firebase.PackageEntitlements
 import com.example.data.firebase.RemoteCatalogItem
+import com.example.data.firebase.RemotePackageAdItem
 import com.example.data.model.CourseEntity
 import com.example.data.model.VocabularyWordEntity
+import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.AppPalette
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoPrimary
@@ -83,11 +87,14 @@ fun CoursesScreen(
     activeCourseId: String?,
     words: List<VocabularyWordEntity>,
     catalogCourses: List<RemoteCatalogItem>,
+    packageAds: List<RemotePackageAdItem> = emptyList(),
+    packageEntitlements: PackageEntitlements = PackageEntitlements(),
     isRefreshingCatalog: Boolean,
     catalogLoadError: String?,
     isUserSignedIn: Boolean,
     downloadingCourseFileIds: Set<String>,
     onRefreshCatalog: () -> Unit,
+    onOpenLogin: () -> Unit = {},
     onDownloadCatalogCourse: (RemoteCatalogItem) -> Unit,
     onSelectCourse: (String) -> Unit,
     onDeleteCourse: (String, Boolean) -> Unit,
@@ -211,7 +218,7 @@ fun CoursesScreen(
 
                 IconButton(
                     onClick = onRefreshCatalog,
-                    enabled = !isRefreshingCatalog && isUserSignedIn,
+                    enabled = !isRefreshingCatalog,
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
@@ -237,16 +244,6 @@ fun CoursesScreen(
         }
 
         when {
-            !isUserSignedIn -> {
-                item {
-                    CatalogStatusCard(
-                        icon = Icons.Default.Lock,
-                        title = "Sign In Required",
-                        message = "Sign in with your account to view active Admin courses.",
-                        palette = palette
-                    )
-                }
-            }
             catalogLoadError != null && catalogCourses.isEmpty() -> {
                 item {
                     CatalogStatusCard(
@@ -280,10 +277,15 @@ fun CoursesScreen(
             }
             catalogCourses.isEmpty() -> {
                 item {
+                    val hasPaidPackages = packageAds.any { it.isActive && !it.isFreePackage && it.courseIds.isNotEmpty() }
                     CatalogStatusCard(
                         icon = Icons.Default.School,
-                        title = "No Active Courses",
-                        message = "No active courses published by Admin yet.",
+                        title = "No Accessible Courses",
+                        message = if (hasPaidPackages) {
+                            "Only courses in Free or Purchased Packages appear here. Explore Packages on Home to unlock more."
+                        } else {
+                            "No courses included in active Free or Purchased Packages yet."
+                        },
                         palette = palette,
                         actionLabel = "Refresh",
                         onAction = onRefreshCatalog
@@ -306,14 +308,31 @@ fun CoursesScreen(
                     val wordCountForCourse = if (downloadedCourse != null) {
                         words.count { it.courseId == downloadedCourse.id }
                     } else null
+                    val blockingPackage = remember(item, packageAds, packageEntitlements, isAlreadyAdded) {
+                        PackageAccessResolver.findBlockingPackageForCourse(
+                            item = item,
+                            packages = packageAds,
+                            entitlements = packageEntitlements,
+                            alreadyInstalledLocally = isAlreadyAdded
+                        )
+                    }
 
                     AdminCatalogCourseCard(
                         item = item,
                         isAlreadyAdded = isAlreadyAdded,
                         isDownloading = isDownloading,
                         wordCount = wordCountForCourse,
+                        blockingPackage = blockingPackage,
                         palette = palette,
-                        onAddToList = { onDownloadCatalogCourse(item) }
+                        onAddToList = {
+                            if (blockingPackage != null) {
+                                if (blockingPackage.actionUrl.isNotBlank()) {
+                                    openExternalPackageCheckoutUrl(context, blockingPackage.actionUrl)
+                                }
+                            } else {
+                                onDownloadCatalogCourse(item)
+                            }
+                        }
                     )
                 }
             }
@@ -508,6 +527,7 @@ private fun AdminCatalogCourseCard(
     isAlreadyAdded: Boolean,
     isDownloading: Boolean,
     wordCount: Int?,
+    blockingPackage: RemotePackageAdItem? = null,
     palette: AppPalette,
     onAddToList: () -> Unit
 ) {
@@ -540,13 +560,18 @@ private fun AdminCatalogCourseCard(
                 )
                 val meta = when {
                     wordCount != null -> "$wordCount words • Enrolled"
+                    blockingPackage != null -> "Included in ${blockingPackage.title}"
                     item.subtitle.isNotBlank() -> item.subtitle
                     else -> "Active course"
                 }
                 Text(
                     text = meta,
                     fontSize = 11.sp,
-                    color = if (isAlreadyAdded) EmeraldSuccess else palette.textMuted,
+                    color = when {
+                        isAlreadyAdded -> EmeraldSuccess
+                        blockingPackage != null -> AmberWarning
+                        else -> palette.textMuted
+                    },
                     modifier = Modifier.padding(top = 2.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -575,6 +600,30 @@ private fun AdminCatalogCourseCard(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = EmeraldSuccess
+                    )
+                }
+            } else if (blockingPackage != null) {
+                OutlinedButton(
+                    onClick = onAddToList,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .height(32.dp)
+                        .testTag("unlock_catalog_course_${item.id}")
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = "Requires Package",
+                        tint = AmberWarning,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Unlock",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AmberWarning
                     )
                 }
             } else {

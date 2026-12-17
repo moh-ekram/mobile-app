@@ -68,61 +68,31 @@ object BookSearchEngine {
         val ftsMatchExpression: String
     )
 
-    private val BOOK_ID_TAG_REGEX = Regex(
-        """(?:^|[^A-Za-z0-9])id-([A-Za-z0-9]+)(?=$|[^A-Za-z0-9])""",
-        RegexOption.IGNORE_CASE
-    )
-
     /**
-     * Extracts all `id-###` link tags from a book's filename (e.g. `id-akr_Notes.pdf` -> {"akr"}).
-     * Falls back to title only when fileName is blank. Uses non-alphanumeric boundaries so words
-     * like `android-guide.pdf` do not falsely match.
+     * Returns only the installed ready books explicitly linked to the active Question Bank
+     * from the Admin Website. Unlinked books are never searched.
      */
-    fun extractBookLinkIds(book: BookEntity): Set<String> {
-        val source = book.fileName.ifBlank { book.title }
-        if (source.isBlank()) return emptySet()
-        return BOOK_ID_TAG_REGEX.findAll(source)
-            .mapNotNull { it.groupValues.getOrNull(1)?.trim()?.lowercase()?.takeIf(String::isNotEmpty) }
-            .toSet()
-    }
-
-    /**
-     * Checks whether a Question Bank question `id` (e.g. `akr_1`, `akr_2`) begins with a book's
-     * `id-###` tag (e.g. `akr`) at a clean token boundary (`_`, `-`, `.`, space, or digits).
-     */
-    fun doesQuestionIdMatchBookTag(questionId: String, bookTag: String): Boolean {
-        val qId = questionId.trim().lowercase()
-        val tag = bookTag.trim().lowercase()
-        if (qId.isBlank() || tag.isBlank()) return false
-        if (!qId.startsWith(tag)) return false
-        val nextChar = qId.getOrNull(tag.length) ?: return true
-        if (!nextChar.isLetterOrDigit()) return true
-        return tag.last().isLetter() && nextChar.isDigit()
-    }
-
-    /**
-     * Returns only the books whose filename `id-###` matches the given question's `id` prefix.
-     * Books without a matching `id-###` tag are never linked.
-     */
-    fun filterBooksForQuestion(books: List<BookEntity>, questionId: String): List<BookEntity> {
-        if (books.isEmpty() || questionId.isBlank()) return emptyList()
-        return books.filter { book ->
-            val tags = extractBookLinkIds(book)
-            tags.any { tag -> doesQuestionIdMatchBookTag(questionId, tag) }
-        }
+    fun filterBooksByLinkedIds(
+        books: List<BookEntity>,
+        linkedLocalBookIds: Set<String>
+    ): List<BookEntity> {
+        if (books.isEmpty() || linkedLocalBookIds.isEmpty()) return emptyList()
+        return books.filter { it.id in linkedLocalBookIds }
     }
 
     suspend fun searchForMcqExplanation(
         db: AppDatabase,
         questionItem: QuizQuestionItem,
+        linkedLocalBookIds: Set<String>,
         maxResults: Int = 3
     ): List<BookPassageMatch> = withContext(Dispatchers.IO) {
+        if (linkedLocalBookIds.isEmpty()) return@withContext emptyList()
         val readyBooks = db.bookDao().getAllBooksList()
             .filter { it.indexStatus == "ready" || it.totalPages > 0 }
         if (readyBooks.isEmpty()) return@withContext emptyList()
 
-        // Strictly scope search ONLY to books with filename `id-###` matching Question Bank ID prefix
-        val eligibleBooks = filterBooksForQuestion(readyBooks, questionItem.id)
+        // Strictly scope search ONLY to books explicitly linked to this Question Bank in Admin Website
+        val eligibleBooks = filterBooksByLinkedIds(readyBooks, linkedLocalBookIds)
         if (eligibleBooks.isEmpty()) return@withContext emptyList()
 
         val eligibleBookIds = eligibleBooks.mapTo(HashSet()) { it.id }
@@ -600,6 +570,20 @@ object BookSearchEngine {
         return prev[m]
     }
 
+    private fun isLikelyTableRow(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.isBlank()) return false
+        if (trimmed.contains(" | ") || trimmed.contains("\t")) return true
+        return trimmed.startsWith("|") && trimmed.count { it == '|' } >= 2
+    }
+
+    private fun isMarkdownSeparatorLine(line: String): Boolean {
+        val trimmed = line.trim().removePrefix("|").removeSuffix("|")
+        if (!trimmed.contains("-")) return false
+        val cells = trimmed.split("|").map { it.trim() }
+        return cells.isNotEmpty() && cells.all { it.isNotEmpty() && it.all { ch -> ch == '-' || ch == ':' || ch == ' ' } }
+    }
+
     /**
      * Splits a paragraph into individual lines/sentences while preserving exact substrings
      * from the source text for crisp best-line highlighting.
@@ -610,6 +594,10 @@ object BookSearchEngine {
         for (rawLine in rawLines) {
             val line = rawLine.trim()
             if (line.isBlank()) continue
+            if (isLikelyTableRow(line)) {
+                result.add(line)
+                continue
+            }
             val sentences = line.split(Regex("(?<=[.!?।])\\s+"))
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
@@ -718,8 +706,16 @@ object BookSearchEngine {
             }
         }
 
+        val rawLines = bestPara.split("\n").map { it.trim() }.filter { it.isNotBlank() }
+        val isTableParagraph = rawLines.count { isLikelyTableRow(it) } >= 2
+        val isMultiLineBlock = rawLines.size >= 2
+
         // Score every line/sentence inside the winning paragraph to find the single best line
-        val lines = splitIntoLinesOrSentences(bestPara).ifEmpty { listOf(bestPara) }
+        val lines = when {
+            isTableParagraph -> rawLines
+            isMultiLineBlock -> rawLines
+            else -> splitIntoLinesOrSentences(bestPara).ifEmpty { listOf(bestPara) }
+        }
         var bestLineIdx = 0
         var bestLineScore = -1.0
 
@@ -759,37 +755,95 @@ object BookSearchEngine {
 
         val bestLine = lines.getOrElse(bestLineIdx) { bestPara }
 
-        // Keep full containing paragraph whenever reasonably sized; otherwise window around bestLine
-        val snippet = if (bestPara.length <= 680) {
-            bestPara
-        } else {
-            val chosen = ArrayDeque<String>()
-            chosen.add(bestLine)
-            var totalLen = bestLine.length
-            var left = bestLineIdx - 1
-            var right = bestLineIdx + 1
-            while ((left >= 0 || right < lines.size) && totalLen < 520) {
-                if (left >= 0) {
-                    val candidate = lines[left]
-                    if (totalLen + candidate.length + 1 <= 620) {
-                        chosen.addFirst(candidate)
-                        totalLen += candidate.length + 1
+        val snippet = when {
+            isTableParagraph -> {
+                if (bestPara.length <= 900) {
+                    bestPara
+                } else {
+                    // Find header row of the contiguous table block for context
+                    var tableHeaderIdx = lines.indexOfFirst { isLikelyTableRow(it) }.coerceAtLeast(0)
+                    if (isLikelyTableRow(bestLine)) {
+                        var walk = bestLineIdx
+                        while (walk > 0 && isLikelyTableRow(lines[walk - 1])) {
+                            walk--
+                        }
+                        tableHeaderIdx = walk
                     }
-                    left--
-                }
-                if (right < lines.size) {
-                    val candidate = lines[right]
-                    if (totalLen + candidate.length + 1 <= 620) {
-                        chosen.addLast(candidate)
-                        totalLen += candidate.length + 1
+
+                    val selectedIndices = linkedSetOf<Int>()
+                    if (isLikelyTableRow(lines[tableHeaderIdx])) {
+                        selectedIndices.add(tableHeaderIdx)
+                        if (tableHeaderIdx + 1 < lines.size && isMarkdownSeparatorLine(lines[tableHeaderIdx + 1])) {
+                            selectedIndices.add(tableHeaderIdx + 1)
+                        }
                     }
-                    right++
+                    selectedIndices.add(bestLineIdx)
+
+                    var totalLen = selectedIndices.sumOf { lines[it].length + 1 }
+                    var left = bestLineIdx - 1
+                    var right = bestLineIdx + 1
+                    val maxTableSnippetChars = 860
+                    while ((left >= 0 || right < lines.size) && totalLen < maxTableSnippetChars) {
+                        var added = false
+                        if (left >= 0) {
+                            if (left !in selectedIndices) {
+                                val cand = lines[left]
+                                if (totalLen + cand.length + 1 <= maxTableSnippetChars) {
+                                    selectedIndices.add(left)
+                                    totalLen += cand.length + 1
+                                    added = true
+                                }
+                            }
+                            left--
+                        }
+                        if (right < lines.size) {
+                            if (right !in selectedIndices) {
+                                val cand = lines[right]
+                                if (totalLen + cand.length + 1 <= maxTableSnippetChars) {
+                                    selectedIndices.add(right)
+                                    totalLen += cand.length + 1
+                                    added = true
+                                }
+                            }
+                            right++
+                        }
+                        if (!added && left < 0 && right >= lines.size) break
+                    }
+
+                    selectedIndices.sorted().joinToString("\n") { lines[it] }
                 }
             }
-            val joined = chosen.joinToString(" ")
-            val prefix = if (left >= 0) "..." else ""
-            val suffix = if (right < lines.size) "..." else ""
-            "$prefix$joined$suffix"
+            bestPara.length <= 680 -> bestPara
+            else -> {
+                val chosen = ArrayDeque<String>()
+                chosen.add(bestLine)
+                var totalLen = bestLine.length
+                var left = bestLineIdx - 1
+                var right = bestLineIdx + 1
+                while ((left >= 0 || right < lines.size) && totalLen < 520) {
+                    if (left >= 0) {
+                        val candidate = lines[left]
+                        if (totalLen + candidate.length + 1 <= 620) {
+                            chosen.addFirst(candidate)
+                            totalLen += candidate.length + 1
+                        }
+                        left--
+                    }
+                    if (right < lines.size) {
+                        val candidate = lines[right]
+                        if (totalLen + candidate.length + 1 <= 620) {
+                            chosen.addLast(candidate)
+                            totalLen += candidate.length + 1
+                        }
+                        right++
+                    }
+                }
+                val separator = if (isMultiLineBlock) "\n" else " "
+                val joined = chosen.joinToString(separator)
+                val prefix = if (left >= 0) "..." else ""
+                val suffix = if (right < lines.size) "..." else ""
+                "$prefix$joined$suffix"
+            }
         }
 
         return Triple(snippet, bestLine, max(0.0, max(bestParaScore, bestLineScore) * 0.65))

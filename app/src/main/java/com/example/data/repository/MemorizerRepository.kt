@@ -104,6 +104,13 @@ class MemorizerRepository(
         database.examDao().getQuestionsForExamList(examId)
     }
 
+    suspend fun getQuestionsForExamsList(examIds: List<String>): List<ExamQuestionEntity> = withContext(Dispatchers.IO) {
+        if (examIds.isEmpty()) return@withContext emptyList()
+        examIds.distinct().chunked(500).flatMap { chunk ->
+            database.examDao().getQuestionsForExamsList(chunk)
+        }
+    }
+
     suspend fun getAllCoursesList(): List<CourseEntity> = withContext(Dispatchers.IO) {
         database.courseDao().getAllCoursesList()
     }
@@ -120,8 +127,17 @@ class MemorizerRepository(
         database.examDao().getAllExamCoursesList()
     }
 
+    suspend fun getAllExamsList(): List<ExamEntity> = withContext(Dispatchers.IO) {
+        database.examDao().getAllExamsList()
+    }
+
     suspend fun getExamsByCourseIdList(courseId: String): List<ExamEntity> = withContext(Dispatchers.IO) {
-        database.examDao().getExamsByCourseIdList(courseId)
+        database.examDao().getAllExamsList().filter { exam ->
+            val cids = exam.effectiveCourseIds()
+            courseId in cids || cids.any { cid ->
+                com.example.data.firebase.PackageAccessResolver.anyIdMatches(courseId, listOf(cid))
+            }
+        }
     }
 
     fun getWordsForCourse(courseId: String): Flow<List<VocabularyWordEntity>> =
@@ -167,10 +183,14 @@ class MemorizerRepository(
     }
 
     suspend fun updateCourseTitle(courseId: String, newTitle: String) = withContext(Dispatchers.IO) {
+        val oldTitle = database.courseDao().getCourseById(courseId)?.title
         database.courseDao().updateCourseTitle(courseId, newTitle)
+        com.example.data.backup.DeletedProgressTombstones.clearCourseDeleted(context, courseId, oldTitle)
+        com.example.data.backup.DeletedProgressTombstones.clearCourseDeleted(context, courseId, newTitle)
     }
 
     suspend fun deleteCourse(courseId: String, keepProgress: Boolean = true, userId: String = "1235") = withContext(Dispatchers.IO) {
+        val course = database.courseDao().getCourseById(courseId)
         if (keepProgress) {
             val words = database.vocabularyDao().getWordsListByCourse(courseId)
             if (words.isNotEmpty()) {
@@ -193,8 +213,10 @@ class MemorizerRepository(
                 }
                 database.archivedWordProgressDao().insertAll(archived)
             }
+            com.example.data.backup.DeletedProgressTombstones.clearCourseDeleted(context, courseId, course?.title)
         } else {
             database.archivedWordProgressDao().deleteByCourse(courseId)
+            com.example.data.backup.DeletedProgressTombstones.markCourseDeleted(context, courseId, course?.title)
         }
         database.courseDao().deleteCourseById(courseId)
         database.vocabularyDao().deleteWordsByCourse(courseId)
@@ -213,7 +235,7 @@ class MemorizerRepository(
         faviconUrl: String = "",
         coverImageUrl: String = ""
     ): ArticleEntity = withContext(Dispatchers.IO) {
-        val id = articleId ?: ("art_" + System.currentTimeMillis())
+        val id = articleId ?: ("user_art_" + System.currentTimeMillis())
         val existing = if (articleId != null) database.articleDao().getArticleById(articleId) else null
         val count = content.split("\\s+".toRegex()).count { it.isNotBlank() }
         val article = ArticleEntity(
@@ -230,6 +252,7 @@ class MemorizerRepository(
             faviconUrl = faviconUrl.ifBlank { existing?.faviconUrl ?: "" },
             coverImageUrl = coverImageUrl.ifBlank { existing?.coverImageUrl ?: "" }
         )
+        database.deletedArticleDao().removeDeleted(article.title.trim().lowercase())
         database.articleDao().insertArticle(article)
         article
     }
@@ -242,7 +265,7 @@ class MemorizerRepository(
         val entities = items.mapIndexed { index, item ->
             val count = item.content.split("\\s+".toRegex()).count { it.isNotBlank() }
             ArticleEntity(
-                id = "art_${now}_$index",
+                id = "user_art_${now}_$index",
                 title = item.title.ifBlank { "Article ${index + 1}" },
                 content = item.content,
                 author = item.author.ifBlank { "Anonymous Author" },
@@ -257,6 +280,7 @@ class MemorizerRepository(
             )
         }
         if (entities.isNotEmpty()) {
+            entities.forEach { database.deletedArticleDao().removeDeleted(it.title.trim().lowercase()) }
             database.articleDao().insertArticles(entities)
         }
         entities
@@ -345,7 +369,7 @@ class MemorizerRepository(
                     // New article!
                     val count = item.content.split("\\s+".toRegex()).count { it.isNotBlank() }
                     val newEntity = ArticleEntity(
-                        id = "art_${System.currentTimeMillis()}_$idx",
+                        id = "user_art_${System.currentTimeMillis()}_$idx",
                         title = item.title,
                         content = item.content,
                         author = item.author,
@@ -372,6 +396,10 @@ class MemorizerRepository(
 
     suspend fun updateWordStatus(id: String, status: String, userId: String = "1235") = withContext(Dispatchers.IO) {
         database.vocabularyDao().updateWordStatus(id, status)
+        database.vocabularyDao().getWordById(id)?.let { w ->
+            val cTitle = database.courseDao().getCourseById(w.courseId)?.title
+            com.example.data.backup.DeletedProgressTombstones.clearCourseDeleted(context, w.courseId, cTitle)
+        }
         refreshProgressAndSync(userId)
     }
 
@@ -439,18 +467,51 @@ class MemorizerRepository(
         }
     }
 
-    suspend fun clearAllQuestionBank() = withContext(Dispatchers.IO) {
+    suspend fun clearAllQuestionBank(keepProgress: Boolean = true) = withContext(Dispatchers.IO) {
+        val bankNames = database.questionBankDao().getDistinctBankNamesList()
+            .map { it.ifBlank { "General QB" } }
+            .distinct()
+        if (keepProgress) {
+            try {
+                backupManager.saveQbProgressBackupFile()
+            } catch (_: Exception) {}
+            bankNames.forEach { bank ->
+                com.example.data.backup.DeletedProgressTombstones.clearBankDeleted(context, bank)
+            }
+        } else {
+            bankNames.forEach { bank ->
+                com.example.data.backup.DeletedProgressTombstones.markBankDeleted(context, bank)
+                try {
+                    backupManager.removeBankFromQbProgressBackup(bank)
+                } catch (_: Exception) {}
+            }
+        }
         database.questionBankDao().clearAll()
     }
 
     suspend fun updateQuestionStatus(id: String, status: String) = withContext(Dispatchers.IO) {
         database.questionBankDao().updateQuestionStatus(id, status, System.currentTimeMillis())
+        database.questionBankDao().getQuestionById(id)?.let { q ->
+            com.example.data.backup.DeletedProgressTombstones.clearBankDeleted(context, q.bankName.ifBlank { "General QB" })
+        }
         try {
             backupManager.saveQbProgressBackupFile()
         } catch (_: Exception) {}
     }
 
-    suspend fun deleteQuestionsByBankName(bankName: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteQuestionsByBankName(bankName: String, keepProgress: Boolean = true) = withContext(Dispatchers.IO) {
+        val resolvedBank = bankName.ifBlank { "General QB" }
+        if (keepProgress) {
+            try {
+                backupManager.saveQbProgressBackupFile()
+            } catch (_: Exception) {}
+            com.example.data.backup.DeletedProgressTombstones.clearBankDeleted(context, resolvedBank)
+        } else {
+            com.example.data.backup.DeletedProgressTombstones.markBankDeleted(context, resolvedBank)
+            try {
+                backupManager.removeBankFromQbProgressBackup(resolvedBank)
+            } catch (_: Exception) {}
+        }
         database.questionBankDao().deleteQuestionsByBankName(bankName)
     }
 
@@ -508,7 +569,10 @@ class MemorizerRepository(
                         }
                     }
                 }
-                database.vocabularyDao().safeUpsertWordsPreservingProgress(words)
+                val courseTitle = database.courseDao().getCourseById(courseId)?.title
+                com.example.data.backup.DeletedProgressTombstones.clearCourseDeleted(context, courseId, courseTitle)
+                val progressApplied = applySavedProgressFromBackupFiles(words)
+                database.vocabularyDao().safeUpsertWordsPreservingProgress(progressApplied)
                 refreshProgressAndSync(userId)
                 Result.success(words.size)
             } else {
@@ -614,6 +678,7 @@ class MemorizerRepository(
             }
 
             if (words.isNotEmpty()) {
+                com.example.data.backup.DeletedProgressTombstones.clearCourseDeleted(context, courseId, course.title)
                 val progressAppliedWords = applySavedProgressFromBackupFiles(words)
                 val (updated, inserted) = if (preserveProgress) {
                     database.vocabularyDao().safeUpsertWordsPreservingProgress(progressAppliedWords)
@@ -664,9 +729,16 @@ class MemorizerRepository(
             // Strictly match solely by ID, never by word text or any other column
             val match = savedMap[word.id] ?: savedMap[word.id.trim()]
 
-            if (match != null && match.status.isNotBlank() && match.status != "unrated") {
+            val hasSavedProgress = (match != null) && (
+                (match.status.isNotBlank() && match.status != "unrated") ||
+                    match.timesReviewed > 0 ||
+                    match.quizCorrectCount > 0 ||
+                    match.quizIncorrectCount > 0 ||
+                    match.isReported
+                )
+            if (hasSavedProgress && match != null) {
                 word.copy(
-                    status = match.status,
+                    status = if (match.status.isNotBlank() && match.status != "unrated") match.status else word.status,
                     timesReviewed = if (match.timesReviewed > 0) match.timesReviewed else word.timesReviewed,
                     lastReviewedAt = if (match.lastReviewedAt > 0L) match.lastReviewedAt else word.lastReviewedAt,
                     quizCorrectCount = if (match.quizCorrectCount > 0) match.quizCorrectCount else word.quizCorrectCount,
@@ -739,14 +811,24 @@ class MemorizerRepository(
             }
 
             val existingCourses = database.courseDao().getAllCoursesList()
+            val wordCountByCourse = database.vocabularyDao().getAllWordsList()
+                .groupingBy { it.courseId }
+                .eachCount()
+            val desiredNormTitle = com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(desiredTitle)
             val existingCourse = existingCourseIdOverride?.let { ovId ->
                 existingCourses.firstOrNull { it.id == ovId } ?: database.courseDao().getCourseById(ovId)
-            } ?: existingCourses.firstOrNull {
-                it.id == item.id ||
-                    it.id == "course_${item.id}" ||
-                    com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(it.title) ==
-                    com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(desiredTitle)
-            }
+            } ?: existingCourses
+                .filter {
+                    it.id == item.id ||
+                        it.id == "course_${item.id}" ||
+                        (desiredNormTitle.isNotBlank() &&
+                            com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(it.title) == desiredNormTitle)
+                }
+                .maxWithOrNull(
+                    compareBy<CourseEntity> { wordCountByCourse[it.id] ?: 0 }
+                        .thenBy { if (it.id.startsWith("cat_c_")) 1 else 0 }
+                        .thenBy { if (it.id == item.id) 1 else 0 }
+                )
 
             val courseId = existingCourse?.id ?: run {
                 val safeSlug = item.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
@@ -853,6 +935,7 @@ class MemorizerRepository(
                 )
             }
 
+            com.example.data.backup.DeletedProgressTombstones.clearCourseDeleted(context, courseId, desiredTitle)
             val progressAppliedWords = applySavedProgressFromBackupFiles(rawWords)
             val (updated, inserted) = if (preserveProgress) {
                 database.vocabularyDao().safeUpsertWordsPreservingProgress(progressAppliedWords)
@@ -895,6 +978,18 @@ class MemorizerRepository(
                 )
             }
             database.vocabularyDao().pruneRemovedWordsInCourse(courseId, activeWordIds)
+            // Prune any 0-word duplicate courses with the same normalized title
+            if (desiredNormTitle.isNotBlank()) {
+                database.courseDao().getAllCoursesList()
+                    .filter { other ->
+                        other.id != courseId &&
+                            com.example.data.firebase.AdminCatalogParser.normalizeComparableTitle(other.title) == desiredNormTitle &&
+                            database.vocabularyDao().getWordsListByCourse(other.id).isEmpty()
+                    }
+                    .forEach { dupe ->
+                        database.courseDao().deleteCourseById(dupe.id)
+                    }
+            }
             refreshProgressAndSync(userId)
 
             Result.success(
@@ -992,6 +1087,7 @@ class MemorizerRepository(
             val savedProgressMap = backupManager.getSavedQbProgressMap()
             val combinedProgMap = savedProgressMap + existingProgMap
 
+            com.example.data.backup.DeletedProgressTombstones.clearBankDeleted(context, targetBank)
             database.questionBankDao().insertOrMergeQuestions(parsedItems, combinedProgMap)
             database.questionBankDao().pruneRemovedQuestionsInBank(targetBank, parsedItems.map { it.id }.toSet())
             backupManager.saveQbProgressBackupFile()
@@ -1143,7 +1239,8 @@ class MemorizerRepository(
                     description = item.description,
                     isEnrolled = enroll ?: existing?.isEnrolled ?: false,
                     sourceUrl = "catalog:${item.id}",
-                    sourceFileName = item.fileName
+                    sourceFileName = item.fileName,
+                    themeAccentHex = item.themeAccentHex.ifBlank { existing?.themeAccentHex.orEmpty() }
                 )
                 database.examDao().upsertExamCoursePreservingEnrollment(courseEntity, forceEnrolled = enroll)
                 val metaHash = GoogleDriveSyncService.sha256Hex("${item.title}|${item.subtitle}|${item.description}")
@@ -1184,20 +1281,23 @@ class MemorizerRepository(
             }
 
             if (matchedExisting != null && !knownContentSha256.isNullOrBlank() && payloadSha256 == knownContentSha256) {
-                val existingExams = database.examDao().getExamsByCourseIdList(matchedExisting.id)
+                val existingExams = getExamsByCourseIdList(matchedExisting.id)
                 if (existingExams.isNotEmpty()) {
                     val desiredTitle = item.title.ifBlank { matchedExisting.title }
                     val desiredSubtitle = item.subtitle.ifBlank { matchedExisting.subtitle }
                     val desiredDesc = item.description.ifBlank { matchedExisting.description }
+                    val desiredAccent = item.themeAccentHex.ifBlank { matchedExisting.themeAccentHex }
                     val metaChanged = matchedExisting.title != desiredTitle ||
                         matchedExisting.subtitle != desiredSubtitle ||
                         matchedExisting.description != desiredDesc ||
+                        matchedExisting.themeAccentHex != desiredAccent ||
                         (enroll != null && matchedExisting.isEnrolled != enroll)
                     val updatedCourse = if (metaChanged) {
                         matchedExisting.copy(
                             title = desiredTitle,
                             subtitle = desiredSubtitle,
                             description = desiredDesc,
+                            themeAccentHex = desiredAccent,
                             isEnrolled = enroll ?: matchedExisting.isEnrolled
                         ).also {
                             database.examDao().upsertExamCoursePreservingEnrollment(it, forceEnrolled = enroll)
@@ -1243,7 +1343,8 @@ class MemorizerRepository(
             for (course in parsed.courses) {
                 val matchesTargetCourse = singleCourseMode ||
                     com.example.data.firebase.AdminVisibilityFilter.matchesExamCourse(course, null, item)
-                val targetCourseId = if (matchesTargetCourse && matchedExisting != null) {
+                if (!matchesTargetCourse) continue
+                val targetCourseId = if (matchedExisting != null) {
                     matchedExisting.id
                 } else {
                     course.id
@@ -1251,18 +1352,18 @@ class MemorizerRepository(
                 if (targetCourseId != course.id) {
                     courseIdRemap[course.id] = targetCourseId
                 }
-                val targetForceEnroll: Boolean? = if (matchesTargetCourse) enroll else null
-                val preservedEnroll = if (matchesTargetCourse) (matchedExisting?.isEnrolled ?: false) else false
+                val preservedEnroll = matchedExisting?.isEnrolled ?: false
                 val enriched = course.copy(
                     id = targetCourseId,
-                    title = if (matchesTargetCourse) item.title.ifBlank { course.title } else course.title,
-                    subtitle = if (matchesTargetCourse) item.subtitle.ifBlank { course.subtitle } else course.subtitle,
-                    description = if (matchesTargetCourse) item.description.ifBlank { course.description } else course.description,
+                    title = item.title.ifBlank { course.title },
+                    subtitle = item.subtitle.ifBlank { course.subtitle },
+                    description = item.description.ifBlank { course.description },
                     sourceUrl = course.sourceUrl.ifBlank { target.ifBlank { "catalog:${item.id}" } },
                     sourceFileName = resolvedFileName.ifBlank { course.sourceFileName },
-                    isEnrolled = targetForceEnroll ?: preservedEnroll
+                    themeAccentHex = item.themeAccentHex.ifBlank { matchedExisting?.themeAccentHex.orEmpty() },
+                    isEnrolled = enroll ?: preservedEnroll
                 )
-                database.examDao().upsertExamCoursePreservingEnrollment(enriched, forceEnrolled = targetForceEnroll)
+                database.examDao().upsertExamCoursePreservingEnrollment(enriched, forceEnrolled = enroll)
                 resolvedCourses.add(enriched)
             }
             if (resolvedCourses.isEmpty()) {
@@ -1274,7 +1375,8 @@ class MemorizerRepository(
                     description = item.description,
                     isEnrolled = enroll ?: matchedExisting?.isEnrolled ?: false,
                     sourceUrl = target.ifBlank { "catalog:${item.id}" },
-                    sourceFileName = resolvedFileName
+                    sourceFileName = resolvedFileName,
+                    themeAccentHex = item.themeAccentHex.ifBlank { matchedExisting?.themeAccentHex.orEmpty() }
                 )
                 database.examDao().upsertExamCoursePreservingEnrollment(fallback, forceEnrolled = enroll)
                 resolvedCourses.add(fallback)
@@ -1283,14 +1385,38 @@ class MemorizerRepository(
             val updatedBundles = mutableListOf<com.example.data.parser.ParsedExamBundle>()
             val importedExamIdsByCourse = mutableMapOf<String, MutableSet<String>>()
             for (bundle in parsed.exams) {
-                val remappedCid = courseIdRemap[bundle.exam.courseId] ?: bundle.exam.courseId
-                val ownerCourse = resolvedCourses.firstOrNull { it.id == remappedCid }
+                val originalCids = bundle.exam.effectiveCourseIds().toList()
+                val remappedCids = originalCids.map { cid -> courseIdRemap[cid] ?: cid }.distinct()
+                val matchingOwners = resolvedCourses.filter { owner ->
+                    owner.id in remappedCids || originalCids.any { orig ->
+                        com.example.data.firebase.PackageAccessResolver.anyIdMatches(owner.id, listOf(orig))
+                    }
+                }
+                val ownerCourse = matchingOwners.firstOrNull()
+                    ?: if (singleCourseMode && resolvedCourses.size == 1) resolvedCourses.first() else continue
+
+                val existingExam = database.examDao().getExamById(bundle.exam.id)
+                val preservedFromExisting = existingExam?.effectiveCourseIds()?.filter { oldCid ->
+                    originalCids.any { orig ->
+                        com.example.data.firebase.PackageAccessResolver.anyIdMatches(oldCid, listOf(orig))
+                    }
+                }.orEmpty()
+                val mergedCids = (matchingOwners.map { it.id } + remappedCids + preservedFromExisting).distinct()
+                val primaryCid = if (existingExam != null && existingExam.courseId in mergedCids) {
+                    existingExam.courseId
+                } else {
+                    ownerCourse.id
+                }
                 val fixedExam = bundle.exam.copy(
-                    courseId = remappedCid,
-                    courseTitle = ownerCourse?.title ?: bundle.exam.courseTitle
+                    courseId = primaryCid,
+                    courseTitle = ownerCourse.title,
+                    courseIds = mergedCids.joinToString(",")
                 )
                 database.examDao().upsertExamWithQuestions(fixedExam, bundle.questions)
-                importedExamIdsByCourse.getOrPut(remappedCid) { mutableSetOf() }.add(fixedExam.id)
+                matchingOwners.forEach { owner ->
+                    importedExamIdsByCourse.getOrPut(owner.id) { mutableSetOf() }.add(fixedExam.id)
+                }
+                importedExamIdsByCourse.getOrPut(ownerCourse.id) { mutableSetOf() }.add(fixedExam.id)
                 updatedBundles.add(bundle.copy(exam = fixedExam))
             }
 
@@ -1298,20 +1424,39 @@ class MemorizerRepository(
             for (c in resolvedCourses) {
                 val activeIdsForCourse = importedExamIdsByCourse[c.id].orEmpty()
                 if (activeIdsForCourse.isNotEmpty()) {
-                    val existingExams = database.examDao().getExamsByCourseIdList(c.id)
+                    val existingExams = getExamsByCourseIdList(c.id)
                     for (oldExam in existingExams) {
                         if (oldExam.id !in activeIdsForCourse) {
-                            val attemptCount = database.examDao().getAttemptsCountForExam(oldExam.id)
-                            if (attemptCount == 0) {
-                                database.examDao().deleteExamById(oldExam.id)
-                            } else if (!oldExam.status.equals("Archive", ignoreCase = true)) {
-                                database.examDao().updateExamStatus(oldExam.id, "Archive")
+                            val remainingCids = oldExam.effectiveCourseIds()
+                                .filterNot { cid ->
+                                    cid == c.id || com.example.data.firebase.PackageAccessResolver.anyIdMatches(c.id, listOf(cid))
+                                }
+                            if (remainingCids.isNotEmpty()) {
+                                val nextPrimary = if (oldExam.courseId in remainingCids) oldExam.courseId else remainingCids.first()
+                                database.examDao().updateExam(
+                                    oldExam.copy(
+                                        courseId = nextPrimary,
+                                        courseIds = remainingCids.joinToString(",")
+                                    )
+                                )
+                            } else {
+                                val attemptCount = database.examDao().getAttemptsCountForExam(oldExam.id)
+                                if (attemptCount == 0) {
+                                    database.examDao().deleteExamById(oldExam.id)
+                                } else if (!oldExam.status.equals("Archive", ignoreCase = true)) {
+                                    database.examDao().updateExamStatus(oldExam.id, "Archive")
+                                }
                             }
                         }
                     }
                 }
             }
 
+            if (enroll == true) {
+                resolvedCourses.forEach { rc ->
+                    com.example.data.backup.DeletedProgressTombstones.clearExamCourseDeleted(context, rc.id)
+                }
+            }
             val allImportedIds = updatedBundles.map { it.exam.id }.toSet()
             backupManager.restoreSavedExamAttemptsForExamIds(allImportedIds)
             Result.success(
@@ -1342,6 +1487,7 @@ class MemorizerRepository(
                 if (clearExisting) {
                     database.questionBankDao().deleteQuestionsByBankName(targetBank)
                 }
+                com.example.data.backup.DeletedProgressTombstones.clearBankDeleted(context, targetBank)
                 database.questionBankDao().insertOrMergeQuestions(items, combinedProgMap)
                 backupManager.saveQbProgressBackupFile()
                 Result.success(items.size)
@@ -1369,6 +1515,7 @@ class MemorizerRepository(
                 if (clearExisting) {
                     database.questionBankDao().deleteQuestionsByBankName(targetBank)
                 }
+                com.example.data.backup.DeletedProgressTombstones.clearBankDeleted(context, targetBank)
                 database.questionBankDao().insertOrMergeQuestions(items, combinedProgMap)
                 backupManager.saveQbProgressBackupFile()
                 Result.success(items.size)
@@ -1407,6 +1554,9 @@ class MemorizerRepository(
                     database.questionBankDao().getAllQuestionsList().forEach {
                         database.questionBankDao().deleteQuestion(it)
                     }
+                }
+                allQuestions.map { it.bankName.ifBlank { "General QB" } }.distinct().forEach { bank ->
+                    com.example.data.backup.DeletedProgressTombstones.clearBankDeleted(context, bank)
                 }
                 database.questionBankDao().insertOrMergeQuestions(allQuestions, combinedProgMap)
                 backupManager.saveQbProgressBackupFile()
@@ -1519,7 +1669,27 @@ class MemorizerRepository(
     }
 
     suspend fun setExamCourseEnrolled(courseId: String, enrolled: Boolean): ExamCourseEntity? = withContext(Dispatchers.IO) {
+        if (enrolled) {
+            com.example.data.backup.DeletedProgressTombstones.clearExamCourseDeleted(context, courseId)
+        }
         database.examDao().setExamCourseEnrolled(courseId, enrolled)
+        database.examDao().getExamCourseById(courseId)
+    }
+
+    suspend fun unenrollExamCourse(courseId: String, keepProgress: Boolean = true): ExamCourseEntity? = withContext(Dispatchers.IO) {
+        if (keepProgress) {
+            com.example.data.backup.DeletedProgressTombstones.clearExamCourseDeleted(context, courseId)
+            try {
+                backupManager.saveExamProgressBackupFile()
+            } catch (_: Exception) {}
+        } else {
+            database.examDao().deleteAttemptsByCourseId(courseId)
+            try {
+                backupManager.removeExamCourseFromProgressBackup(courseId)
+            } catch (_: Exception) {}
+            com.example.data.backup.DeletedProgressTombstones.markExamCourseDeleted(context, courseId)
+        }
+        database.examDao().setExamCourseEnrolled(courseId, false)
         database.examDao().getExamCourseById(courseId)
     }
 
@@ -1550,6 +1720,9 @@ class MemorizerRepository(
     }
 
     suspend fun recordExamAttempt(attempt: ExamAttemptEntity) = withContext(Dispatchers.IO) {
+        if (attempt.examCourseId.isNotBlank()) {
+            com.example.data.backup.DeletedProgressTombstones.clearExamCourseDeleted(context, attempt.examCourseId)
+        }
         database.examDao().insertAttempt(attempt)
         backupManager.saveExamProgressBackupFile()
     }
@@ -1570,6 +1743,11 @@ class MemorizerRepository(
         database.bookDao().clearAllNotes()
         database.deletedArticleDao().clearAll()
         database.examDao().clearAllAttempts()
+        database.examDao().getAllExamCoursesList().forEach { ec ->
+            if (ec.isEnrolled) {
+                database.examDao().setExamCourseEnrolled(ec.id, false)
+            }
+        }
         backupManager.clearExamProgressBackupFile()
     }
 

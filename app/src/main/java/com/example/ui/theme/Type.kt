@@ -27,6 +27,20 @@ val TinosFontFamily = FontFamily(
     Font(R.font.tinos, FontWeight.Normal)
 )
 
+val InterFontFamily = FontFamily(
+    Font(R.font.inter, FontWeight.Normal),
+    Font(R.font.inter, FontWeight.Medium),
+    Font(R.font.inter, FontWeight.SemiBold),
+    Font(R.font.inter, FontWeight.Bold)
+)
+
+val HindSiliguriFontFamily = FontFamily(
+    Font(R.font.hind_siliguri, FontWeight.Normal),
+    Font(R.font.hind_siliguri, FontWeight.Medium),
+    Font(R.font.hind_siliguri, FontWeight.SemiBold),
+    Font(R.font.hind_siliguri, FontWeight.Bold)
+)
+
 // Global font aliases
 val KalpurushFont = KalpurushFontFamily
 val AikyaFont = AikyaFontFamily
@@ -39,6 +53,9 @@ fun isBengaliText(text: String?): Boolean {
 
 fun selectFontForText(text: String?): FontFamily =
     if (isBengaliText(text)) KalpurushFontFamily else PoppinsFontFamily
+
+fun examFontForText(text: String?): FontFamily =
+    if (isBengaliText(text)) HindSiliguriFontFamily else InterFontFamily
 
 fun selectArticleFontForText(text: String?): FontFamily =
     if (isBengaliText(text)) AikyaFontFamily else PoppinsFontFamily

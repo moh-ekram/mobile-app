@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
@@ -97,6 +98,9 @@ import com.example.data.backup.DriveFolderUploader
 import com.example.data.backup.DriveUploadedFileInfo
 import com.example.data.backup.GoogleDriveBackupUiState
 import com.example.data.engine.ConfusionSimilarityEngine
+import com.example.data.firebase.PackageAccessResolver
+import com.example.data.firebase.PackageEntitlements
+import com.example.data.firebase.RemotePackageAdItem
 import com.example.data.local.AppDatabase
 import org.json.JSONArray
 import org.json.JSONObject
@@ -123,12 +127,14 @@ fun SettingsScreen(
     isFlipAnimationEnabled: Boolean = true,
     isFocusMode: Boolean = false,
     isHapticEnabled: Boolean = true,
+    isExamExplanationExpandedByDefault: Boolean = false,
     initialTab: Int = 0,
     initialLibrarySection: String = "courses",
     onToggleDarkTheme: (Boolean) -> Unit = {},
     onToggleFlipAnimation: (Boolean) -> Unit = {},
     onToggleFocusMode: (Boolean) -> Unit = {},
     onToggleHaptic: (Boolean) -> Unit = {},
+    onToggleExamExplanationExpandedByDefault: (Boolean) -> Unit = {},
     onSetCustomBackupTreeUri: (Uri) -> Unit = {},
     onManualBackup: () -> Unit = {},
     onBackupToDriveDirect: () -> Unit = {},
@@ -138,6 +144,7 @@ fun SettingsScreen(
     onRestoreFromUri: (Uri) -> Unit = {},
     onRestoreBackup: (String, Boolean) -> Unit = { _, _ -> },
     onUpdateProfile: (displayName: String, avatarUri: String?, targetExam: String, dailyGoal: Int, bio: String) -> Unit = { _, _, _, _, _ -> },
+    onOpenLogin: () -> Unit = {},
     onLogout: () -> Unit = {},
     onSelectCourse: (String) -> Unit = {},
     onDeleteCourse: (String, Boolean) -> Unit = { _, _ -> },
@@ -145,8 +152,8 @@ fun SettingsScreen(
     onReportWord: (String, Boolean, String?) -> Unit = { _, _, _ -> },
     onDeleteQuestion: (String) -> Unit = {},
     onUpdateQuestionStatus: (String, String) -> Unit = { _, _ -> },
-    onDeleteQuestionBank: (String) -> Unit = {},
-    onClearAllQB: () -> Unit = {},
+    onDeleteQuestionBank: (String, Boolean) -> Unit = { _, _ -> },
+    onClearAllQB: (Boolean) -> Unit = {},
     onOpenArticle: (ArticleEntity) -> Unit = {},
     onDeleteArticle: (String) -> Unit = {},
     onOpenBook: (BookEntity) -> Unit = {},
@@ -164,6 +171,10 @@ fun SettingsScreen(
     onToggleAutoDriveRestorePrompt: (Boolean) -> Unit = {},
     onBackupToGoogleDriveNow: () -> Unit = {},
     onCheckRestoreFromGoogleDrive: () -> Unit = {},
+    packageAds: List<RemotePackageAdItem> = emptyList(),
+    packageEntitlements: PackageEntitlements = PackageEntitlements(),
+    onOpenPackageRoute: (String) -> Unit = {},
+    onRefreshEntitlements: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -298,10 +309,18 @@ fun SettingsScreen(
                     courses = courses,
                     activeCourseId = activeCourseId,
                     words = words,
+                    packageAds = packageAds,
+                    packageEntitlements = packageEntitlements,
+                    isSyncingCloud = isSyncingCloud,
                     isDarkTheme = isDarkTheme,
+                    isExamExplanationExpandedByDefault = isExamExplanationExpandedByDefault,
                     onToggleDarkTheme = onToggleDarkTheme,
+                    onToggleExamExplanationExpandedByDefault = onToggleExamExplanationExpandedByDefault,
                     onEditProfile = { showEditProfileDialog = true },
                     onUpdateProfile = onUpdateProfile,
+                    onOpenPackageRoute = onOpenPackageRoute,
+                    onRefreshEntitlements = onRefreshEntitlements,
+                    onOpenLogin = onOpenLogin,
                     onLogout = onLogout
                 )
                 1 -> WidgetsAndAlertsTab(
@@ -319,7 +338,7 @@ fun SettingsScreen(
                     isSyncingCloud = isSyncingCloud,
                     lastCloudSyncAt = lastCloudSyncAt,
                     onSyncCloudNow = onSyncCloudNow,
-                    onSignInFromGuest = onLogout,
+                    onSignInFromGuest = onOpenLogin,
                     onSelectFolder = { folderPickerLauncher.launch(null) },
                     onManualBackup = onManualBackup,
                     onBackupToDriveDirect = onBackupToDriveDirect,
@@ -349,6 +368,9 @@ fun SettingsScreen(
             currentTargetExam = user.targetExam,
             currentGoal = user.dailyWordGoal,
             currentBio = user.bio,
+            isGuest = user.isGuest,
+            accountLabel = user.email?.takeIf { it.isNotBlank() } ?: user.phoneNumber.takeIf { it.isNotBlank() },
+            onOpenLogin = onOpenLogin,
             onDismiss = { showEditProfileDialog = false },
             onSave = { name, avatar, exam, goal, bio ->
                 onUpdateProfile(name, avatar, exam, goal, bio)
@@ -406,10 +428,18 @@ private fun GeneralSettingsTab(
     courses: List<CourseEntity>,
     activeCourseId: String,
     words: List<VocabularyWordEntity>,
+    packageAds: List<RemotePackageAdItem>,
+    packageEntitlements: PackageEntitlements,
+    isSyncingCloud: Boolean,
     isDarkTheme: Boolean,
+    isExamExplanationExpandedByDefault: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleExamExplanationExpandedByDefault: (Boolean) -> Unit,
     onEditProfile: () -> Unit,
     onUpdateProfile: (String, String?, String, Int, String) -> Unit,
+    onOpenPackageRoute: (String) -> Unit,
+    onRefreshEntitlements: () -> Unit,
+    onOpenLogin: () -> Unit,
     onLogout: () -> Unit
 ) {
     val palette = LocalAppPalette.current
@@ -536,6 +566,32 @@ private fun GeneralSettingsTab(
                         }
                     }
 
+                    if (user?.isGuest == true) {
+                        OutlinedButton(
+                            onClick = onOpenLogin,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.border),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = palette.background,
+                                contentColor = palette.textPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp)
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_profile_signin_button")
+                        ) {
+                            GoogleLogoBadge(size = 16.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Sign In with Google / Email",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
                     HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
                     Row(
@@ -564,6 +620,215 @@ private fun GeneralSettingsTab(
             }
         }
 
+        // Enrolled Packages & Access Sync Card
+        item {
+            val enrolledPackages = remember(packageAds, packageEntitlements) {
+                packageAds.filter { packageEntitlements.isPackageEnrolled(it.id) }
+            }
+            val unlockedSummary = remember(packageEntitlements) {
+                buildList {
+                    if (packageEntitlements.unlockedCourseIds.isNotEmpty() ||
+                        packageEntitlements.directEnrolledCourseIds.isNotEmpty()
+                    ) {
+                        val count = (packageEntitlements.unlockedCourseIds + packageEntitlements.directEnrolledCourseIds).size
+                        add("$count ${if (count == 1) "Course" else "Courses"}")
+                    }
+                    if (packageEntitlements.unlockedQbIds.isNotEmpty()) {
+                        val count = packageEntitlements.unlockedQbIds.size
+                        add("$count ${if (count == 1) "Question Bank" else "Question Banks"}")
+                    }
+                    if (packageEntitlements.unlockedExamCourseIds.isNotEmpty() ||
+                        packageEntitlements.directEnrolledExamCourseIds.isNotEmpty()
+                    ) {
+                        val count = (packageEntitlements.unlockedExamCourseIds + packageEntitlements.directEnrolledExamCourseIds).size
+                        add("$count ${if (count == 1) "Exam Batch" else "Exam Batches"}")
+                    }
+                }.joinToString(" • ")
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = 0.5.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_enrolled_packages_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ENROLLED PACKAGES",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp,
+                                color = palette.textMuted
+                            )
+                            if (unlockedSummary.isNotBlank()) {
+                                Text(
+                                    text = unlockedSummary,
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = EmeraldSuccess,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        if (user?.isGuest != true) {
+                            FilledTonalButton(
+                                onClick = onRefreshEntitlements,
+                                enabled = !isSyncingCloud,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                                    contentColor = IndigoPrimary
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .testTag("settings_sync_entitlements_button")
+                            ) {
+                                if (isSyncingCloud) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 1.8.dp,
+                                        color = IndigoPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Sync,
+                                        contentDescription = "Sync Package Access",
+                                        tint = IndigoPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Sync Access",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    when {
+                        user?.isGuest == true -> {
+                            Text(
+                                text = "Sign in with Google to activate Free Access packages or sync purchases.",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 12.sp,
+                                color = palette.textMuted
+                            )
+                            Button(
+                                onClick = onOpenLogin,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = IndigoPrimary,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_packages_signin_button")
+                            ) {
+                                GoogleLogoBadge(size = 16.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Sign In to Sync Access",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        enrolledPackages.isNotEmpty() -> {
+                            enrolledPackages.forEach { pkg ->
+                                val openRoute = resolvePackageTargetRoute(pkg.targetRoute)
+                                    ?: PackageAccessResolver.resolvePrimaryInAppRouteForPackage(pkg)
+                                    ?: "courses"
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.background,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Verified,
+                                            contentDescription = "Enrolled",
+                                            tint = EmeraldSuccess,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = pkg.title,
+                                                fontFamily = PoppinsFontFamily,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Enrolled${if (pkg.priceText.isNotBlank()) " • ${pkg.priceText}" else ""}",
+                                                fontFamily = PoppinsFontFamily,
+                                                fontSize = 11.sp,
+                                                color = EmeraldSuccess
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { onOpenPackageRoute(openRoute) },
+                                            modifier = Modifier.testTag("settings_open_package_${pkg.id}")
+                                        ) {
+                                            Text(
+                                                text = "Open",
+                                                fontFamily = PoppinsFontFamily,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = IndigoPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        packageEntitlements.activePackageIds.isNotEmpty() -> {
+                            Text(
+                                text = "${packageEntitlements.activePackageIds.size} active package(s) unlocked on your account.",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 12.sp,
+                                color = EmeraldSuccess
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "No enrolled packages yet. Tap Sync Access after enrolling on the website.",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 12.sp,
+                                color = palette.textMuted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Appearance card
         item {
             Surface(
@@ -587,6 +852,37 @@ private fun GeneralSettingsTab(
                         title = "Dark Theme",
                         checked = isDarkTheme,
                         onCheckedChange = onToggleDarkTheme
+                    )
+                }
+            }
+        }
+
+        // Exam Marksheet Settings card
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                shadowElevation = 0.5.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_exam_preferences_card")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text(
+                        text = "EXAM MARKSHEET",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                        color = palette.textMuted,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    SettingSwitchRow(
+                        icon = Icons.Outlined.Lightbulb,
+                        title = "Show Explanation by Default",
+                        subtitle = "Off: tap Explanation to open · On: expanded automatically",
+                        checked = isExamExplanationExpandedByDefault,
+                        onCheckedChange = onToggleExamExplanationExpandedByDefault
                     )
                 }
             }
@@ -624,25 +920,6 @@ private fun GeneralSettingsTab(
             }
             var selectedPlaces by remember {
                 mutableStateOf(AutoPronunciationPrefs.getSelectedPlaces(ctx))
-            }
-            val activeSummary = remember(autoPronounceEnabled, selectedPlaces, labelByPlace) {
-                val visibleSelected = selectedPlaces.filter { it in labelByPlace.keys }.sorted()
-                if (!autoPronounceEnabled || visibleSelected.isEmpty()) {
-                    val frontLabel = labelByPlace[1] ?: "Place 1"
-                    "Off · $frontLabel speaks on front, others on back"
-                } else {
-                    val parts = mutableListOf<String>()
-                    if (1 in visibleSelected) {
-                        parts.add("Front: ${labelByPlace[1] ?: "Place 1"}")
-                    }
-                    val backLabels = visibleSelected
-                        .filter { it in 2..6 }
-                        .mapNotNull { labelByPlace[it] }
-                    if (backLabels.isNotEmpty()) {
-                        parts.add("Back: ${backLabels.joinToString(", ")}")
-                    }
-                    parts.joinToString(" · ")
-                }
             }
 
             Surface(
@@ -705,21 +982,13 @@ private fun GeneralSettingsTab(
                             tint = if (autoPronounceEnabled) IndigoPrimary else palette.textMuted,
                             modifier = Modifier.size(20.dp)
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto Pronunciation",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.textPrimary
-                            )
-                            Text(
-                                text = activeSummary,
-                                fontSize = 11.5.sp,
-                                color = if (autoPronounceEnabled) IndigoPrimary else palette.textMuted,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = "Auto Pronunciation",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = autoPronounceEnabled,
                             onCheckedChange = { next ->
@@ -752,7 +1021,7 @@ private fun GeneralSettingsTab(
                             items = availablePlaces,
                             columns = adaptiveColumns,
                             itemLabel = { option -> option.label },
-                            itemSubtitle = { option -> if (option.placeNumber == 1) "Front" else "Back" },
+                            itemSubtitle = null,
                             isItemSelected = { option -> autoPronounceEnabled && option.placeNumber in selectedPlaces },
                             onItemClick = { option ->
                                 val (nextEnabled, nextPlaces) = AutoPronunciationPrefs.togglePlace(ctx, option.placeNumber)
@@ -761,7 +1030,7 @@ private fun GeneralSettingsTab(
                             },
                             showCheckWhenSelected = true,
                             spacing = 8.dp,
-                            minTileHeight = 50.dp,
+                            minTileHeight = 44.dp,
                             modifier = Modifier.testTag("settings_auto_pronunciation_places_grid")
                         )
                     }
@@ -803,7 +1072,7 @@ private fun GeneralSettingsTab(
                     )
                     if (user?.isGuest == true) {
                         Button(
-                            onClick = onLogout,
+                            onClick = onOpenLogin,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
                             modifier = Modifier
@@ -811,6 +1080,8 @@ private fun GeneralSettingsTab(
                                 .heightIn(min = 48.dp)
                                 .testTag("settings_logout_button")
                         ) {
+                            GoogleLogoBadge(size = 16.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Sign In or Switch Account",
                                 fontSize = 14.sp,
@@ -2275,6 +2546,7 @@ private fun BackupSettingsTab(
 
     var showExportSheet by remember { mutableStateOf(false) }
     var isAdvancedExpanded by remember { mutableStateOf(false) }
+    var activeInfoDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // Filter states for Filtered Words Export inside the Export sheet
     var exportSelectedCourseIds by remember(courses) {
@@ -2342,7 +2614,7 @@ private fun BackupSettingsTab(
         googleDriveBackupState.isRestoring
 
     val accountTitle = when {
-        !isSignedIn -> "Guest mode (local only)"
+        !isSignedIn -> "Guest mode"
         !user?.email.isNullOrBlank() -> user!!.email!!
         !user?.phoneNumber.isNullOrBlank() -> user!!.phoneNumber!!
         else -> user?.displayName ?: "Signed-in learner"
@@ -2350,379 +2622,697 @@ private fun BackupSettingsTab(
 
     val latestBackupTs = maxOf(
         googleDriveBackupState.lastBackupAt,
-        lastCloudSyncAt,
-        progress?.lastCloudSyncTimestamp ?: 0L,
         progress?.lastBackupTimestamp ?: 0L
     )
-    val latestBackupLabel = if (latestBackupTs > 0L) dateFormat.format(Date(latestBackupTs)) else "Not backed up yet"
-    val statusSubtitle = when {
-        !isSignedIn -> "Sign in to enable Cloud & Google Drive backup"
-        googleDriveBackupState.isConnected -> "Drive: ${googleDriveBackupState.folderName} · Last: $latestBackupLabel"
-        else -> "Cloud active · Last: $latestBackupLabel · Drive not linked"
+    val latestBackupLabel = if (latestBackupTs > 0L) dateFormat.format(Date(latestBackupTs)) else "No backup yet"
+    val driveSavedLabel = if (googleDriveBackupState.lastBackupAt > 0L) {
+        dateFormat.format(Date(googleDriveBackupState.lastBackupAt))
+    } else {
+        "Not saved yet"
+    }
+    val compactStatusLabel = when {
+        !isSignedIn -> "Local only · Not saving to Drive"
+        googleDriveBackupState.isBackingUp -> "Saving to Google Drive…"
+        googleDriveBackupState.isConnected && !googleDriveBackupState.lastError.isNullOrBlank() -> "Drive save failed"
+        googleDriveBackupState.isConnected -> "Drive · $driveSavedLabel"
+        else -> "Drive not connected"
+    }
+    val accountAccent = when {
+        isSignedIn && googleDriveBackupState.isConnected && !googleDriveBackupState.lastError.isNullOrBlank() -> RoseError
+        isSignedIn && googleDriveBackupState.isConnected -> EmeraldSuccess
+        isSignedIn -> IndigoPrimary
+        else -> palette.textMuted
+    }
+    val driveFilesDetails = remember(googleDriveBackupState.folderName) {
+        DriveBackupDomain.entries.joinToString("\n• ") { it.fileName }
+    }
+
+    // Live Google Drive Save Status card derivation
+    val driveStatusColor = when {
+        googleDriveBackupState.isBackingUp || googleDriveBackupState.isRestoring -> IndigoPrimary
+        !isSignedIn -> palette.textMuted
+        !googleDriveBackupState.isConnected -> AmberWarning
+        !googleDriveBackupState.lastError.isNullOrBlank() -> RoseError
+        googleDriveBackupState.hasUnsavedChanges -> AmberWarning
+        googleDriveBackupState.lastBackupAt > 0L -> EmeraldSuccess
+        else -> IndigoPrimary
+    }
+    val driveStatusTitle = when {
+        googleDriveBackupState.isBackingUp -> "Saving to Google Drive…"
+        googleDriveBackupState.isRestoring -> "Restoring from Google Drive…"
+        !isSignedIn -> "Not saving to Google Drive"
+        !googleDriveBackupState.isConnected -> "Google Drive not connected"
+        !googleDriveBackupState.lastError.isNullOrBlank() -> "Google Drive save failed"
+        googleDriveBackupState.hasUnsavedChanges -> "Changes pending Drive backup"
+        googleDriveBackupState.lastBackupAt > 0L -> "Saved to Google Drive"
+        else -> "Connected · Waiting for first save"
+    }
+    val driveStatusDetail = when {
+        googleDriveBackupState.isBackingUp -> "Uploading personal files to ${googleDriveBackupState.folderName}"
+        googleDriveBackupState.isRestoring -> "Downloading personal files from ${googleDriveBackupState.folderName}"
+        !isSignedIn -> "Sign in with Google to save your personal data in Drive."
+        !googleDriveBackupState.isConnected -> "Connect Drive so exam records, answers & flags save automatically."
+        !googleDriveBackupState.lastError.isNullOrBlank() -> googleDriveBackupState.lastError
+        googleDriveBackupState.hasUnsavedChanges -> "Will auto-save shortly to ${googleDriveBackupState.folderName}."
+        googleDriveBackupState.lastBackupAt > 0L -> {
+            val filesPart = if (googleDriveBackupState.lastSavedFileCount > 0) {
+                " · ${googleDriveBackupState.lastSavedFileCount} files"
+            } else ""
+            "$driveSavedLabel · ${googleDriveBackupState.folderName}$filesPart"
+        }
+        else -> "Tap Backup Now or finish an exam to save to ${googleDriveBackupState.folderName}."
     }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // ------------------------------------------------------------
-        // 1. CLOUD & AUTO BACKUP (Unified primary section)
+        // 1. MINIMAL ACCOUNT & SYNC STRIP
         // ------------------------------------------------------------
         item {
-            MinimalSettingsSectionHeader("CLOUD & AUTO BACKUP")
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = accountTitle,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = statusSubtitle,
-                        fontSize = 12.sp,
-                        color = palette.textMuted
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                when {
-                    !isSignedIn -> {
-                        FilledTonalButton(
-                            onClick = onSignInFromGuest,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = IndigoPrimary.copy(alpha = 0.12f),
-                                contentColor = IndigoPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("cloud_sign_in_button")
-                        ) {
-                            Text("Sign In", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    googleDriveBackupState.isConnected -> {
-                        TextButton(
-                            onClick = onDisconnectGoogleDrive,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("gdrive_disconnect_button")
-                        ) {
-                            Text(
-                                text = "Disconnect",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.textMuted
-                            )
-                        }
-                    }
-                    else -> {
-                        FilledTonalButton(
-                            onClick = onConnectGoogleDrive,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = IndigoPrimary.copy(alpha = 0.12f),
-                                contentColor = IndigoPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("gdrive_connect_button")
-                        ) {
-                            Text("Connect Drive", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-
-            // Toggle 1: Daily Auto-Backup (Local + Google Drive)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Auto-Backup (Daily 2:00 AM)",
-                        fontSize = 14.sp,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = "Automatically updates device & Google Drive backups",
-                        fontSize = 12.sp,
-                        color = palette.textMuted
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = googleDriveBackupState.autoBackupEnabled,
-                    onCheckedChange = onToggleAutoDriveBackup,
-                    modifier = Modifier.testTag("gdrive_auto_backup_switch")
-                )
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-
-            // Toggle 2: Confirmation prompt on sign-in
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Auto-Restore Prompt on Sign-In",
-                        fontSize = 14.sp,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = "Ask for confirmation before restoring from Drive",
-                        fontSize = 12.sp,
-                        color = palette.textMuted
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = googleDriveBackupState.autoRestorePromptEnabled,
-                    onCheckedChange = onToggleAutoDriveRestorePrompt,
-                    modifier = Modifier.testTag("gdrive_auto_restore_switch")
-                )
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Unified primary action pair: Backup Now + Restore Drive
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = {
-                        onManualBackup()
-                        if (isSignedIn) {
-                            onSyncCloudNow()
-                            onBackupToGoogleDriveNow()
-                        } else {
-                            Toast.makeText(context, "Saved local backup. Sign in to sync with Google Drive.", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    enabled = !isAnyBackupBusy,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("gdrive_backup_now_button")
-                ) {
-                    if (googleDriveBackupState.isBackingUp || isSyncingCloud) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Backing up...", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (isSignedIn) {
+                    accountAccent.copy(alpha = if (palette.isDark) 0.14f else 0.08f)
+                } else {
+                    palette.surface
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSignedIn) {
+                        accountAccent.copy(alpha = if (palette.isDark) 0.30f else 0.22f)
                     } else {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Backup Now", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        dividerColor
                     }
-                }
-
-                FilledTonalButton(
-                    onClick = onCheckRestoreFromGoogleDrive,
-                    enabled = !isAnyBackupBusy,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = IndigoPrimary.copy(alpha = 0.10f),
-                        contentColor = IndigoPrimary
-                    ),
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("gdrive_restore_button")
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (googleDriveBackupState.isCheckingRestore || googleDriveBackupState.isRestoring) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = IndigoPrimary
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(accountAccent.copy(alpha = if (palette.isDark) 0.24f else 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                !isSignedIn -> Icons.Outlined.PersonOutline
+                                googleDriveBackupState.isConnected -> Icons.Outlined.CloudDone
+                                else -> Icons.Outlined.Cloud
+                            },
+                            contentDescription = "Account backup status",
+                            tint = accountAccent,
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (googleDriveBackupState.isRestoring) "Restoring..." else "Checking...",
-                            fontSize = 13.sp,
-                            color = IndigoPrimary,
-                            fontWeight = FontWeight.Medium
+                            text = accountTitle,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    } else {
-                        Icon(Icons.Default.CloudDownload, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Restore Drive", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = compactStatusLabel,
+                            fontSize = 12.sp,
+                            color = if (isSignedIn && googleDriveBackupState.isConnected) accountAccent else palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            activeInfoDialog = "Google Drive & Firebase Storage" to
+                                "Your personal data (exam records, answers, flagged questions, words, notes, articles & settings) is saved strictly to your Google Drive (${googleDriveBackupState.folderName}).\n\nFirebase stores only globally shared data: leaderboards, ranks, and aggregate question percentages.\n\nSeparate Drive backup files:\n• $driveFilesDetails"
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("backup_cloud_info_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = "Cloud backup info",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    when {
+                        !isSignedIn -> {
+                            FilledTonalButton(
+                                onClick = onSignInFromGuest,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = IndigoPrimary.copy(alpha = 0.14f),
+                                    contentColor = IndigoPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_sign_in_button")
+                            ) {
+                                Text("Sign In", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        googleDriveBackupState.isConnected -> {
+                            TextButton(
+                                onClick = onDisconnectGoogleDrive,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("gdrive_disconnect_button")
+                            ) {
+                                Text(
+                                    text = "Disconnect",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textMuted
+                                )
+                            }
+                        }
+                        else -> {
+                            FilledTonalButton(
+                                onClick = onConnectGoogleDrive,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = IndigoPrimary.copy(alpha = 0.14f),
+                                    contentColor = IndigoPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("gdrive_connect_button")
+                            ) {
+                                Text("Connect", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }
-
-            if (!googleDriveBackupState.lastError.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = googleDriveBackupState.lastError,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "Separate files in ${googleDriveBackupState.folderName}: " +
-                    DriveBackupDomain.entries.joinToString(" · ") { it.fileName },
-                fontSize = 11.sp,
-                lineHeight = 16.sp,
-                color = palette.textMuted
-            )
-
-            Spacer(modifier = Modifier.height(18.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
 
         // ------------------------------------------------------------
-        // 2. FILE EXPORT & RESTORE (Consolidated manual file tools)
+        // 1b. LIVE GOOGLE DRIVE SAVE STATUS INDICATOR
         // ------------------------------------------------------------
         item {
-            Spacer(modifier = Modifier.height(22.dp))
-            MinimalSettingsSectionHeader("FILE EXPORT & RESTORE")
-
-            MinimalActionButtonRow(
-                title = "Export Data",
-                subtitle = "Full backup, QB progress, or filtered words",
-                buttonLabel = "Export",
-                onClick = { showExportSheet = true }
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-
-            MinimalActionButtonRow(
-                title = "Restore from File",
-                subtitle = "Auto-detects Full Backup, Courses, or QB Progress",
-                buttonLabel = "Restore",
-                isOutlined = true,
-                onClick = onRestoreFile
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-
-            // Collapsible Advanced Options (Paste JSON & Custom Local SAF Folder)
-            Row(
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = driveStatusColor.copy(alpha = if (palette.isDark) 0.34f else 0.24f)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .clickable { isAdvancedExpanded = !isAdvancedExpanded }
-                    .testTag("backup_advanced_toggle"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .testTag("gdrive_live_status_card")
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Advanced Options",
-                        fontSize = 14.sp,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = if (!customBackupTreeUri.isNullOrBlank()) {
-                            "Paste raw JSON · Custom folder linked"
-                        } else {
-                            "Paste raw JSON · Custom local folder"
-                        },
-                        fontSize = 12.sp,
-                        color = palette.textMuted
-                    )
-                }
-                Icon(
-                    imageVector = if (isAdvancedExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (isAdvancedExpanded) "Collapse advanced options" else "Expand advanced options",
-                    tint = palette.textMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            AnimatedVisibility(
-                visible = isAdvancedExpanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Column(modifier = Modifier.padding(bottom = 12.dp)) {
-                    MinimalActionButtonRow(
-                        title = "Paste Raw JSON",
-                        subtitle = "Restore directly from copied backup text",
-                        buttonLabel = "Paste",
-                        isOutlined = true,
-                        onClick = onDirectPasteRestore
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-
-                    MinimalActionButtonRow(
-                        title = "Custom Local Folder",
-                        subtitle = if (!customBackupTreeUri.isNullOrBlank()) "Linked folder active" else "App storage (Default)",
-                        buttonLabel = "Change",
-                        isOutlined = true,
-                        onClick = onSelectFolder
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilledTonalButton(
-                            onClick = {
-                                onBackupToDriveDirect()
-                                Toast.makeText(context, "Saving to linked folder...", Toast.LENGTH_SHORT).show()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = IndigoPrimary.copy(alpha = 0.10f),
-                                contentColor = IndigoPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Text("Save Folder", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
+                        if (googleDriveBackupState.isBackingUp || googleDriveBackupState.isRestoring) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = driveStatusColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(driveStatusColor)
+                            )
                         }
-                        FilledTonalButton(
-                            onClick = onRestoreFromDriveDirect,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = IndigoPrimary.copy(alpha = 0.10f),
-                                contentColor = IndigoPrimary
-                            ),
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = driveStatusTitle,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = driveStatusColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = driveStatusDetail,
+                                fontSize = 12.sp,
+                                color = palette.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isSignedIn && googleDriveBackupState.isConnected && !googleDriveBackupState.lastError.isNullOrBlank()) {
+                            TextButton(
+                                onClick = onBackupToGoogleDriveNow,
+                                enabled = !isAnyBackupBusy,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("gdrive_status_retry_button")
+                            ) {
+                                Text(
+                                    text = "Retry",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = RoseError
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Personal data → Drive",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary.copy(alpha = 0.78f),
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Leaderboard & rank → Firebase",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------
+        // 2. COLORIZED 2x2 FUNCTIONAL ACTION GRID
+        // ------------------------------------------------------------
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    BackupColorizedGridTile(
+                        title = if (googleDriveBackupState.isBackingUp || isSyncingCloud) "Backing Up..." else "Backup Now",
+                        icon = Icons.Outlined.CloudUpload,
+                        accentColor = IndigoPrimary,
+                        isLoading = googleDriveBackupState.isBackingUp || isSyncingCloud,
+                        enabled = !isAnyBackupBusy,
+                        testTag = "gdrive_backup_now_button",
+                        infoTestTag = "backup_now_info_button",
+                        onInfoClick = {
+                            activeInfoDialog = "Backup Now" to
+                                "Saves a local backup immediately and, when signed in, uploads all your personal data (exam records, answers, question flags, courses, notes & settings) to Google Drive (${googleDriveBackupState.folderName}). Firebase keeps only global leaderboards, ranks & aggregate percentages."
+                        },
+                        onClick = {
+                            onManualBackup()
+                            if (isSignedIn) {
+                                onBackupToGoogleDriveNow()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Saved local backup. Sign in to save to Google Drive.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    BackupColorizedGridTile(
+                        title = when {
+                            googleDriveBackupState.isRestoring -> "Restoring..."
+                            googleDriveBackupState.isCheckingRestore -> "Checking..."
+                            else -> "Restore Drive"
+                        },
+                        icon = Icons.Outlined.CloudDownload,
+                        accentColor = EmeraldSuccess,
+                        isLoading = googleDriveBackupState.isCheckingRestore || googleDriveBackupState.isRestoring,
+                        enabled = !isAnyBackupBusy,
+                        testTag = "gdrive_restore_button",
+                        infoTestTag = "restore_drive_info_button",
+                        onInfoClick = {
+                            activeInfoDialog = "Restore Drive" to
+                                "Checks ${googleDriveBackupState.folderName} on Google Drive for separate backup files ($driveFilesDetails) and restores your saved courses, question bank answers, articles, settings, and book annotations."
+                        },
+                        onClick = onCheckRestoreFromGoogleDrive,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    BackupColorizedGridTile(
+                        title = "Export Data",
+                        icon = Icons.Outlined.IosShare,
+                        accentColor = TealAlmost,
+                        enabled = true,
+                        testTag = "backup_export_grid_button",
+                        infoTestTag = "export_data_info_button",
+                        onInfoClick = {
+                            activeInfoDialog = "Export Data" to
+                                "Choose between exporting a Full App Backup (ID-based JSON), Question Bank progress only, or Filtered Vocabulary Words in JSON or CSV format."
+                        },
+                        onClick = { showExportSheet = true },
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    BackupColorizedGridTile(
+                        title = "Restore File",
+                        icon = Icons.Outlined.RestorePage,
+                        accentColor = AmberWarning,
+                        enabled = true,
+                        testTag = "backup_restore_file_grid_button",
+                        infoTestTag = "restore_file_info_button",
+                        onInfoClick = {
+                            activeInfoDialog = "Restore from File" to
+                                "Select any JSON or course backup file from your device. Automatically detects Full Backups, Courses, and Question Bank progress."
+                        },
+                        onClick = onRestoreFile,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // ------------------------------------------------------------
+        // 3. MINIMAL AUTOMATION SWITCHES (With (i) Info Buttons)
+        // ------------------------------------------------------------
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = palette.surface,
+                border = BorderStroke(0.5.dp, dividerColor),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Auto-Backup (2:00 AM)",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(
+                            onClick = {
+                                activeInfoDialog = "Daily Auto-Backup" to
+                                    "Automatically creates a local device backup and updates your linked Google Drive folder every day at 2:00 AM."
+                            },
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
+                                .size(48.dp)
+                                .testTag("auto_backup_info_button")
                         ) {
-                            Text("Load Folder", fontSize = 13.sp, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "Auto-Backup info",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Switch(
+                            checked = googleDriveBackupState.autoBackupEnabled,
+                            onCheckedChange = onToggleAutoDriveBackup,
+                            modifier = Modifier.testTag("gdrive_auto_backup_switch")
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Auto-Restore Prompt",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(
+                            onClick = {
+                                activeInfoDialog = "Auto-Restore Prompt on Sign-In" to
+                                    "Asks for confirmation before restoring and merging existing Google Drive backup progress when you sign into your account."
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("auto_restore_info_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "Auto-Restore Prompt info",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Switch(
+                            checked = googleDriveBackupState.autoRestorePromptEnabled,
+                            onCheckedChange = onToggleAutoDriveRestorePrompt,
+                            modifier = Modifier.testTag("gdrive_auto_restore_switch")
+                        )
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------
+        // 4. COLLAPSIBLE ADVANCED 2x2 COLORIZED GRID
+        // ------------------------------------------------------------
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = palette.surface,
+                border = BorderStroke(0.5.dp, dividerColor),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clickable { isAdvancedExpanded = !isAdvancedExpanded }
+                            .padding(start = 16.dp, end = 12.dp)
+                            .testTag("backup_advanced_toggle"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Advanced",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!customBackupTreeUri.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = EmeraldSuccess.copy(alpha = if (palette.isDark) 0.20f else 0.12f)
+                            ) {
+                                Text(
+                                    text = "Folder Linked",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = EmeraldSuccess,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                activeInfoDialog = "Advanced Backup Tools" to
+                                    "Restore directly from copied JSON backup text or link a custom device folder (SAF) for manual local save and load."
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("backup_advanced_info_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "Advanced tools info",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Icon(
+                            imageVector = if (isAdvancedExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (isAdvancedExpanded) "Collapse advanced options" else "Expand advanced options",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = isAdvancedExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                BackupColorizedGridTile(
+                                    title = "Paste JSON",
+                                    icon = Icons.Outlined.ContentPasteGo,
+                                    accentColor = Color(0xFF8B5CF6),
+                                    compact = true,
+                                    testTag = "backup_paste_json_grid_button",
+                                    infoTestTag = "paste_json_info_button",
+                                    onInfoClick = {
+                                        activeInfoDialog = "Paste Raw JSON" to
+                                            "Paste copied JSON backup text directly to merge and restore your progress without selecting a file."
+                                    },
+                                    onClick = onDirectPasteRestore,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                BackupColorizedGridTile(
+                                    title = if (!customBackupTreeUri.isNullOrBlank()) "Folder Linked" else "Link Folder",
+                                    icon = Icons.Outlined.CreateNewFolder,
+                                    accentColor = Color(0xFF0EA5E9),
+                                    compact = true,
+                                    testTag = "backup_select_folder_grid_button",
+                                    infoTestTag = "link_folder_info_button",
+                                    onInfoClick = {
+                                        activeInfoDialog = "Custom Local Folder" to
+                                            if (!customBackupTreeUri.isNullOrBlank()) {
+                                                "A custom folder is currently linked. Tap this tile to change the backup folder."
+                                            } else {
+                                                "Currently using default app storage. Tap to link a custom local folder via Android file picker."
+                                            }
+                                    },
+                                    onClick = onSelectFolder,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                BackupColorizedGridTile(
+                                    title = "Save Folder",
+                                    icon = Icons.Outlined.DriveFolderUpload,
+                                    accentColor = EmeraldSuccess,
+                                    compact = true,
+                                    testTag = "backup_save_folder_grid_button",
+                                    infoTestTag = "save_folder_info_button",
+                                    onInfoClick = {
+                                        activeInfoDialog = "Save to Linked Folder" to
+                                            "Writes an updated backup file directly into your linked custom local folder."
+                                    },
+                                    onClick = {
+                                        onBackupToDriveDirect()
+                                        Toast.makeText(context, "Saving to linked folder...", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                BackupColorizedGridTile(
+                                    title = "Load Folder",
+                                    icon = Icons.Outlined.FolderOpen,
+                                    accentColor = AmberWarning,
+                                    compact = true,
+                                    testTag = "backup_load_folder_grid_button",
+                                    infoTestTag = "load_folder_info_button",
+                                    onInfoClick = {
+                                        activeInfoDialog = "Load from Linked Folder" to
+                                            "Reads and restores the latest backup file saved inside your linked custom local folder."
+                                    },
+                                    onClick = onRestoreFromDriveDirect,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
         }
+    }
+
+    activeInfoDialog?.let { (infoTitle, infoMessage) ->
+        AlertDialog(
+            onDismissRequest = { activeInfoDialog = null },
+            containerColor = palette.surface,
+            shape = RoundedCornerShape(20.dp),
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = null,
+                    tint = IndigoPrimary
+                )
+            },
+            title = {
+                Text(
+                    text = infoTitle,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = infoMessage,
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { activeInfoDialog = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("backup_info_dialog_close")
+                ) {
+                    Text("Got it", fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
+                }
+            }
+        )
     }
 
     // Minimal Export Options Bottom Sheet (Full Backup, QB Progress, or Filtered Words)
@@ -2761,7 +3351,7 @@ private fun BackupSettingsTab(
 
                 MinimalActionButtonRow(
                     title = "Full App Backup",
-                    subtitle = "All courses, words, articles, QB & settings (JSON)",
+                    subtitle = "ID-based progress, QB & exam history, settings (JSON)",
                     buttonLabel = "Export JSON",
                     onClick = {
                         showExportSheet = false
@@ -3215,60 +3805,24 @@ private fun ShareAppApkCard(
             .fillMaxWidth()
             .testTag("share_app_apk_card")
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text(
-                    text = "APP",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                    color = palette.textMuted,
-                    modifier = Modifier.padding(bottom = 2.dp)
-                )
-                Text(
-                    text = "Version $appVersion • $apkSize",
-                    fontSize = 12.5.sp,
-                    color = palette.textMuted
-                )
-            }
-            TextButton(
-                onClick = {
-                    try {
-                        val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(DriveFolderUploader.TARGET_FOLDER_URL)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(openIntent)
-                    } catch (_: Exception) {
-                        Toast.makeText(context, "Unable to open Google Drive folder link.", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("open_target_drive_folder_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.FolderShared,
-                    contentDescription = "Open target Drive folder",
-                    tint = IndigoPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = "Drive Folder",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = IndigoPrimary
-                )
-            }
+        Column {
+            Text(
+                text = "APP",
+                fontFamily = PoppinsFontFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.8.sp,
+                color = palette.textMuted,
+                modifier = Modifier.padding(bottom = 2.dp)
+            )
+            Text(
+                text = "Version $appVersion • $apkSize",
+                fontSize = 12.5.sp,
+                color = palette.textMuted
+            )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3318,61 +3872,6 @@ private fun ShareAppApkCard(
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(if (isSaving) "Saving..." else "Save APK", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            FilledTonalButton(
-                onClick = { startDriveUploadFlow(PendingDriveUploadTarget.AppApk) },
-                enabled = !isUploadingToDrive,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = IndigoPrimary.copy(alpha = 0.12f),
-                    contentColor = IndigoPrimary
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("save_apk_to_drive_button")
-            ) {
-                Icon(Icons.Default.CloudUpload, contentDescription = "Save APK to Drive", modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isUploadingToDrive && pendingDriveTarget is PendingDriveUploadTarget.AppApk) "Uploading…" else "APK to Drive",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            FilledTonalButton(
-                onClick = { driveFilePickerLauncher.launch(arrayOf("*/*")) },
-                enabled = !isUploadingToDrive,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = IndigoPrimary.copy(alpha = 0.12f),
-                    contentColor = IndigoPrimary
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("upload_file_to_drive_button")
-            ) {
-                Icon(Icons.Default.UploadFile, contentDescription = "Upload file to Drive", modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isUploadingToDrive && pendingDriveTarget is PendingDriveUploadTarget.SelectedFile) "Uploading…" else "File to Drive",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
 
@@ -3466,6 +3965,101 @@ private fun ShareAppApkCard(
 // ----------------------------------------------------
 // Compact Reusable UI Components
 // ----------------------------------------------------
+@Composable
+private fun BackupColorizedGridTile(
+    title: String,
+    icon: ImageVector,
+    accentColor: Color,
+    onClick: () -> Unit,
+    onInfoClick: () -> Unit,
+    testTag: String,
+    infoTestTag: String,
+    modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
+    enabled: Boolean = true,
+    compact: Boolean = false
+) {
+    val palette = LocalAppPalette.current
+    val bgAlpha = if (palette.isDark) 0.16f else 0.10f
+    val borderAlpha = if (palette.isDark) 0.34f else 0.24f
+    val badgeAlpha = if (palette.isDark) 0.26f else 0.16f
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(if (compact) 16.dp else 20.dp),
+        color = accentColor.copy(alpha = if (enabled) bgAlpha else bgAlpha * 0.55f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = if (enabled) borderAlpha else borderAlpha * 0.5f)),
+        modifier = modifier
+            .heightIn(min = if (compact) 92.dp else 104.dp)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = 14.dp,
+                    end = 4.dp,
+                    top = 6.dp,
+                    bottom = if (compact) 12.dp else 14.dp
+                ),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (compact) 34.dp else 38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(accentColor.copy(alpha = badgeAlpha)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = accentColor
+                        )
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(if (compact) 18.dp else 20.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onInfoClick,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag(infoTestTag)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "$title info",
+                        tint = accentColor.copy(alpha = 0.85f),
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
+            Text(
+                text = title,
+                fontSize = if (compact) 13.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 10.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun MinimalSettingsSectionHeader(title: String) {
     val palette = LocalAppPalette.current
@@ -3655,6 +4249,9 @@ fun EditProfileModal(
     currentTargetExam: String,
     currentGoal: Int,
     currentBio: String,
+    isGuest: Boolean = false,
+    accountLabel: String? = null,
+    onOpenLogin: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (name: String, avatar: String?, exam: String, goal: Int, bio: String) -> Unit
 ) {
@@ -3684,6 +4281,66 @@ fun EditProfileModal(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             ) {
+                if (onOpenLogin != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.background,
+                        border = BorderStroke(0.8.dp, dividerColor),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isGuest) "Guest Mode" else "Signed In",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = if (isGuest) "Sign in to sync across devices" else (accountLabel ?: "Account active"),
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.sp,
+                                    color = palette.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            FilledTonalButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenLogin()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = IndigoPrimary.copy(alpha = 0.12f),
+                                    contentColor = IndigoPrimary
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .testTag("profile_modal_signin_button")
+                            ) {
+                                GoogleLogoBadge(size = 14.dp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isGuest) "Sign In" else "Switch",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
                 Box(
                     modifier = Modifier
                         .size(72.dp)

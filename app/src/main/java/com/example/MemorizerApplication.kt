@@ -29,32 +29,27 @@ class MemorizerApplication : Application() {
             }
         }
 
-        // Initialize core dependencies during Application lifecycle
+        // Initialize core dependencies asynchronously off the main thread
         try {
-            // Pre-warm Room database asynchronously on background thread
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
                 try {
                     AppDatabase.getDatabase(this@MemorizerApplication)
                 } catch (e: Throwable) {
                     Log.e("MemorizerApplication", "Database pre-warm error", e)
                 }
+                try {
+                    NotificationHelper.createNotificationChannel(this@MemorizerApplication)
+                } catch (e: Throwable) {
+                    Log.e("MemorizerApplication", "Failed to create notification channel", e)
+                }
+                try {
+                    com.example.data.backup.AutoBackupScheduler.scheduleDaily2AMBackup(this@MemorizerApplication)
+                } catch (e: Throwable) {
+                    Log.e("MemorizerApplication", "Failed to schedule 02:00 AM auto backup", e)
+                }
             }
         } catch (e: Throwable) {
-            Log.e("MemorizerApplication", "Scope error during database pre-warm", e)
-        }
-
-        try {
-            // Pre-create notification channel for daily vocabulary reminders
-            NotificationHelper.createNotificationChannel(this)
-        } catch (e: Throwable) {
-            Log.e("MemorizerApplication", "Failed to create notification channel", e)
-        }
-
-        try {
-            // Guarantee automatic backup runs strictly at 02:00 AM daily
-            com.example.data.backup.AutoBackupScheduler.scheduleDaily2AMBackup(this)
-        } catch (e: Throwable) {
-            Log.e("MemorizerApplication", "Failed to schedule 02:00 AM auto backup", e)
+            Log.e("MemorizerApplication", "Scope error during background startup", e)
         }
     }
 }

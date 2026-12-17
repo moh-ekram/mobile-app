@@ -165,9 +165,14 @@ class AdminVisibilityFilterTest {
         val articles = listOf(
             ArticleEntity(id = "art_active", title = "Daily Editorial", content = "Body"),
             ArticleEntity(id = "art_inactive", title = "Draft Article", content = "Body"),
-            ArticleEntity(id = "art_local", title = "Shared Link Article", content = "Body")
+            ArticleEntity(id = "art_local", title = "Shared Link Article", content = "Body"),
+            ArticleEntity(id = "user_art_1", title = "User Pasted Article", content = "Body", sourceUrl = "https://example.com/post")
         )
-        assertEquals(listOf("art_active"), AdminVisibilityFilter.filterVisibleArticles(articles, state).map { it.id })
+        assertEquals(listOf("art_active", "user_art_1"), AdminVisibilityFilter.filterVisibleArticles(articles, state).map { it.id })
+        assertEquals(
+            listOf("user_art_1"),
+            AdminVisibilityFilter.filterVisibleArticles(articles, state.copy(isAuthenticated = false)).map { it.id }
+        )
 
         val examCourses = listOf(
             ExamCourseEntity(id = "ec_active", title = "47th BCS"),
@@ -197,7 +202,8 @@ class AdminVisibilityFilterTest {
                     startTime = "10:00",
                     endTime = "11:00",
                     durationMinutes = 60,
-                    syllabus = "Full English"
+                    syllabus = "Full English",
+                    instruction = "Do not refresh during exam."
                 ),
                 RemoteExamControlItem(
                     id = "ctrl_2",
@@ -228,6 +234,13 @@ class AdminVisibilityFilterTest {
                 id = "ex_other_course",
                 title = "Hidden Batch Exam",
                 courseId = "ec_inactive"
+            ),
+            ExamEntity(
+                id = "ex_shared",
+                title = "Shared Multi-Course Exam",
+                courseId = "ec_inactive",
+                courseIds = "ec_inactive,ec_active",
+                instruction = "Answer all 20 questions."
             )
         )
 
@@ -237,8 +250,8 @@ class AdminVisibilityFilterTest {
             state = state
         )
 
-        assertEquals(1, result.size)
-        val patched = result.first()
+        assertEquals(2, result.size)
+        val patched = result.first { it.id == "ex_live" }
         assertEquals("ex_live", patched.id)
         assertEquals("2026-12-01", patched.examDate)
         assertEquals("Running", patched.status)
@@ -246,6 +259,11 @@ class AdminVisibilityFilterTest {
         assertEquals("11:00", patched.endTime)
         assertEquals(60, patched.durationMinutes)
         assertEquals("Full English", patched.syllabus)
+        assertEquals("Do not refresh during exam.", patched.instruction)
+
+        val shared = result.first { it.id == "ex_shared" }
+        assertEquals("Answer all 20 questions.", shared.instruction)
+        assertEquals(setOf("ec_inactive", "ec_active"), shared.effectiveCourseIds())
     }
 
     @Test
@@ -270,5 +288,34 @@ class AdminVisibilityFilterTest {
 
         val parsedUnknown = AdminCatalogParser.parseCatalogItem("doc_2", mapOf("type" to "unknown_kind", "title" to "X"))
         assertNull(parsedUnknown)
+    }
+
+    @Test
+    fun parseExamCourseItemExtractsLinkedEbooks() {
+        val parsedWithArrays = AdminCatalogParser.parseExamCourseItem(
+            "exam_course_bcs",
+            mapOf(
+                "title" to "47th BCS Live Batch",
+                "courseId" to "bcs_47",
+                "isActive" to true,
+                "linkedBookIds" to listOf("book_eng_1", "book_gk_2"),
+                "linkedBookTitles" to listOf("English For Competitive Exams", "GK Digest")
+            )
+        )
+        assertNotNull(parsedWithArrays)
+        assertEquals(listOf("book_eng_1", "book_gk_2"), parsedWithArrays?.linkedBookIds)
+        assertEquals(listOf("English For Competitive Exams", "GK Digest"), parsedWithArrays?.linkedBookTitles)
+
+        val parsedWithAliases = AdminCatalogParser.parseExamCourseItem(
+            "exam_course_bank",
+            mapOf(
+                "title" to "Bank Job Batch",
+                "ebookIds" to "book_math_1, book_bank_2",
+                "ebookTitles" to listOf("Bank Math Guide", "Bank Written")
+            )
+        )
+        assertNotNull(parsedWithAliases)
+        assertEquals(listOf("book_math_1", "book_bank_2"), parsedWithAliases?.linkedBookIds)
+        assertEquals(listOf("Bank Math Guide", "Bank Written"), parsedWithAliases?.linkedBookTitles)
     }
 }

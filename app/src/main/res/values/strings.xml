@@ -3,4 +3,5 @@
     <string name="widget_description">Daily vocabulary word and meaning widget</string>
     <string name="confusion_widget_description">Confusion Set groups widget that shuffles similar words</string>
     <string name="firestore_database_id" translatable="false">(default)</string>
+    <string name="share_read_article_label">Read Article</string>
 </resources>

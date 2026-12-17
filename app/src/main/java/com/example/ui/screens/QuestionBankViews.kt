@@ -46,7 +46,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.data.firebase.AdminVisibilityFilter
 import com.example.data.firebase.AdminVisibilityPrefsStore
+import com.example.data.firebase.PackageAccessResolver
+import com.example.data.firebase.PackageEntitlements
 import com.example.data.firebase.RemoteCatalogItem
+import com.example.data.firebase.RemotePackageAdItem
 import com.example.data.model.*
 import com.example.ui.components.MinimalGridTile
 import com.example.ui.components.MinimalOptionGrid
@@ -64,14 +67,17 @@ import org.json.JSONObject
 internal fun QuestionBankDashboardView(
     questions: List<QuestionBankEntity>,
     catalogQBFiles: List<RemoteCatalogItem> = emptyList(),
+    packageAds: List<RemotePackageAdItem> = emptyList(),
+    packageEntitlements: PackageEntitlements = PackageEntitlements(),
     isRefreshingCatalog: Boolean = false,
     catalogLoadError: String? = null,
     isUserSignedIn: Boolean = false,
     downloadingCourseFileIds: Set<String> = emptySet(),
     onRefreshCatalog: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
     onDownloadCatalogQB: (RemoteCatalogItem) -> Unit = {},
     onStartQuiz: (bankName: String, status: String, f1: Set<String>, f2: Set<String>, f3: Set<String>, count: Int, order: String, viewMode: String) -> Unit,
-    onDeleteQuestionsByBank: (bankName: String) -> Unit,
+    onDeleteQuestionsByBank: (bankName: String, keepProgress: Boolean) -> Unit,
     onBackupQBProgress: () -> Unit = {},
     onRestoreQBProgress: (bytes: ByteArray) -> Unit = {}
 ) {
@@ -264,218 +270,198 @@ internal fun QuestionBankDashboardView(
                         .fillMaxWidth()
                         .testTag("qb_card_$tagSlug")
                 ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { selectedBankDetail = bankName }
-                                .padding(vertical = 6.dp, horizontal = 4.dp)
-                                .testTag("qb_name_$tagSlug"),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = bankName,
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "$knowPercent% · $totalCount",
-                                    fontFamily = PoppinsFontFamily,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.textMuted
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            QBSegmentedPercentageBar(
-                                knowProgress = knowProgress,
-                                reviewProgress = confusionProgress,
-                                dontKnowProgress = dontKnowProgress,
-                                unratedProgress = unratedProgress,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                expandedBanks = if (isExpanded) expandedBanks - bankName else expandedBanks + bankName
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("qb_expand_$tagSlug")
-                        ) {
-                            Icon(
-                                imageVector = if (isExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = if (isExpanded) "Collapse stats and actions" else "Expand stats and actions",
-                                tint = palette.textMuted,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = isExpanded,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .clickable { selectedBankDetail = bankName }
+                                .testTag("qb_name_$tagSlug"),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            HorizontalDivider(thickness = 0.5.dp, color = palette.border)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Text(
+                                text = bankName,
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 2.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "$knowPercent% · $totalCount",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textMuted
+                            )
+                            IconButton(
+                                onClick = {
+                                    expandedBanks = if (isExpanded) expandedBanks - bankName else expandedBanks + bankName
+                                },
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("qb_expand_$tagSlug")
                             ) {
-                                QBStatCircle(
-                                    title = "Know",
-                                    count = knowCount,
-                                    percentage = knowPercent,
-                                    progress = knowProgress,
-                                    strokeColor = EmeraldSuccess,
-                                    textColor = EmeraldSuccess,
-                                    circleSize = 52.dp,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        onStartQuiz(bankName, "know", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
-                                    }
-                                )
-                                QBStatCircle(
-                                    title = "Review",
-                                    count = confusionCount,
-                                    percentage = confusionPercent,
-                                    progress = confusionProgress,
-                                    strokeColor = AmberWarning,
-                                    textColor = AmberWarning,
-                                    circleSize = 52.dp,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        onStartQuiz(bankName, "confusion", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
-                                    }
-                                )
-                                QBStatCircle(
-                                    title = "Don't Know",
-                                    count = dontKnowCount,
-                                    percentage = dontKnowPercent,
-                                    progress = dontKnowProgress,
-                                    strokeColor = RoseError,
-                                    textColor = RoseError,
-                                    circleSize = 52.dp,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        onStartQuiz(bankName, "dont_know", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
-                                    }
-                                )
-                                QBStatCircle(
-                                    title = "Unrated",
-                                    count = unratedCount,
-                                    percentage = unratedPercent,
-                                    progress = unratedProgress,
-                                    strokeColor = IndigoPrimary,
-                                    textColor = palette.textPrimary,
-                                    circleSize = 52.dp,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        onStartQuiz(bankName, "unrated", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
-                                    }
+                                Icon(
+                                    imageVector = if (isExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = if (isExpanded) "Collapse actions" else "Expand actions",
+                                    tint = palette.textMuted,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
+                        }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FilledTonalButton(
-                                    onClick = { configuringBank = bankName },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = IndigoPrimary.copy(alpha = 0.10f),
-                                        contentColor = IndigoPrimary
-                                    ),
-                                    modifier = Modifier.height(48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Tune,
-                                        contentDescription = "Filters",
-                                        tint = IndigoPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Filters",
-                                        fontFamily = PoppinsFontFamily,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = IndigoPrimary
-                                    )
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        // Always show smaller percentage rings so each card maintains a ~10:3 aspect ratio
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            QBStatCircle(
+                                title = "Know",
+                                count = knowCount,
+                                percentage = knowPercent,
+                                progress = knowProgress,
+                                strokeColor = EmeraldSuccess,
+                                textColor = EmeraldSuccess,
+                                circleSize = 36.dp,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onStartQuiz(bankName, "know", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
                                 }
+                            )
+                            QBStatCircle(
+                                title = "Review",
+                                count = confusionCount,
+                                percentage = confusionPercent,
+                                progress = confusionProgress,
+                                strokeColor = AmberWarning,
+                                textColor = AmberWarning,
+                                circleSize = 36.dp,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onStartQuiz(bankName, "confusion", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
+                                }
+                            )
+                            QBStatCircle(
+                                title = "Don't Know",
+                                count = dontKnowCount,
+                                percentage = dontKnowPercent,
+                                progress = dontKnowProgress,
+                                strokeColor = RoseError,
+                                textColor = RoseError,
+                                circleSize = 36.dp,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onStartQuiz(bankName, "dont_know", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
+                                }
+                            )
+                            QBStatCircle(
+                                title = "Unrated",
+                                count = unratedCount,
+                                percentage = unratedPercent,
+                                progress = unratedProgress,
+                                strokeColor = IndigoPrimary,
+                                textColor = palette.textPrimary,
+                                circleSize = 36.dp,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onStartQuiz(bankName, "unrated", emptySet(), emptySet(), emptySet(), 0, "serial", "continuous")
+                                }
+                            )
+                        }
 
-                                Button(
-                                    onClick = {
-                                        val savedStatus = qbPrefs.getString("qb_status_$bankName", "all") ?: "all"
-                                        val savedOrder = qbPrefs.getString("qb_question_order", "serial") ?: "serial"
-                                        val savedView = qbPrefs.getString("qb_view_mode", "continuous") ?: "continuous"
-                                        val savedCount = qbPrefs.getInt("qb_count_$bankName", 0)
-                                        val savedF1 = qbPrefs.getStringSet("qb_f1_$bankName", emptySet()) ?: emptySet()
-                                        val savedF2 = qbPrefs.getStringSet("qb_f2_$bankName", emptySet()) ?: emptySet()
-                                        val savedF3 = qbPrefs.getStringSet("qb_f3_$bankName", emptySet()) ?: emptySet()
-                                        onStartQuiz(bankName, savedStatus, savedF1, savedF2, savedF3, savedCount, savedOrder, savedView)
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
-                                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                                    contentPadding = PaddingValues(0.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoSecondary)))
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp, bottom = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
+                                    FilledTonalButton(
+                                        onClick = { configuringBank = bankName },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = IndigoPrimary.copy(alpha = 0.10f),
+                                            contentColor = IndigoPrimary
+                                        ),
+                                        modifier = Modifier.height(44.dp)
                                     ) {
-                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = "Practice",
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp,
-                                            fontFamily = PoppinsFontFamily
+                                        Icon(
+                                            imageVector = Icons.Outlined.Tune,
+                                            contentDescription = "Filters",
+                                            tint = IndigoPrimary,
+                                            modifier = Modifier.size(16.dp)
                                         )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Filters",
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = IndigoPrimary
+                                        )
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            val savedStatus = qbPrefs.getString("qb_status_$bankName", "all") ?: "all"
+                                            val savedOrder = qbPrefs.getString("qb_question_order", "serial") ?: "serial"
+                                            val savedView = qbPrefs.getString("qb_view_mode", "continuous") ?: "continuous"
+                                            val savedCount = qbPrefs.getInt("qb_count_$bankName", 0)
+                                            val savedF1 = qbPrefs.getStringSet("qb_f1_$bankName", emptySet()) ?: emptySet()
+                                            val savedF2 = qbPrefs.getStringSet("qb_f2_$bankName", emptySet()) ?: emptySet()
+                                            val savedF3 = qbPrefs.getStringSet("qb_f3_$bankName", emptySet()) ?: emptySet()
+                                            onStartQuiz(bankName, savedStatus, savedF1, savedF2, savedF3, savedCount, savedOrder, savedView)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
+                                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                                        contentPadding = PaddingValues(0.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoSecondary)))
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = "Practice",
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                fontFamily = PoppinsFontFamily
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
                 }
             }
         }
@@ -490,24 +476,30 @@ internal fun QuestionBankDashboardView(
         QuestionBankCatalogModal(
             catalogQBFiles = catalogQBFiles,
             banksMap = banksMap,
+            packageAds = packageAds,
+            packageEntitlements = packageEntitlements,
             downloadingCourseFileIds = downloadingCourseFileIds,
             isRefreshingCatalog = isRefreshingCatalog,
             catalogLoadError = catalogLoadError,
             isUserSignedIn = isUserSignedIn,
             onRefreshCatalog = onRefreshCatalog,
+            onOpenLogin = {
+                showImportCatalogModal = false
+                onOpenLogin()
+            },
             onDownloadCatalogQB = onDownloadCatalogQB,
             onDismiss = { showImportCatalogModal = false }
         )
     }
 
-    // Delete Confirmation Dialog
+    // Delete Confirmation Dialog (Keep Progress vs Delete All)
     if (deletingBank != null) {
         val target = deletingBank!!
         AlertDialog(
             onDismissRequest = { deletingBank = null },
             title = {
                 Text(
-                    text = "Delete Bank",
+                    text = "Remove Question Bank",
                     fontFamily = PoppinsFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
@@ -515,31 +507,71 @@ internal fun QuestionBankDashboardView(
                 )
             },
             text = {
-                Text(
-                    text = "Delete all questions in '$target'?",
-                    fontFamily = PoppinsFontFamily,
-                    fontSize = 13.5.sp,
-                    color = SlateMuted
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Remove \"$target\" from offline storage?",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SlateText
+                    )
+                    Text(
+                        text = "• Keep Progress: Removes downloaded questions, but keeps your answer history for re-download or backup restore.\n• Delete All: Removes the bank, questions, and saved progress records.",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 11.5.sp,
+                        color = SlateMuted
+                    )
+                }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteQuestionsByBank(target)
-                        if (selectedBankDetail == target) {
-                            selectedBankDetail = null
-                        }
-                        deletingBank = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = RoseError),
-                    shape = RoundedCornerShape(10.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Delete")
+                    Button(
+                        onClick = {
+                            onDeleteQuestionsByBank(target, true)
+                            if (selectedBankDetail == target) {
+                                selectedBankDetail = null
+                            }
+                            deletingBank = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("qb_delete_keep_progress_btn")
+                    ) {
+                        Text("Keep Progress", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    }
+                    Button(
+                        onClick = {
+                            onDeleteQuestionsByBank(target, false)
+                            if (selectedBankDetail == target) {
+                                selectedBankDetail = null
+                            }
+                            deletingBank = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = RoseError),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("qb_delete_all_btn")
+                    ) {
+                        Text("Delete All", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingBank = null }) {
-                    Text("Cancel", color = SlateMuted)
+                TextButton(
+                    onClick = { deletingBank = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("qb_delete_cancel_btn")
+                ) {
+                    Text("Cancel", color = SlateMuted, fontSize = 12.sp)
                 }
             },
             shape = RoundedCornerShape(18.dp),
@@ -614,7 +646,10 @@ internal fun QuestionBankDashboardView(
                         selectedFilters3 = selectedF3,
                         questionCount = questionCount,
                         fontSize = qSize,
-                        onFontSizeChange = { qSize = it },
+                        onFontSizeChange = { next ->
+                            qSize = next
+                            qbPrefs.edit().putFloat("qb_q_font_size", next).apply()
+                        },
                         onFilter1Toggle = { opt ->
                             selectedF1 = if (opt in selectedF1) selectedF1 - opt else selectedF1 + opt
                         },
@@ -995,11 +1030,12 @@ internal fun QBStatCircle(
     onClick: (() -> Unit)? = null
 ) {
     val palette = LocalAppPalette.current
+    val isCompact = circleSize <= 42.dp
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(if (isCompact) 10.dp else 16.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 4.dp, horizontal = 2.dp),
+            .padding(vertical = if (isCompact) 2.dp else 4.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -1007,7 +1043,7 @@ internal fun QBStatCircle(
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokeWidthPx = 3.dp.toPx()
+                val strokeWidthPx = (if (isCompact) 2.25.dp else 3.dp).toPx()
                 val radius = (size.minDimension - strokeWidthPx) / 2f
                 val centerOffset = center
 
@@ -1048,26 +1084,28 @@ internal fun QBStatCircle(
                 Text(
                     text = count.toString(),
                     fontFamily = PoppinsFontFamily,
-                    fontSize = 14.5.sp,
+                    fontSize = if (isCompact) 10.sp else 14.5.sp,
+                    lineHeight = if (isCompact) 10.sp else 15.sp,
                     fontWeight = FontWeight.Bold,
                     color = textColor
                 )
                 Text(
                     text = "$percentage%",
                     fontFamily = PoppinsFontFamily,
-                    fontSize = 8.5.sp,
+                    fontSize = if (isCompact) 7.sp else 8.5.sp,
+                    lineHeight = if (isCompact) 7.5.sp else 9.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = strokeColor.copy(alpha = 0.85f)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(if (isCompact) 2.dp else 5.dp))
 
         Text(
             text = title,
             fontFamily = PoppinsFontFamily,
-            fontSize = 10.5.sp,
+            fontSize = if (isCompact) 9.5.sp else 10.5.sp,
             fontWeight = FontWeight.Medium,
             color = palette.textPrimary,
             maxLines = 1
@@ -1169,6 +1207,7 @@ private fun AdminQBCatalogCard(
     isAlreadyAdded: Boolean,
     isDownloading: Boolean,
     questionCount: Int? = null,
+    blockingPackage: RemotePackageAdItem? = null,
     onAddToList: () -> Unit
 ) {
     val palette = LocalAppPalette.current
@@ -1193,13 +1232,20 @@ private fun AdminQBCatalogCard(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(IndigoPrimary.copy(alpha = 0.11f)),
+                        .background(
+                            if (blockingPackage != null) AmberWarning.copy(alpha = 0.14f)
+                            else IndigoPrimary.copy(alpha = 0.11f)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (isAlreadyAdded) Icons.Outlined.CheckCircle else Icons.Outlined.Quiz,
+                        imageVector = when {
+                            isAlreadyAdded -> Icons.Outlined.CheckCircle
+                            blockingPackage != null -> Icons.Outlined.Lock
+                            else -> Icons.Outlined.Quiz
+                        },
                         contentDescription = null,
-                        tint = IndigoPrimary,
+                        tint = if (blockingPackage != null) AmberWarning else IndigoPrimary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -1218,6 +1264,14 @@ private fun AdminQBCatalogCard(
                             fontSize = 11.sp,
                             color = IndigoPrimary,
                             fontWeight = FontWeight.Medium
+                        )
+                    } else if (blockingPackage != null) {
+                        Text(
+                            text = "Included in ${blockingPackage.title}",
+                            fontSize = 11.sp,
+                            color = AmberWarning,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     } else if (item.subtitle.isNotBlank()) {
                         Text(
@@ -1239,6 +1293,20 @@ private fun AdminQBCatalogCard(
                     strokeWidth = 2.dp,
                     color = IndigoPrimary
                 )
+            } else if (!isAlreadyAdded && blockingPackage != null) {
+                OutlinedButton(
+                    onClick = onAddToList,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("unlock_qb_${item.id}")
+                ) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Unlock", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = AmberWarning)
+                }
             } else if (!isAlreadyAdded) {
                 Button(
                     onClick = onAddToList,
@@ -1277,11 +1345,14 @@ private fun AdminQBCatalogCard(
 private fun QuestionBankCatalogModal(
     catalogQBFiles: List<RemoteCatalogItem>,
     banksMap: Map<String, List<QuestionBankEntity>>,
+    packageAds: List<RemotePackageAdItem> = emptyList(),
+    packageEntitlements: PackageEntitlements = PackageEntitlements(),
     downloadingCourseFileIds: Set<String>,
     isRefreshingCatalog: Boolean,
     catalogLoadError: String?,
     isUserSignedIn: Boolean,
     onRefreshCatalog: () -> Unit,
+    onOpenLogin: () -> Unit = {},
     onDownloadCatalogQB: (RemoteCatalogItem) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1327,7 +1398,7 @@ private fun QuestionBankCatalogModal(
                     }
                     IconButton(
                         onClick = onRefreshCatalog,
-                        enabled = !isRefreshingCatalog && isUserSignedIn,
+                        enabled = !isRefreshingCatalog,
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
@@ -1353,17 +1424,6 @@ private fun QuestionBankCatalogModal(
                 HorizontalDivider(color = SlateBorder)
 
                 when {
-                    !isUserSignedIn -> {
-                        Text(
-                            text = "Sign in with your account to view active Admin Question Banks.",
-                            fontSize = 12.5.sp,
-                            color = SlateMuted,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp)
-                        )
-                    }
                     catalogLoadError != null && catalogQBFiles.isEmpty() -> {
                         Column(
                             modifier = Modifier
@@ -1404,14 +1464,19 @@ private fun QuestionBankCatalogModal(
                         }
                     }
                     catalogQBFiles.isEmpty() -> {
+                        val hasPaidQbPackages = packageAds.any { it.isActive && !it.isFreePackage && it.qbIds.isNotEmpty() }
                         Text(
-                            text = "No active Question Banks published by Admin yet.",
+                            text = if (hasPaidQbPackages) {
+                                "Only Question Banks in Free or Purchased Packages are shown. Unlock paid Question Banks from Packages on Home."
+                            } else {
+                                "No Question Banks included in active Free or Purchased Packages yet."
+                            },
                             fontSize = 12.5.sp,
                             color = SlateMuted,
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 24.dp)
+                                .padding(vertical = 24.dp, horizontal = 8.dp)
                         )
                     }
                     else -> {
@@ -1434,13 +1499,30 @@ private fun QuestionBankCatalogModal(
                                 }
                                 val isAlreadyAdded = matchedEntry != null
                                 val bankQuestionCount = matchedEntry?.value?.size
+                                val blockingPackage = remember(item, packageAds, packageEntitlements, isAlreadyAdded) {
+                                    PackageAccessResolver.findBlockingPackageForQb(
+                                        item = item,
+                                        packages = packageAds,
+                                        entitlements = packageEntitlements,
+                                        alreadyInstalledLocally = isAlreadyAdded
+                                    )
+                                }
 
                                 AdminQBCatalogCard(
                                     item = item,
                                     isAlreadyAdded = isAlreadyAdded,
                                     isDownloading = isDownloading,
                                     questionCount = bankQuestionCount,
-                                    onAddToList = { onDownloadCatalogQB(item) }
+                                    blockingPackage = blockingPackage,
+                                    onAddToList = {
+                                        if (blockingPackage != null) {
+                                            if (blockingPackage.actionUrl.isNotBlank()) {
+                                                openExternalPackageCheckoutUrl(context, blockingPackage.actionUrl)
+                                            }
+                                        } else {
+                                            onDownloadCatalogQB(item)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -1801,6 +1883,15 @@ internal fun QuestionBankConfigView(
                 minTileHeight = 38.dp
             )
         }
+
+        // 5. Font Size Customization
+        QbFontSizeStepperRow(
+            label = "Question Font Size",
+            sizeSp = fontSize,
+            minSp = 12f,
+            maxSp = 26f,
+            onSizeChange = onFontSizeChange
+        )
 
         Spacer(modifier = Modifier.height(2.dp))
 
@@ -2495,6 +2586,7 @@ internal fun QbTypographyFilterDialog(
     onFilter3Toggle: (String) -> Unit = {},
     onFilter3SelectAll: () -> Unit = {},
     onFilter3Clear: () -> Unit = {},
+    showQuestionFilters: Boolean = true,
     onApplySettings: (qSize: Float, aSize: Float, eSize: Float, qFont: String, aFont: String, eFont: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -2674,7 +2766,8 @@ internal fun QbTypographyFilterDialog(
                     }
                 }
 
-                // 2. Questions Count Selector (5, 10, 15, +5, All)
+                // 2. Questions Count Selector & 4. Status Category (Question Bank only)
+                if (showQuestionFilters) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Questions",
@@ -2761,9 +2854,10 @@ internal fun QbTypographyFilterDialog(
                         spacing = 8.dp
                     )
                 }
+                }
 
                 // 5. Sheet Filters
-                if (f1Values.isNotEmpty() || f2Values.isNotEmpty() || f3Values.isNotEmpty()) {
+                if (showQuestionFilters && (f1Values.isNotEmpty() || f2Values.isNotEmpty() || f3Values.isNotEmpty())) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2825,6 +2919,47 @@ internal fun QbTypographyFilterDialog(
                             )
                         }
                     }
+                }
+
+                // 6. Font Size Customization (Question, Options, Explanation)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Font Size",
+                        fontFamily = PoppinsFontFamily,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SlateMuted
+                    )
+                    QbFontSizeStepperRow(
+                        label = "Question",
+                        sizeSp = qSize,
+                        minSp = 12f,
+                        maxSp = 26f,
+                        onSizeChange = { next ->
+                            qSize = next
+                            onApplySettings(qSize, aSize, eSize, qFontState, aFontState, eFontState)
+                        }
+                    )
+                    QbFontSizeStepperRow(
+                        label = "Options",
+                        sizeSp = aSize,
+                        minSp = 11f,
+                        maxSp = 22f,
+                        onSizeChange = { next ->
+                            aSize = next
+                            onApplySettings(qSize, aSize, eSize, qFontState, aFontState, eFontState)
+                        }
+                    )
+                    QbFontSizeStepperRow(
+                        label = "Explanation",
+                        sizeSp = eSize,
+                        minSp = 10f,
+                        maxSp = 20f,
+                        onSizeChange = { next ->
+                            eSize = next
+                            onApplySettings(qSize, aSize, eSize, qFontState, aFontState, eFontState)
+                        }
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(2.dp))
@@ -2902,6 +3037,86 @@ internal fun QbTypographyFilterDialog(
             onFilter3Clear = onFilter3Clear,
             onDismiss = { isGridFilterDialogOpen = false }
         )
+    }
+}
+
+@Composable
+private fun QbFontSizeStepperRow(
+    label: String,
+    sizeSp: Float,
+    minSp: Float,
+    maxSp: Float,
+    onSizeChange: (Float) -> Unit
+) {
+    val palette = LocalAppPalette.current
+    val chipBg = if (palette.isDark) palette.background else Color(0xFFF2F2F7)
+    val currentInt = sizeSp.toInt().coerceIn(minSp.toInt(), maxSp.toInt())
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(chipBg)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontFamily = PoppinsFontFamily,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.textPrimary
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                onClick = { if (currentInt > minSp.toInt()) onSizeChange((currentInt - 1).toFloat()) },
+                enabled = currentInt > minSp.toInt(),
+                shape = CircleShape,
+                color = palette.surface,
+                modifier = Modifier
+                    .size(28.dp)
+                    .testTag("qb_font_dec_${label.lowercase().replace(" ", "_")}")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Remove,
+                        contentDescription = "Decrease $label",
+                        tint = if (currentInt > minSp.toInt()) IndigoPrimary else palette.textMuted,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            Text(
+                text = "${currentInt}sp",
+                fontFamily = PoppinsFontFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = IndigoPrimary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(min = 38.dp)
+            )
+            Surface(
+                onClick = { if (currentInt < maxSp.toInt()) onSizeChange((currentInt + 1).toFloat()) },
+                enabled = currentInt < maxSp.toInt(),
+                shape = CircleShape,
+                color = palette.surface,
+                modifier = Modifier
+                    .size(28.dp)
+                    .testTag("qb_font_inc_${label.lowercase().replace(" ", "_")}")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Increase $label",
+                        tint = if (currentInt < maxSp.toInt()) IndigoPrimary else palette.textMuted,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -27,9 +27,18 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        startFrequentTicker(context)
-        for (appWidgetId in appWidgetIds) {
-            updateAppWidget(context, appWidgetManager, appWidgetId)
+        if (appWidgetIds.isEmpty()) return
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        widgetScope.launch {
+            try {
+                startFrequentTickerSuspend(appContext)
+                for (appWidgetId in appWidgetIds) {
+                    updateAppWidgetSuspend(appContext, appWidgetManager, appWidgetId)
+                }
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 
@@ -40,7 +49,15 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
         newOptions: android.os.Bundle
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        updateAppWidget(context, appWidgetManager, appWidgetId)
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        widgetScope.launch {
+            try {
+                updateAppWidgetSuspend(appContext, appWidgetManager, appWidgetId)
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 
     override fun onEnabled(context: Context) {
@@ -55,18 +72,40 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        when (intent.action) {
-            ACTION_NEXT_CONFUSION_GROUP -> {
-                updateAllWidgets(context, direction = 1)
+        val action = intent.action
+        val isStandardWidgetBroadcast = action == AppWidgetManager.ACTION_APPWIDGET_UPDATE ||
+            action == AppWidgetManager.ACTION_APPWIDGET_ENABLED ||
+            action == AppWidgetManager.ACTION_APPWIDGET_DISABLED ||
+            action == AppWidgetManager.ACTION_APPWIDGET_DELETED ||
+            action == AppWidgetManager.ACTION_APPWIDGET_OPTIONS_CHANGED
+        if (isStandardWidgetBroadcast) {
+            if (action == AppWidgetManager.ACTION_APPWIDGET_ENABLED ||
+                action == AppWidgetManager.ACTION_APPWIDGET_UPDATE
+            ) {
+                startFrequentTicker(context)
             }
-            ACTION_PREV_CONFUSION_GROUP -> {
-                updateAllWidgets(context, direction = -1)
-            }
-            else -> {
-                updateAllWidgets(context)
+            return
+        }
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        widgetScope.launch {
+            try {
+                when (action) {
+                    ACTION_NEXT_CONFUSION_GROUP -> {
+                        updateAllWidgetsSuspend(appContext, direction = 1)
+                    }
+                    ACTION_PREV_CONFUSION_GROUP -> {
+                        updateAllWidgetsSuspend(appContext, direction = -1)
+                    }
+                    else -> {
+                        updateAllWidgetsSuspend(appContext)
+                    }
+                }
+                startFrequentTickerSuspend(appContext)
+            } finally {
+                pendingResult.finish()
             }
         }
-        startFrequentTicker(context)
     }
 
     companion object {
@@ -84,6 +123,7 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
         const val KEY_CONFUSION_TAG_FILTER = "confusion_tag_filter"
         const val KEY_CONFUSION_THEME = "confusion_widget_theme"
 
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private var tickerJob: Job? = null
 
         fun getPrefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -169,17 +209,43 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
             getPrefs(context).edit().putBoolean(KEY_COLOR_BY_STATUS, color).apply()
         }
 
-        @Synchronized
+        private fun hasPinnedWidgets(appContext: Context): Boolean {
+            return try {
+                val mgr = AppWidgetManager.getInstance(appContext) ?: return false
+                val thisWidget = ComponentName(appContext, ConfusionSetWidgetProvider::class.java)
+                val ids = mgr.getAppWidgetIds(thisWidget)
+                ids != null && ids.isNotEmpty()
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         fun startFrequentTicker(context: Context) {
-            if (!isAutoShuffleEnabled(context)) return
-            if (tickerJob?.isActive == true) return
             val appContext = context.applicationContext
-            val intervalMs = (getShuffleIntervalSeconds(context) * 1000L).coerceAtLeast(3000L)
-            tickerJob = CoroutineScope(Dispatchers.Default).launch {
+            widgetScope.launch {
+                startFrequentTickerSuspend(appContext)
+            }
+        }
+
+        @Synchronized
+        private fun startFrequentTickerSuspend(appContext: Context) {
+            if (!isAutoShuffleEnabled(appContext)) return
+            if (tickerJob?.isActive == true) return
+            if (!hasPinnedWidgets(appContext)) return
+            val intervalMs = (getShuffleIntervalSeconds(appContext) * 1000L).coerceAtLeast(3000L)
+            tickerJob = widgetScope.launch {
                 while (isActive) {
                     delay(intervalMs)
+                    if (!hasPinnedWidgets(appContext)) {
+                        tickerJob = null
+                        break
+                    }
+                    if (!isAutoShuffleEnabled(appContext)) {
+                        tickerJob = null
+                        break
+                    }
                     try {
-                        updateAllWidgets(appContext, direction = 1)
+                        updateAllWidgetsSuspend(appContext, direction = 1)
                     } catch (_: Exception) {}
                 }
             }
@@ -192,12 +258,20 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
         }
 
         fun updateAllWidgets(context: Context, direction: Int = 0) {
+            val appContext = context.applicationContext
+            widgetScope.launch {
+                updateAllWidgetsSuspend(appContext, direction)
+            }
+        }
+
+        private suspend fun updateAllWidgetsSuspend(context: Context, direction: Int = 0) {
             try {
                 val appWidgetManager = AppWidgetManager.getInstance(context) ?: return
                 val thisWidget = ComponentName(context, ConfusionSetWidgetProvider::class.java)
                 val allWidgetIds = appWidgetManager.getAppWidgetIds(thisWidget) ?: return
+                if (allWidgetIds.isEmpty()) return
                 for (widgetId in allWidgetIds) {
-                    updateAppWidget(context, appWidgetManager, widgetId, direction)
+                    updateAppWidgetSuspend(context, appWidgetManager, widgetId, direction)
                 }
             } catch (e: Exception) {
                 android.util.Log.e("ConfusionWidget", "Error updating all confusion widgets", e)
@@ -236,7 +310,19 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int,
             direction: Int = 0
         ) {
-            CoroutineScope(Dispatchers.IO).launch {
+            val appContext = context.applicationContext
+            widgetScope.launch {
+                updateAppWidgetSuspend(appContext, appWidgetManager, appWidgetId, direction)
+            }
+        }
+
+        private suspend fun updateAppWidgetSuspend(
+            context: Context,
+            appWidgetManager: AppWidgetManager,
+            appWidgetId: Int,
+            direction: Int = 0
+        ) {
+            withContext(Dispatchers.IO) {
                 try {
                     val prefs = getPrefs(context)
                     val minThreshold = getMinSimilarityThreshold(context).toDouble()
@@ -338,7 +424,7 @@ class ConfusionSetWidgetProvider : AppWidgetProvider() {
                         )
                         emptyViews.setOnClickPendingIntent(R.id.widget_c_root, openAppPendingIntent)
                         appWidgetManager.updateAppWidget(appWidgetId, emptyViews)
-                        return@launch
+                        return@withContext
                     }
 
                     // 2. Select group: sequential if direction != 0, else random

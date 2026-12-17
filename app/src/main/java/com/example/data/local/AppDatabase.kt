@@ -29,7 +29,7 @@ import com.example.data.model.*
         ExamQuestionEntity::class,
         ExamAttemptEntity::class
     ],
-    version = 18,
+    version = 20,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -47,6 +47,30 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                try {
+                    db.execSQL("ALTER TABLE `exam_courses` ADD COLUMN `themeAccentHex` TEXT NOT NULL DEFAULT ''")
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val alterStatements = listOf(
+                    "ALTER TABLE `exams` ADD COLUMN `courseIds` TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE `exams` ADD COLUMN `instruction` TEXT NOT NULL DEFAULT ''"
+                )
+                for (stmt in alterStatements) {
+                    try {
+                        db.execSQL(stmt)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
 
         val MIGRATION_17_18 = object : Migration(17, 18) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -391,7 +415,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "memorizer_database"
                 )
-                    .addMigrations(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
+                    .addMigrations(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

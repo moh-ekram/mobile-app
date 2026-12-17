@@ -9,6 +9,8 @@ import com.example.data.local.AppDatabase
 import com.example.data.model.UserSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +39,7 @@ class GoogleDriveBackupCoordinator(
     }
 
     private var pendingAction: PendingDriveAction? = null
+    private var autoBackupJob: Job? = null
 
     private val _uiState = MutableStateFlow(loadInitialUiState())
     val uiState: StateFlow<GoogleDriveBackupUiState> = _uiState.asStateFlow()
@@ -47,6 +50,7 @@ class GoogleDriveBackupCoordinator(
     companion object {
         private const val TAG = "GDriveBackupCoord"
         private const val AUTO_BACKUP_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        private const val AUTO_BACKUP_DEBOUNCE_MS = 5_000L
     }
 
     private fun loadInitialUiState(): GoogleDriveBackupUiState {
@@ -56,7 +60,8 @@ class GoogleDriveBackupCoordinator(
             folderName = GoogleDriveBackupClient.BACKUP_FOLDER_NAME,
             autoBackupEnabled = GoogleDriveBackupPreferences.isAutoBackupEnabled(context),
             autoRestorePromptEnabled = GoogleDriveBackupPreferences.isAutoRestorePromptEnabled(context),
-            lastBackupAt = GoogleDriveBackupPreferences.getLastBackupAt(context)
+            lastBackupAt = GoogleDriveBackupPreferences.getLastBackupAt(context),
+            lastSavedFileCount = GoogleDriveBackupPreferences.getLastSavedFileCount(context)
         )
     }
 
@@ -93,10 +98,53 @@ class GoogleDriveBackupCoordinator(
     }
 
     fun onUserSignedOut() {
+        autoBackupJob?.cancel()
+        autoBackupJob = null
         GoogleDriveBackupPreferences.clearOnSignOut(context)
         pendingAction = null
         _pendingAuthIntent.value = null
         _uiState.value = loadInitialUiState()
+    }
+
+    /**
+     * Marks personal data as changed and silently schedules a debounced upload to Google Drive
+     * when the user has Drive connected and auto-backup enabled.
+     */
+    fun scheduleAutoBackupIfConnected(
+        userId: String,
+        accountEmail: String,
+        scope: CoroutineScope
+    ) {
+        _uiState.update { it.copy(hasUnsavedChanges = true) }
+        if (!GoogleDriveBackupPreferences.isConnected(context) ||
+            !GoogleDriveBackupPreferences.isAutoBackupEnabled(context) ||
+            accountEmail.isBlank()
+        ) {
+            return
+        }
+        autoBackupJob?.cancel()
+        autoBackupJob = scope.launch(Dispatchers.IO) {
+            delay(AUTO_BACKUP_DEBOUNCE_MS)
+            if (_uiState.value.isBackingUp || _uiState.value.isRestoring) return@launch
+            when (val auth = driveClient.authorizeDrive(context, accountEmail)) {
+                is DriveAuthOutcome.Authorized -> {
+                    performBackupWithToken(
+                        accessToken = auth.accessToken,
+                        userId = userId,
+                        accountEmail = accountEmail,
+                        showFeedback = {}
+                    )
+                }
+                is DriveAuthOutcome.NeedsResolution -> {
+                    _uiState.update {
+                        it.copy(lastError = "Google Drive permission needed to auto-save.")
+                    }
+                }
+                is DriveAuthOutcome.Error -> {
+                    _uiState.update { it.copy(lastError = auth.message) }
+                }
+            }
+        }
     }
 
     /**
@@ -478,13 +526,70 @@ class GoogleDriveBackupCoordinator(
             }
             GoogleDriveBackupPreferences.setCachedFolderId(context, folderId)
 
-            val bundle = splitHelper.buildAllDomainPayloads(userId, accountEmail)
             val existingFiles = driveClient.listFilesInFolder(accessToken, folderId)
                 .getOrNull()
                 .orEmpty()
                 .associateBy { it.name }
 
-            for ((domain, payload) in bundle.domainPayloads) {
+            val existingRemotePayloads = mutableMapOf<DriveBackupDomain, String>()
+            for (domain in DriveBackupDomain.entries) {
+                val remoteFile = existingFiles[domain.fileName] ?: continue
+                val remoteText = driveClient.downloadFileText(accessToken, remoteFile.id).getOrNull()
+                if (!remoteText.isNullOrBlank()) {
+                    existingRemotePayloads[domain] = remoteText
+                }
+            }
+
+            // Guard: never let an empty/fresh device overwrite a richer Google Drive backup
+            val hasLocalMeaningful = splitHelper.hasMeaningfulLocalData()
+            val hasRemoteMeaningful = BackupIntegrityHelper.hasAnyMeaningfulRemoteDomain(existingRemotePayloads)
+            if (!hasLocalMeaningful && hasRemoteMeaningful) {
+                val msg = "Google Drive already has saved progress. Tap Restore Drive before backing up an empty device."
+                _uiState.update { it.copy(isBackingUp = false, lastError = msg) }
+                showFeedback(msg)
+                return
+            }
+
+            // Reconcile delete-progress tombstones between remote & local before merging domains
+            val localTombstones = DeletedProgressTombstones.loadJson(context)
+            val remoteCoursesTomb = existingRemotePayloads[DriveBackupDomain.COURSES]?.let {
+                runCatching { org.json.JSONObject(it).optJSONObject("deletedTombstones") }.getOrNull()
+            }
+            val remoteQbTomb = existingRemotePayloads[DriveBackupDomain.QUESTION_BANK]?.let {
+                runCatching { org.json.JSONObject(it).optJSONObject("deletedTombstones") }.getOrNull()
+            }
+            val mergedTombstones = DeletedProgressTombstones.mergeJson(
+                DeletedProgressTombstones.mergeJson(localTombstones, remoteCoursesTomb),
+                remoteQbTomb
+            )
+            DeletedProgressTombstones.saveJson(context, mergedTombstones)
+
+            val localBundle = splitHelper.buildAllDomainPayloads(userId, accountEmail)
+            val mergedPayloads = linkedMapOf<DriveBackupDomain, String>()
+            for (domain in DriveBackupDomain.entries) {
+                val localPayload = localBundle.domainPayloads[domain] ?: continue
+                val remotePayload = existingRemotePayloads[domain]
+                mergedPayloads[domain] = when (domain) {
+                    DriveBackupDomain.COURSES ->
+                        BackupIntegrityHelper.mergeCourseProgressJson(localPayload, remotePayload, mergedTombstones)
+                    DriveBackupDomain.QUESTION_BANK ->
+                        BackupIntegrityHelper.mergeQbProgressJson(localPayload, remotePayload, mergedTombstones)
+                    DriveBackupDomain.ARTICLES_AND_SETTINGS ->
+                        BackupIntegrityHelper.mergeArticlesAndSettingsJson(localPayload, remotePayload)
+                    DriveBackupDomain.BOOKS_ANNOTATIONS ->
+                        BackupIntegrityHelper.mergeBooksAnnotationsJson(localPayload, remotePayload)
+                }
+            }
+
+            val mergedNow = System.currentTimeMillis()
+            val (mergedManifest, mergedManifestJson) = SplitDomainBackupHelper.buildManifestFromMergedDomainPayloads(
+                timestamp = mergedNow,
+                deviceName = splitHelper.buildDeviceLabel(),
+                accountEmail = accountEmail,
+                domainPayloads = mergedPayloads
+            )
+
+            for ((domain, payload) in mergedPayloads) {
                 val upRes = driveClient.upsertJsonFile(
                     accessToken = accessToken,
                     folderId = folderId,
@@ -504,7 +609,7 @@ class GoogleDriveBackupCoordinator(
                 accessToken = accessToken,
                 folderId = folderId,
                 fileName = GoogleDriveBackupClient.MANIFEST_FILE_NAME,
-                jsonContent = bundle.manifestJson,
+                jsonContent = mergedManifestJson,
                 knownFileId = existingFiles[GoogleDriveBackupClient.MANIFEST_FILE_NAME]?.id
             )
             if (manifestRes.isFailure) {
@@ -514,16 +619,19 @@ class GoogleDriveBackupCoordinator(
                 return
             }
 
-            GoogleDriveBackupPreferences.setLastBackupAt(context, bundle.manifest.timestamp)
-            GoogleDriveBackupPreferences.setLastRestoredManifestTimestamp(context, bundle.manifest.timestamp)
+            GoogleDriveBackupPreferences.setLastBackupAt(context, mergedManifest.timestamp)
+            GoogleDriveBackupPreferences.setLastSavedFileCount(context, mergedPayloads.size)
+            GoogleDriveBackupPreferences.setLastRestoredManifestTimestamp(context, mergedManifest.timestamp)
             _uiState.update {
                 it.copy(
                     isBackingUp = false,
-                    lastBackupAt = bundle.manifest.timestamp,
+                    lastBackupAt = mergedManifest.timestamp,
+                    lastSavedFileCount = mergedPayloads.size,
+                    hasUnsavedChanges = false,
                     lastError = null
                 )
             }
-            showFeedback("Backed up ${bundle.domainPayloads.size} separate files to Drive / ${GoogleDriveBackupClient.BACKUP_FOLDER_NAME}.")
+            showFeedback("Backed up ${mergedPayloads.size} separate files to Drive / ${GoogleDriveBackupClient.BACKUP_FOLDER_NAME}.")
         } catch (e: Exception) {
             val msg = e.message ?: "Google Drive backup failed."
             _uiState.update { it.copy(isBackingUp = false, lastError = msg) }

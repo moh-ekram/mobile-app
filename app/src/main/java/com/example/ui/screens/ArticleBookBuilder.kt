@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -52,6 +53,7 @@ import com.example.data.pdf.DownloadedPdfInfo
 import com.example.data.pdf.GeneratedBookPdfResult
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -758,7 +760,9 @@ fun PdfBookPreviewDialog(
 
     val pageListState = rememberLazyListState()
     val horizontalScrollState = rememberScrollState()
-    val renderedPages = remember(generatedResult?.pdfFile?.absolutePath) { mutableStateMapOf<Int, Bitmap>() }
+    val pageBitmapCache = remember(generatedResult?.pdfFile?.absolutePath) {
+        android.util.LruCache<Int, ImageBitmap>(12)
+    }
 
     var isDownloading by remember { mutableStateOf(false) }
     var downloadedInfo by remember { mutableStateOf<DownloadedPdfInfo?>(null) }
@@ -830,9 +834,10 @@ fun PdfBookPreviewDialog(
                     kotlin.math.abs(itemCenter - viewportCenter)
                 }?.index ?: pageListState.firstVisibleItemIndex
             }
-        }.collect { visibleIdx ->
-            currentPageIndex = visibleIdx
-        }
+        }.distinctUntilChanged()
+            .collect { visibleIdx ->
+                currentPageIndex = visibleIdx
+            }
     }
 
     // Reset horizontal pan when returning to default zoom
@@ -1161,39 +1166,45 @@ fun PdfBookPreviewDialog(
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     items(count = pageTotal, key = { it }) { pageIdx ->
-                                        LaunchedEffect(holder, pageIdx) {
-                                            if (!renderedPages.containsKey(pageIdx)) {
-                                                val bmp = withContext(Dispatchers.IO) {
-                                                    try {
-                                                        synchronized(holder.second) {
-                                                            if (pageIdx !in 0 until holder.second.pageCount) return@synchronized null
-                                                            val page = holder.second.openPage(pageIdx)
-                                                            val width = 1190
-                                                            val height = 1684
-                                                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                                                            bitmap.eraseColor(android.graphics.Color.WHITE)
-                                                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                                            page.close()
-                                                            bitmap
+                                        val pageImage by produceState<ImageBitmap?>(
+                                            initialValue = pageBitmapCache.get(pageIdx),
+                                            key1 = holder,
+                                            key2 = pageIdx
+                                        ) {
+                                            pageBitmapCache.get(pageIdx)?.let { cached ->
+                                                value = cached
+                                                return@produceState
+                                            }
+                                            val rendered = withContext(Dispatchers.IO) {
+                                                try {
+                                                    synchronized(holder.second) {
+                                                        if (pageIdx !in 0 until holder.second.pageCount) return@synchronized null
+                                                        val page = holder.second.openPage(pageIdx)
+                                                        val width = 892
+                                                        val height = 1262
+                                                        val rawBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                                                        rawBmp.eraseColor(android.graphics.Color.WHITE)
+                                                        page.render(rawBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                                        page.close()
+                                                        // Convert to RGB_565 to halve GPU texture upload & RAM footprint during scrolling
+                                                        val compactBmp = rawBmp.copy(Bitmap.Config.RGB_565, false)
+                                                        if (compactBmp != null) {
+                                                            rawBmp.recycle()
+                                                            compactBmp.asImageBitmap()
+                                                        } else {
+                                                            rawBmp.asImageBitmap()
                                                         }
-                                                    } catch (_: Exception) {
-                                                        null
                                                     }
+                                                } catch (_: Exception) {
+                                                    null
                                                 }
-                                                if (bmp != null) {
-                                                    renderedPages[pageIdx] = bmp
-                                                    // Keep cache bounded on large PDFs without touching visible pages
-                                                    if (renderedPages.size > 10) {
-                                                        val furthestKey = renderedPages.keys.maxByOrNull { kotlin.math.abs(it - currentPageIndex) }
-                                                        if (furthestKey != null && furthestKey != pageIdx) {
-                                                            renderedPages.remove(furthestKey)
-                                                        }
-                                                    }
-                                                }
+                                            }
+                                            if (rendered != null) {
+                                                pageBitmapCache.put(pageIdx, rendered)
+                                                value = rendered
                                             }
                                         }
 
-                                        val pageBmp = renderedPages[pageIdx]
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1203,9 +1214,9 @@ fun PdfBookPreviewDialog(
                                                 .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(4.dp)),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            if (pageBmp != null) {
+                                            if (pageImage != null) {
                                                 Image(
-                                                    bitmap = pageBmp.asImageBitmap(),
+                                                    bitmap = pageImage!!,
                                                     contentDescription = "A4 PDF Page ${pageIdx + 1}",
                                                     contentScale = ContentScale.FillWidth,
                                                     modifier = Modifier.fillMaxSize()

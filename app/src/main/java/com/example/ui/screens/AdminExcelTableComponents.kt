@@ -838,7 +838,7 @@ fun AdminBankDetailPopup(
     summary: QbBankSummaryRow,
     onDismiss: () -> Unit,
     onViewQuestions: (String) -> Unit,
-    onDeleteBank: (String) -> Unit
+    onDeleteBank: (String, Boolean) -> Unit
 ) {
     val palette = LocalAppPalette.current
     var confirmDelete by remember { mutableStateOf(false) }
@@ -865,7 +865,7 @@ fun AdminBankDetailPopup(
 
             if (confirmDelete) {
                 Text(
-                    text = "Delete all ${summary.totalCount} questions inside \"${summary.bankName}\"?",
+                    text = "Remove \"${summary.bankName}\" (${summary.totalCount} questions)? Choose whether to keep your answer progress.",
                     fontSize = 12.sp,
                     color = Color(0xFFDC2626)
                 )
@@ -874,25 +874,38 @@ fun AdminBankDetailPopup(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CompactPopupButton(
-                        label = "Cancel",
-                        onClick = { confirmDelete = false },
-                        tint = palette.textMuted,
-                        modifier = Modifier.weight(1f)
+                        label = "Keep Progress",
+                        onClick = {
+                            onDeleteBank(summary.bankName, true)
+                            onDismiss()
+                        },
+                        filled = true,
+                        tint = IndigoPrimary,
+                        modifier = Modifier.weight(1f),
+                        testTag = "popup_bank_delete_keep_progress_btn"
                     )
                     Button(
                         onClick = {
-                            onDeleteBank(summary.bankName)
+                            onDeleteBank(summary.bankName, false)
                             onDismiss()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 42.dp)
+                            .heightIn(min = 48.dp)
+                            .testTag("popup_bank_delete_all_btn")
                     ) {
-                        Text("Delete Bank", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("Delete All", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
                 }
+                CompactPopupButton(
+                    label = "Cancel",
+                    onClick = { confirmDelete = false },
+                    tint = palette.textMuted,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "popup_bank_delete_cancel_btn"
+                )
             } else {
                 CompactPopupButton(
                     label = "View ${summary.totalCount} Questions in Table",

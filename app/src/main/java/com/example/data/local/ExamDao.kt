@@ -68,6 +68,9 @@ interface ExamDao {
     @Query("SELECT * FROM exam_questions WHERE examId = :examId ORDER BY orderIndex ASC")
     suspend fun getQuestionsForExamList(examId: String): List<ExamQuestionEntity>
 
+    @Query("SELECT * FROM exam_questions WHERE examId IN (:examIds) ORDER BY examId ASC, orderIndex ASC")
+    suspend fun getQuestionsForExamsList(examIds: List<String>): List<ExamQuestionEntity>
+
     // Exam Attempts (Answer Scripts)
     @Query("SELECT * FROM exam_attempts ORDER BY attemptedAt DESC")
     fun getAllAttempts(): Flow<List<ExamAttemptEntity>>
@@ -101,6 +104,9 @@ interface ExamDao {
 
     @Query("DELETE FROM exams WHERE id = :examId")
     suspend fun deleteExamById(examId: String)
+
+    @Query("DELETE FROM exam_attempts WHERE examCourseId = :courseId")
+    suspend fun deleteAttemptsByCourseId(courseId: String)
 
     @Query("DELETE FROM exam_attempts")
     suspend fun clearAllAttempts()

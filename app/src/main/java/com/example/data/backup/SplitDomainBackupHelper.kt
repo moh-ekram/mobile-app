@@ -128,6 +128,67 @@ class SplitDomainBackupHelper(
             }
             return root.toString(2)
         }
+
+        internal fun buildManifestFromMergedDomainPayloads(
+            timestamp: Long,
+            deviceName: String,
+            accountEmail: String,
+            domainPayloads: Map<DriveBackupDomain, String>
+        ): Pair<DriveBackupManifest, String> {
+            val coursesRoot = domainPayloads[DriveBackupDomain.COURSES]?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val qbRoot = domainPayloads[DriveBackupDomain.QUESTION_BANK]?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val artRoot = domainPayloads[DriveBackupDomain.ARTICLES_AND_SETTINGS]?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val bookRoot = domainPayloads[DriveBackupDomain.BOOKS_ANNOTATIONS]?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+            val coursesArr = coursesRoot?.optJSONArray("courses") ?: JSONArray()
+            val wordsArr = coursesRoot?.optJSONArray("words") ?: JSONArray()
+            val archivedArr = coursesRoot?.optJSONArray("archived_word_progress") ?: JSONArray()
+            val ratedWordIds = HashSet<String>()
+            fun collectRated(arr: JSONArray, idKey: String) {
+                for (i in 0 until arr.length()) {
+                    val w = arr.optJSONObject(i) ?: continue
+                    val id = w.optString(idKey, "").ifBlank { w.optString("id", "") }.trim()
+                    if (id.isEmpty()) continue
+                    val st = w.optString("status", "unrated")
+                    if ((!st.equals("unrated", true) && st.isNotBlank()) ||
+                        w.optInt("timesReviewed", 0) > 0 ||
+                        w.optInt("quizCorrectCount", 0) > 0 ||
+                        w.optInt("quizIncorrectCount", 0) > 0 ||
+                        w.optBoolean("isReported", false)
+                    ) {
+                        ratedWordIds.add(id)
+                    }
+                }
+            }
+            collectRated(wordsArr, "id")
+            collectRated(archivedArr, "originalId")
+            val ratedWordsCount = ratedWordIds.size
+
+            val qbArr = qbRoot?.optJSONArray("progress") ?: JSONArray()
+            val artArr = artRoot?.optJSONArray("articles") ?: JSONArray()
+            val artGroupsArr = artRoot?.optJSONArray("articleBookGroups") ?: JSONArray()
+            val booksArr = bookRoot?.optJSONArray("books") ?: JSONArray()
+            val bmArr = bookRoot?.optJSONArray("bookmarks") ?: JSONArray()
+            val hlArr = bookRoot?.optJSONArray("highlights") ?: JSONArray()
+            val notesArr = bookRoot?.optJSONArray("notes") ?: JSONArray()
+
+            val manifest = DriveBackupManifest(
+                schemaVersion = SCHEMA_VERSION,
+                timestamp = timestamp,
+                deviceName = deviceName,
+                accountEmail = accountEmail,
+                coursesCount = coursesArr.length(),
+                wordsCount = maxOf(wordsArr.length(), archivedArr.length(), ratedWordsCount),
+                ratedWordsCount = ratedWordsCount,
+                qbProgressCount = qbArr.length(),
+                articlesCount = artArr.length(),
+                articleGroupsCount = artGroupsArr.length(),
+                bookProgressCount = booksArr.length(),
+                bookAnnotationsCount = bmArr.length() + hlArr.length() + notesArr.length(),
+                availableDomains = DriveBackupDomain.entries.toSet()
+            )
+            return manifest to buildManifestJson(manifest)
+        }
     }
 
     /**
@@ -138,9 +199,12 @@ class SplitDomainBackupHelper(
         try {
             val words = database.vocabularyDao().getAllWordsList()
             val ratedWords = words.count {
-                it.status != "unrated" || it.timesReviewed > 0 || it.quizCorrectCount > 0 || it.quizIncorrectCount > 0
+                it.status != "unrated" || it.timesReviewed > 0 || it.quizCorrectCount > 0 || it.quizIncorrectCount > 0 || it.isReported
             }
             if (ratedWords > 0) return@withContext true
+
+            val archivedWords = runCatching { database.archivedWordProgressDao().getAll() }.getOrDefault(emptyList())
+            if (archivedWords.isNotEmpty()) return@withContext true
 
             val qbAnswered = database.questionBankDao().getAllQuestionsList().count {
                 it.status != "unrated" || it.timesAnswered > 0
@@ -148,7 +212,9 @@ class SplitDomainBackupHelper(
             if (qbAnswered > 0) return@withContext true
 
             val articles = database.articleDao().getAllArticlesList()
-            if (articles.isNotEmpty()) return@withContext true
+            if (articles.any { !it.id.startsWith("cat_art_") && !it.sourceUrl.startsWith("catalog:") }) {
+                return@withContext true
+            }
 
             val bookmarks = database.bookDao().getAllBookmarks().first()
             val highlights = database.bookDao().getAllHighlights().first()
@@ -185,8 +251,9 @@ class SplitDomainBackupHelper(
         val progress = database.userProgressDao().getProgressOnce(userId)
         val examAttemptsArr = backupManager.serializeExamAttemptsJsonArray()
         val examEnrollmentsArr = backupManager.serializeExamEnrollmentsJsonArray()
+        val examQuestionFlagsObj = backupManager.serializeExamQuestionFlagsJsonObject()
         val courseProgressJson = buildCourseProgressJson(
-            userId, now, courses, words, archivedWords, progress, examAttemptsArr, examEnrollmentsArr
+            userId, now, courses, words, archivedWords, progress, examAttemptsArr, examEnrollmentsArr, examQuestionFlagsObj
         )
 
         // 2. Question Bank Progress payload (reusing standalone QB progress format)
@@ -209,7 +276,8 @@ class SplitDomainBackupHelper(
         } catch (_: Exception) {
             emptyList()
         }
-        val articlesAndSettingsJson = buildArticlesAndSettingsJson(now, articles, articleGroups, deletedArticles)
+        val userArticles = articles.filter { !it.id.startsWith("cat_art_") && !it.sourceUrl.startsWith("catalog:") }
+        val articlesAndSettingsJson = buildArticlesAndSettingsJson(now, userArticles, articleGroups, deletedArticles)
 
         // 4. Books Annotations & Reading Progress payload
         val books = database.bookDao().getAllBooksList()
@@ -219,7 +287,9 @@ class SplitDomainBackupHelper(
         val booksAnnotationsJson = buildBooksAnnotationsJson(now, books, bookmarks, highlights, notes)
 
         val ratedWordsCount = words.count {
-            it.status != "unrated" || it.timesReviewed > 0 || it.quizCorrectCount > 0 || it.quizIncorrectCount > 0
+            it.status != "unrated" || it.timesReviewed > 0 || it.quizCorrectCount > 0 || it.quizIncorrectCount > 0 || it.isReported
+        } + archivedWords.count {
+            it.status != "unrated" || it.timesReviewed > 0 || it.quizCorrectCount > 0 || it.quizIncorrectCount > 0 || it.isReported
         }
         val manifest = DriveBackupManifest(
             schemaVersion = SCHEMA_VERSION,
@@ -227,10 +297,10 @@ class SplitDomainBackupHelper(
             deviceName = deviceName,
             accountEmail = accountEmail,
             coursesCount = courses.size,
-            wordsCount = words.size,
+            wordsCount = ratedWordsCount,
             ratedWordsCount = ratedWordsCount,
             qbProgressCount = qbProgressCount,
-            articlesCount = articles.size,
+            articlesCount = userArticles.size,
             articleGroupsCount = articleGroups.size,
             bookProgressCount = books.size,
             bookAnnotationsCount = bookmarks.size + highlights.size + notes.size,
@@ -566,12 +636,14 @@ class SplitDomainBackupHelper(
         archivedItems: List<ArchivedWordProgressEntity>,
         progress: UserProgressEntity?,
         examAttemptsArr: JSONArray = JSONArray(),
-        examEnrollmentsArr: JSONArray = JSONArray()
+        examEnrollmentsArr: JSONArray = JSONArray(),
+        examQuestionFlagsObj: JSONObject = JSONObject()
     ): String {
+        val courseMap = courses.associateBy { it.id }
         val root = JSONObject().apply {
             put("app", "Memorizer")
             put("type", "course_progress_backup")
-            put("version", "2.1-id-only")
+            put("version", "4.0-id-only")
             put("userId", userId)
             put("timestamp", timestamp)
         }
@@ -580,16 +652,28 @@ class SplitDomainBackupHelper(
         courses.forEach { c ->
             coursesArray.put(JSONObject().apply {
                 put("id", c.id)
+                put("title", c.title)
+                put("createdAt", c.createdAt)
             })
         }
         root.put("courses", coursesArray)
 
+        // Anti-piracy ID-only backup: export only words with actual progress/quiz/flag state,
+        // keyed strictly by word ID + course reference (never word/meaning/example/mnemonic text).
+        val trackedWords = words.filter {
+            (it.status.isNotBlank() && it.status != "unrated") ||
+                it.timesReviewed > 0 ||
+                it.quizCorrectCount > 0 ||
+                it.quizIncorrectCount > 0 ||
+                it.isReported
+        }
         val flaggedIds = JSONArray()
         val wordsArray = JSONArray()
-        words.forEach { w ->
+        trackedWords.forEach { w ->
             wordsArray.put(JSONObject().apply {
                 put("id", w.id)
                 put("courseId", w.courseId)
+                put("courseTitle", courseMap[w.courseId]?.title ?: "")
                 put("status", w.status)
                 put("timesReviewed", w.timesReviewed)
                 put("lastReviewedAt", w.lastReviewedAt)
@@ -647,6 +731,8 @@ class SplitDomainBackupHelper(
         root.put("archived_word_progress", archivedArr)
         root.put("examAttempts", examAttemptsArr)
         root.put("examEnrollments", examEnrollmentsArr)
+        root.put("examQuestionFlags", examQuestionFlagsObj)
+        root.put("deletedTombstones", DeletedProgressTombstones.loadJson(context))
 
         return root.toString(2)
     }
@@ -665,22 +751,24 @@ class SplitDomainBackupHelper(
         }
 
         val articlesArr = JSONArray()
-        articles.forEach { a ->
-            articlesArr.put(JSONObject().apply {
-                put("id", a.id)
-                put("title", a.title)
-                put("content", a.content)
-                put("author", a.author)
-                put("courseId", a.courseId)
-                put("createdAt", a.createdAt)
-                put("wordCount", a.wordCount)
-                put("sourceUrl", a.sourceUrl)
-                put("websiteName", a.websiteName)
-                put("publishedDate", a.publishedDate)
-                put("faviconUrl", a.faviconUrl)
-                put("coverImageUrl", a.coverImageUrl)
-            })
-        }
+        articles
+            .filter { !it.id.startsWith("cat_art_") && !it.sourceUrl.startsWith("catalog:") }
+            .forEach { a ->
+                articlesArr.put(JSONObject().apply {
+                    put("id", a.id)
+                    put("title", a.title)
+                    put("content", a.content)
+                    put("author", a.author)
+                    put("courseId", a.courseId)
+                    put("createdAt", a.createdAt)
+                    put("wordCount", a.wordCount)
+                    put("sourceUrl", a.sourceUrl)
+                    put("websiteName", a.websiteName)
+                    put("publishedDate", a.publishedDate)
+                    put("faviconUrl", a.faviconUrl)
+                    put("coverImageUrl", a.coverImageUrl)
+                })
+            }
         root.put("articles", articlesArr)
 
         val groupsArr = JSONArray()
@@ -814,7 +902,7 @@ class SplitDomainBackupHelper(
         return root.toString(2)
     }
 
-    private fun buildDeviceLabel(): String {
+    fun buildDeviceLabel(): String {
         val brand = Build.MANUFACTURER?.trim().orEmpty()
         val model = Build.MODEL?.trim().orEmpty()
         return when {

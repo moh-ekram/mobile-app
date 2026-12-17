@@ -1,7 +1,9 @@
 package com.example
 
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
@@ -13,6 +15,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,14 +40,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.ui.components.DriveConnectOfferSheet
@@ -49,6 +62,7 @@ import com.example.ui.screens.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.MemorizerViewModel
 import com.example.widget.DailyVocabWidgetProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -59,7 +73,9 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action
             if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT) {
-                context?.let { ctx ->
+                val ctx = context?.applicationContext ?: return
+                val pendingResult = goAsync()
+                lifecycleScope.launch(Dispatchers.IO) {
                     try {
                         val prefs = ctx.getSharedPreferences(DailyVocabWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
                         val onHomeReturn = prefs.getBoolean(DailyVocabWidgetProvider.KEY_ROTATE_ON_HOME_RETURN, true)
@@ -68,6 +84,8 @@ class MainActivity : ComponentActivity() {
                         }
                     } catch (e: Exception) {
                         android.util.Log.e("MainActivity", "Error updating widgets on screen wake", e)
+                    } finally {
+                        pendingResult.finish()
                     }
                 }
             }
@@ -78,21 +96,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        try {
-            // Start frequent 10-second background ticker
-            DailyVocabWidgetProvider.startFrequentTicker(this)
-        } catch (e: Exception) {
-            android.util.Log.e("MainActivity", "Error starting frequent ticker", e)
-        }
-
-        try {
-            // Initialize notification channel and schedule reminder if enabled
-            com.example.notification.NotificationHelper.createNotificationChannel(this)
-            if (com.example.notification.NotificationHelper.isNotificationEnabled(this)) {
-                com.example.notification.NotificationHelper.rescheduleNext(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                DailyVocabWidgetProvider.startFrequentTicker(applicationContext)
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "Error starting frequent ticker", e)
             }
-        } catch (e: Exception) {
-            android.util.Log.e("MainActivity", "Error in notification setup", e)
+            try {
+                com.example.notification.NotificationHelper.createNotificationChannel(applicationContext)
+                if (com.example.notification.NotificationHelper.isNotificationEnabled(applicationContext)) {
+                    com.example.notification.NotificationHelper.rescheduleNext(applicationContext)
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "Error in notification setup", e)
+            }
         }
 
         // Register screen wake / unlock receiver for instant widget updates with Android 14+ export flag
@@ -134,10 +151,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingSendIntent(incomingIntent: Intent?, vm: MemorizerViewModel? = memorizerViewModel) {
+        if (incomingIntent == null || vm == null) return
         try {
-            val targetRoute = incomingIntent?.getStringExtra("target_route")
+            if (incomingIntent.action == Intent.ACTION_SEND) {
+                val sharedText = incomingIntent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                val sharedSubject = (
+                    incomingIntent.getStringExtra(Intent.EXTRA_SUBJECT)
+                        ?: incomingIntent.getStringExtra(Intent.EXTRA_TITLE)
+                    ).orEmpty()
+                // Consume the share intent so configuration changes do not re-trigger import
+                incomingIntent.action = Intent.ACTION_MAIN
+                incomingIntent.removeExtra(Intent.EXTRA_TEXT)
+                incomingIntent.removeExtra(Intent.EXTRA_SUBJECT)
+                incomingIntent.removeExtra(Intent.EXTRA_TITLE)
+                if (sharedText.isNotBlank() || sharedSubject.isNotBlank()) {
+                    vm.handleSharedArticlePayload(sharedText = sharedText, sharedSubject = sharedSubject)
+                }
+                return
+            }
+
+            val targetRoute = incomingIntent.getStringExtra("target_route")
             if (!targetRoute.isNullOrBlank()) {
-                vm?.setRoute(targetRoute)
+                vm.setRoute(targetRoute)
             }
         } catch (e: Exception) {
             android.util.Log.e("MainActivity", "Error handling incoming navigation intent", e)
@@ -151,11 +186,13 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             android.util.Log.e("MainActivity", "Error refreshing catalog on resume", e)
         }
-        try {
-            DailyVocabWidgetProvider.startFrequentTicker(this)
-            com.example.widget.ConfusionSetWidgetProvider.startFrequentTicker(this)
-        } catch (e: Exception) {
-            android.util.Log.e("MainActivity", "Error starting ticker in onResume", e)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                DailyVocabWidgetProvider.startFrequentTicker(applicationContext)
+                com.example.widget.ConfusionSetWidgetProvider.startFrequentTicker(applicationContext)
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "Error starting ticker in onResume", e)
+            }
         }
     }
 
@@ -182,14 +219,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun triggerHomeReturnUpdate() {
-        try {
-            val prefs = getSharedPreferences(DailyVocabWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
-            val onHomeReturn = prefs.getBoolean(DailyVocabWidgetProvider.KEY_ROTATE_ON_HOME_RETURN, true)
-            if (onHomeReturn) {
-                DailyVocabWidgetProvider.updateAllWidgets(applicationContext)
+        val appCtx = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val prefs = appCtx.getSharedPreferences(DailyVocabWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
+                val onHomeReturn = prefs.getBoolean(DailyVocabWidgetProvider.KEY_ROTATE_ON_HOME_RETURN, true)
+                if (onHomeReturn) {
+                    DailyVocabWidgetProvider.updateAllWidgets(appCtx)
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "Error in triggerHomeReturnUpdate", e)
             }
-        } catch (e: Exception) {
-            android.util.Log.e("MainActivity", "Error in triggerHomeReturnUpdate", e)
         }
     }
 
@@ -197,7 +237,12 @@ class MainActivity : ComponentActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         try {
             if (requestCode == 101 && grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                com.example.notification.NotificationHelper.rescheduleNext(this)
+                val appCtx = applicationContext
+                lifecycleScope.launch(Dispatchers.IO) {
+                    try {
+                        com.example.notification.NotificationHelper.rescheduleNext(appCtx)
+                    } catch (_: Exception) {}
+                }
             }
         } catch (e: Exception) {
             android.util.Log.e("MainActivity", "Error in onRequestPermissionsResult", e)
@@ -209,6 +254,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     val currentUser by viewModel.currentUser.collectAsState()
+    val showLoginScreen by viewModel.showLoginScreen.collectAsState()
+    val isUserSignedIn by viewModel.isUserSignedIn.collectAsState()
     val managedUsers by viewModel.managedUsers.collectAsState()
     val currentRoute by viewModel.currentRoute.collectAsState()
     val allCourses by viewModel.allCourses.collectAsState()
@@ -229,10 +276,13 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     val customBackupTreeUri by viewModel.customBackupTreeUri.collectAsState()
     val userProgress by viewModel.userProgress.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
+    val isImportingSharedArticle by viewModel.isImportingSharedArticle.collectAsState()
+    val pendingSharedArticleDraft by viewModel.pendingSharedArticleDraft.collectAsState()
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
     val isFocusMode by viewModel.isFocusMode.collectAsState()
     val isFlipAnimationEnabled by viewModel.isFlipAnimationEnabled.collectAsState()
     val isHapticEnabled by viewModel.isHapticEnabled.collectAsState()
+    val isExamExplanationExpandedByDefault by viewModel.isExamExplanationExpandedByDefault.collectAsState()
     val downloadingCourseFileIds by viewModel.downloadingCourseFileIds.collectAsState()
     val selectedCourseIds by viewModel.selectedCourseIds.collectAsState()
     val showOnlyFlagged by viewModel.showOnlyFlagged.collectAsState()
@@ -257,6 +307,7 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     val allExamCourses by viewModel.allExamCourses.collectAsState()
     val allExams by viewModel.allExams.collectAsState()
     val allExamAttempts by viewModel.allExamAttempts.collectAsState()
+    val examQuestionFlags by viewModel.examQuestionFlags.collectAsState()
     val catalogCourses by viewModel.catalogCourses.collectAsState()
     val catalogQBFiles by viewModel.catalogQBFiles.collectAsState()
     val catalogBooks by viewModel.catalogBooks.collectAsState()
@@ -266,6 +317,13 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     val catalogLoadError by viewModel.catalogLoadError.collectAsState()
     val downloadingArticleIds by viewModel.downloadingArticleIds.collectAsState()
     val enrollingExamCourseIds by viewModel.enrollingExamCourseIds.collectAsState()
+    val homeStats by viewModel.homeStatsSnapshot.collectAsState()
+    val packageAds by viewModel.packageAds.collectAsState()
+    val packageEntitlements by viewModel.packageEntitlements.collectAsState()
+    val packageBundleBreakdowns by viewModel.packageBundleBreakdowns.collectAsState()
+    val activatingPackageIds by viewModel.activatingPackageIds.collectAsState()
+    val context = LocalContext.current
+    val hostActivity = remember(context) { context.findHostActivity() }
     val palette = LocalAppPalette.current
 
     val driveAuthLauncher = rememberLauncherForActivityResult(
@@ -297,7 +355,7 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     }
 
     // System Back Button Handling
-    val canNavigateBack = activeBookTarget != null || currentRoute != "home" || activeArticle != null || viewModel.hasBackStack()
+    val canNavigateBack = !showLoginScreen && currentUser != null && (activeBookTarget != null || currentRoute != "home" || activeArticle != null || viewModel.hasBackStack())
     BackHandler(enabled = canNavigateBack) {
         if (activeBookTarget != null) {
             viewModel.clearActiveBookTarget()
@@ -314,13 +372,15 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     }
 
         val user = currentUser
-        if (user == null) {
+        if (com.example.data.model.AuthLoginPolicy.shouldShowLoginScreen(user, showLoginScreen) || user == null) {
+            val canDismissLogin = com.example.data.model.AuthLoginPolicy.canDismissLoginScreen(user)
             LoginScreen(
                 errorMessage = loginError,
                 infoMessage = loginInfo,
                 isLoading = isAuthLoading,
                 phoneVerificationId = phoneVerificationId,
                 pendingPhoneNumber = pendingPhoneNumber,
+                canDismiss = canDismissLogin,
                 onClearMessages = { viewModel.clearLoginError() },
                 onEmailLogin = { email, pass, isSignUp -> viewModel.loginWithEmail(email, pass, isSignUp) },
                 onForgotPassword = { email -> viewModel.sendPasswordReset(email) },
@@ -329,17 +389,30 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                 onResendPhoneOtp = { act -> viewModel.resendPhoneOtp(act) },
                 onResetPhoneStep = { viewModel.resetPhoneVerificationStep() },
                 onGoogleLogin = { act -> viewModel.loginWithGoogle(act) },
-                onSkip = { viewModel.skipLoginAsGuest() }
+                onSkip = {
+                    if (canDismissLogin) {
+                        viewModel.dismissLoginPage()
+                    } else {
+                        viewModel.skipLoginAsGuest()
+                    }
+                },
+                onBack = if (canDismissLogin) {
+                    { viewModel.dismissLoginPage() }
+                } else null
             )
         } else {
         var selectedGameSection by remember { mutableStateOf<String?>(null) }
         var isExamSessionActive by remember { mutableStateOf(false) }
+        var isPracticeQuizActive by remember { mutableStateOf(false) }
         var showFlashcardFilterDialog by remember { mutableStateOf(false) }
         var showHomeProfileDialog by remember { mutableStateOf(false) }
 
         LaunchedEffect(currentRoute) {
             if (currentRoute != "games") selectedGameSection = null
             if (currentRoute != "exam") isExamSessionActive = false
+            if (currentRoute !in listOf("games", "course_quiz", "question_bank")) {
+                isPracticeQuizActive = false
+            }
         }
 
         val isArticleReading = activeArticle != null
@@ -353,7 +426,8 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                          (currentRoute == "games" && selectedGameSection != null)
         val hideBottomBar = (currentRoute == "flashcard" && isFocusMode) ||
                             isArticleReading ||
-                            (currentRoute == "exam" && isExamSessionActive)
+                            (currentRoute == "exam" && isExamSessionActive) ||
+                            isPracticeQuizActive
 
         Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -425,35 +499,67 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                         },
                         actions = {
                             if (currentRoute == "home") {
-                                // Home screen user avatar in top right corner (Clickable -> Opens Profile popup)
-                                Box(
-                                    modifier = Modifier
-                                        .padding(end = 12.dp)
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(if (palette.isDark) Color(0xFF1E293B) else IndigoLight)
-                                        .border(1.5.dp, IndigoPrimary.copy(alpha = 0.8f), CircleShape)
-                                        .clickable { showHomeProfileDialog = true }
-                                        .testTag("home_user_avatar_button"),
-                                    contentAlignment = Alignment.Center
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(end = 12.dp)
                                 ) {
-                                    val avatarUrl = user.avatarUri
-                                    if (!avatarUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = avatarUrl,
-                                            contentDescription = "User Profile",
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentScale = ContentScale.Crop
-                                        )
-                                    } else {
-                                        val firstLetter = user.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
-                                        Text(
-                                            text = firstLetter,
-                                            fontFamily = PoppinsFontFamily,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = IndigoPrimary
-                                        )
+                                    if (user.isGuest) {
+                                        Surface(
+                                            onClick = { viewModel.openLoginPage() },
+                                            shape = CircleShape,
+                                            color = palette.surface,
+                                            border = BorderStroke(1.dp, palette.border),
+                                            modifier = Modifier
+                                                .heightIn(min = 34.dp)
+                                                .testTag("home_google_signin_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                GoogleLogoBadge(size = 15.dp)
+                                                Text(
+                                                    text = "Sign In",
+                                                    fontFamily = PoppinsFontFamily,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = palette.textPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Home screen user avatar in top right corner (Clickable -> Opens Profile & Account popup)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(if (palette.isDark) Color(0xFF1E293B) else IndigoLight)
+                                            .border(1.5.dp, IndigoPrimary.copy(alpha = 0.8f), CircleShape)
+                                            .clickable { showHomeProfileDialog = true }
+                                            .testTag("home_user_avatar_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val avatarUrl = user.avatarUri
+                                        if (!avatarUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = avatarUrl,
+                                                contentDescription = "User Profile",
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        } else {
+                                            val firstLetter = user.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+                                            Text(
+                                                text = firstLetter,
+                                                fontFamily = PoppinsFontFamily,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = IndigoPrimary
+                                            )
+                                        }
                                     }
                                 }
                             } else if (currentRoute == "flashcard") {
@@ -495,61 +601,19 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
             },
             bottomBar = {
                 if (!hideBottomBar) {
-                    Column {
-                        HorizontalDivider(color = palette.border, thickness = 0.5.dp)
-                        NavigationBar(
-                            containerColor = palette.surface.copy(alpha = 0.96f),
-                            tonalElevation = 0.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("main_navigation_bar")
-                        ) {
-                            val navItems = listOf(
-                                NavigationItem("home", "Home", Icons.Outlined.Home),
-                                NavigationItem("flashcard", "Flashcard", Icons.Outlined.Style),
-                                NavigationItem("books", "Books", Icons.AutoMirrored.Outlined.MenuBook),
-                                NavigationItem("exam", "Exam", Icons.Outlined.Assignment),
-                                NavigationItem("settings", "Settings", Icons.Outlined.Settings)
-                            )
-
-                            navItems.forEach { item ->
-                                val selected = when (item.route) {
-                                    "settings" -> currentRoute == "settings" || currentRoute == "manage_words" || currentRoute == "profile"
-                                    else -> currentRoute == item.route
-                                }
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { viewModel.setRoute(item.route) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = item.icon,
-                                            contentDescription = item.label,
-                                            modifier = Modifier.size(21.dp)
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = item.label,
-                                            fontFamily = PoppinsFontFamily,
-                                            fontSize = 10.5.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            maxLines = 1
-                                        )
-                                    },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = IndigoPrimary,
-                                        selectedTextColor = IndigoPrimary,
-                                        unselectedIconColor = Color(0xFF8E8E93),
-                                        unselectedTextColor = Color(0xFF8E8E93),
-                                        indicatorColor = Color.Transparent
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("nav_item_${item.route}")
-                                )
-                            }
-                        }
-                    }
+                    val navItems = listOf(
+                        NavigationItem("home", "Home", Icons.Outlined.Home),
+                        NavigationItem("flashcard", "Flashcard", Icons.Outlined.Style),
+                        NavigationItem("books", "Books", Icons.AutoMirrored.Outlined.MenuBook),
+                        NavigationItem("exam", "Exam", Icons.Outlined.Assignment),
+                        NavigationItem("settings", "Settings", Icons.Outlined.Settings)
+                    )
+                    IosCapsuleNavigationBar(
+                        items = navItems,
+                        currentRoute = currentRoute,
+                        palette = palette,
+                        onSelectRoute = { route -> viewModel.setRoute(route) }
+                    )
                 }
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -567,6 +631,21 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             words = allWords,
                             courses = allCourses,
                             activeCourseId = activeCourseId,
+                            homeStats = homeStats,
+                            packageAds = packageAds,
+                            packageEntitlements = packageEntitlements,
+                            packageBreakdowns = packageBundleBreakdowns,
+                            activatingPackageIds = activatingPackageIds,
+                            onActivateFreePackage = { pkg ->
+                                viewModel.activateFreePackage(
+                                    pkg = pkg,
+                                    activity = hostActivity,
+                                    onNavigateAfterUnlock = { route -> viewModel.setRoute(route) }
+                                )
+                            },
+                            onOpenPaidPackageCheckout = {
+                                viewModel.markExternalCheckoutOpened()
+                            },
                             onSelectCourse = { cId -> viewModel.setActiveCourse(cId) },
                             onCreateCourseClick = { viewModel.setRoute("courses") },
                             onNavigate = { target -> viewModel.setRoute(target) },
@@ -637,17 +716,20 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             onUpdateQuestionStatus = { id, st ->
                                 viewModel.updateQuestionStatus(id, st)
                             },
-                            onDeleteQuestionsByBank = { bName ->
-                                viewModel.deleteQuestionsByBankName(bName)
+                            onDeleteQuestionsByBank = { bName, keepProgress ->
+                                viewModel.deleteQuestionsByBankName(bName, keepProgress)
                             },
                             catalogQBFiles = catalogQBFiles,
                             catalogArticles = catalogArticles,
+                            packageAds = packageAds,
+                            packageEntitlements = packageEntitlements,
                             isRefreshingCatalog = isRefreshingCatalog,
                             catalogLoadError = catalogLoadError,
-                            isUserSignedIn = user != null,
+                            isUserSignedIn = isUserSignedIn,
                             downloadingCourseFileIds = downloadingCourseFileIds,
                             downloadingArticleIds = downloadingArticleIds,
                             onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                            onOpenLogin = { viewModel.openLoginPage() },
                             onDownloadCatalogQB = { item -> viewModel.downloadCatalogQB(item) },
                             onDownloadCatalogArticle = { item -> viewModel.downloadCatalogArticle(item) },
                             onBackupQBProgress = { viewModel.backupQbProgress() },
@@ -663,6 +745,12 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                                 viewModel.saveArticleBookGroup(title, subtitle, ids, existingId)
                             },
                             onDeleteBookGroup = { id -> viewModel.deleteArticleBookGroup(id) },
+                            onImportArticleFromLink = { url, title, author ->
+                                viewModel.importArticleFromLink(url, title, author)
+                            },
+                            onSavePastedArticle = { rawText, title, author ->
+                                viewModel.importArticlesFromPastedText(rawText, title, author)
+                            },
                             onFindBookPassages = { question ->
                                 viewModel.findBookPassagesForQuestion(question)
                             },
@@ -675,7 +763,8 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                                 )
                             },
                             onBack = { viewModel.navigateBack() },
-                            onSectionChange = { selectedGameSection = it }
+                            onSectionChange = { selectedGameSection = it },
+                            onQuizSessionActiveChange = { isPracticeQuizActive = it }
                         )
                         "books" -> BookLibraryScreen(
                             books = allBooks,
@@ -685,12 +774,13 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             catalogBooks = catalogBooks,
                             isRefreshingCatalog = isRefreshingCatalog,
                             catalogLoadError = catalogLoadError,
-                            isUserSignedIn = user != null,
+                            isUserSignedIn = isUserSignedIn,
                             downloadingBookFileIds = downloadingBookFileIds,
                             isImportingBooks = isImportingBooks,
                             bookImportStatusText = bookImportStatusText,
                             observeBookToc = { bId -> viewModel.bookRepository.getTocForBook(bId) },
                             onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                            onOpenLogin = { viewModel.openLoginPage() },
                             onDownloadCatalogBook = { item -> viewModel.downloadAndAddCatalogBook(item) },
                             onDownloadAllCatalogBooks = { viewModel.downloadAllCatalogBooks() },
                             onOpenReader = { bId, page ->
@@ -714,8 +804,9 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                                 downloadingArticleIds = downloadingArticleIds,
                                 isRefreshingCatalog = isRefreshingCatalog,
                                 catalogLoadError = catalogLoadError,
-                                isUserSignedIn = user != null,
+                                isUserSignedIn = isUserSignedIn,
                                 onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                                onOpenLogin = { viewModel.openLoginPage() },
                                 onDownloadCatalogArticle = { item -> viewModel.downloadCatalogArticle(item) },
                                 onSelectArticle = { art -> viewModel.setActiveArticle(art) },
                                 onDeleteArticle = { id -> viewModel.deleteArticle(id) },
@@ -724,6 +815,15 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                                     viewModel.saveArticleBookGroup(title, subtitle, ids, existingId)
                                 },
                                 onDeleteBookGroup = { id -> viewModel.deleteArticleBookGroup(id) },
+                                onImportArticleFromLink = { url, title, author ->
+                                    viewModel.importArticleFromLink(url, title, author)
+                                },
+                                onSavePastedArticle = { rawText, title, author ->
+                                    viewModel.importArticlesFromPastedText(rawText, title, author)
+                                },
+                                isImportingSharedArticle = isImportingSharedArticle,
+                                pendingSharedArticleDraft = pendingSharedArticleDraft,
+                                onConsumePendingSharedArticleDraft = { viewModel.consumePendingSharedArticleDraft() },
                                 onBack = { viewModel.navigateBack() }
                             )
                         }
@@ -732,11 +832,14 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             activeCourseId = activeCourseId,
                             words = allWords,
                             catalogCourses = catalogCourses,
+                            packageAds = packageAds,
+                            packageEntitlements = packageEntitlements,
                             isRefreshingCatalog = isRefreshingCatalog,
                             catalogLoadError = catalogLoadError,
-                            isUserSignedIn = user != null,
+                            isUserSignedIn = isUserSignedIn,
                             downloadingCourseFileIds = downloadingCourseFileIds,
                             onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                            onOpenLogin = { viewModel.openLoginPage() },
                             onDownloadCatalogCourse = { item -> viewModel.downloadCatalogCourse(item) },
                             onSelectCourse = { cId -> viewModel.setActiveCourse(cId) },
                             onDeleteCourse = { cId, keepProgress -> viewModel.deleteCourse(cId, keepProgress) },
@@ -751,19 +854,44 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             exams = allExams,
                             attempts = allExamAttempts,
                             catalogExamCourses = catalogExamCourses,
+                            packageAds = packageAds,
+                            packageEntitlements = packageEntitlements,
                             enrollingExamCourseIds = enrollingExamCourseIds,
                             isRefreshingCatalog = isRefreshingCatalog,
                             catalogLoadError = catalogLoadError,
-                            isUserSignedIn = user != null,
+                            isUserSignedIn = isUserSignedIn,
                             onRefreshCatalog = { viewModel.refreshAdminCatalogs(true) },
+                            onOpenLogin = { viewModel.openLoginPage() },
                             onEnrollCatalogCourse = { item -> viewModel.enrollCatalogExamCourse(item) },
                             onLoadQuestions = { examId -> viewModel.loadQuestionsForExam(examId) },
-                            onToggleCourseEnrollment = { courseId, enrolled ->
-                                viewModel.toggleExamCourseEnrollment(courseId, enrolled)
+                            onToggleCourseEnrollment = { courseId, enrolled, keepProgress ->
+                                viewModel.toggleExamCourseEnrollment(courseId, enrolled, keepProgress)
                             },
                             onRecordAttempt = { exam, attempt -> viewModel.recordExamAttempt(exam, attempt) },
                             onLoadExamLeaderboard = { exam -> viewModel.loadExamLeaderboard(exam) },
                             onLoadCourseLeaderboard = { courseId -> viewModel.loadCourseLeaderboard(courseId) },
+                            isExamExplanationExpandedByDefault = isExamExplanationExpandedByDefault,
+                            questionFlags = examQuestionFlags,
+                            onUpdateQuestionFlagTags = { exam, question, tags ->
+                                viewModel.setExamQuestionFlagTags(exam, question, tags)
+                            },
+                            onLoadAggregatedReviewRows = { exams ->
+                                viewModel.loadAggregatedExamReviewRows(exams)
+                            },
+                            onLoadExamQuestionStats = { examId ->
+                                viewModel.loadExamQuestionStats(examId)
+                            },
+                            onFindBookPassages = { exam, question ->
+                                viewModel.findBookPassagesForExamQuestion(exam, question)
+                            },
+                            onOpenBookPassage = { match ->
+                                viewModel.openBookInReader(
+                                    bookId = match.bookId,
+                                    pageNumber = match.pageNumber,
+                                    highlightQuery = match.bestLine.ifBlank { match.passageSnippet },
+                                    highlightParagraph = match.passageSnippet
+                                )
+                            },
                             onActiveExamStateChange = { active -> isExamSessionActive = active }
                         )
                         "settings", "manage_words", "profile" -> SettingsScreen(
@@ -781,11 +909,15 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             isFlipAnimationEnabled = isFlipAnimationEnabled,
                             isFocusMode = isFocusMode,
                             isHapticEnabled = isHapticEnabled,
+                            isExamExplanationExpandedByDefault = isExamExplanationExpandedByDefault,
                             initialTab = 0,
                             onToggleDarkTheme = { enable -> viewModel.setDarkTheme(enable) },
                             onToggleFlipAnimation = { enable -> viewModel.setFlipAnimationEnabled(enable) },
                             onToggleFocusMode = { enable -> viewModel.setFocusMode(enable) },
                             onToggleHaptic = { enable -> viewModel.setHapticEnabled(enable) },
+                            onToggleExamExplanationExpandedByDefault = { enable ->
+                                viewModel.setExamExplanationExpandedByDefault(enable)
+                            },
                             onSetCustomBackupTreeUri = { uri -> viewModel.setCustomBackupTreeUri(uri) },
                             onManualBackup = { viewModel.triggerManualBackup() },
                             onBackupToDriveDirect = { viewModel.backupDirectlyToLinkedFolder() },
@@ -797,6 +929,7 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             onUpdateProfile = { name, avatar, targetExam, goal, bio ->
                                 viewModel.updateProfile(name, avatar, targetExam, goal, bio)
                             },
+                            onOpenLogin = { viewModel.openLoginPage() },
                             onLogout = { viewModel.logout() },
                             onSelectCourse = { cId -> viewModel.setActiveCourse(cId) },
                             onDeleteCourse = { cId, keepProgress -> viewModel.deleteCourse(cId, keepProgress) },
@@ -804,8 +937,8 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             onReportWord = { id, isReported, reason -> viewModel.reportWord(id, isReported, reason) },
                             onDeleteQuestion = { id -> viewModel.deleteQuestionBankItem(id) },
                             onUpdateQuestionStatus = { qId, status -> viewModel.updateQuestionStatus(qId, status) },
-                            onDeleteQuestionBank = { bankName -> viewModel.deleteQuestionsByBankName(bankName) },
-                            onClearAllQB = { viewModel.clearAllQuestionBank() },
+                            onDeleteQuestionBank = { bankName, keepProgress -> viewModel.deleteQuestionsByBankName(bankName, keepProgress) },
+                            onClearAllQB = { keepProgress -> viewModel.clearAllQuestionBank(keepProgress) },
                             onOpenArticle = { art ->
                                 viewModel.selectArticle(art)
                                 viewModel.setRoute("article_reader")
@@ -830,7 +963,14 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             onToggleAutoDriveBackup = { enabled -> viewModel.setAutoDriveBackupEnabled(enabled) },
                             onToggleAutoDriveRestorePrompt = { enabled -> viewModel.setAutoDriveRestorePromptEnabled(enabled) },
                             onBackupToGoogleDriveNow = { viewModel.backupToGoogleDriveNow() },
-                            onCheckRestoreFromGoogleDrive = { viewModel.checkGoogleDriveBackupForRestore() }
+                            onCheckRestoreFromGoogleDrive = { viewModel.checkGoogleDriveBackupForRestore() },
+                            packageAds = packageAds,
+                            packageEntitlements = packageEntitlements,
+                            onOpenPackageRoute = { route -> viewModel.setRoute(route) },
+                            onRefreshEntitlements = {
+                                viewModel.refreshPackageEntitlementsFromCloud(showToastOnUnlock = true)
+                                viewModel.syncCloudNow(showToast = true)
+                            }
                         )
                     }
                 }
@@ -843,6 +983,9 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                     currentTargetExam = user.targetExam,
                     currentGoal = user.dailyWordGoal,
                     currentBio = user.bio,
+                    isGuest = user.isGuest,
+                    accountLabel = user.email?.takeIf { it.isNotBlank() } ?: user.phoneNumber.takeIf { it.isNotBlank() },
+                    onOpenLogin = { viewModel.openLoginPage() },
                     onDismiss = { showHomeProfileDialog = false },
                     onSave = { name, avatar, exam, goal, bio ->
                         viewModel.updateProfile(name, avatar, exam, goal, bio)
@@ -927,11 +1070,108 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
     }
 }
 
+@Composable
+private fun IosCapsuleNavigationBar(
+    items: List<NavigationItem>,
+    currentRoute: String,
+    palette: AppPalette,
+    onSelectRoute: (String) -> Unit
+) {
+    val activeColor = if (palette.isDark) Color(0xFFF1F5F9) else Color(0xFF111827)
+    val inactiveColor = if (palette.isDark) Color(0xFF64748B) else Color(0xFF9CA3AF)
+    val barBg = if (palette.isDark) Color(0xFF151C2C) else Color.White
+    val barShape = RoundedCornerShape(24.dp)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = barShape,
+            color = barBg,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .height(64.dp)
+                .shadow(
+                    elevation = if (palette.isDark) 6.dp else 10.dp,
+                    shape = barShape,
+                    ambientColor = Color(0x14101828),
+                    spotColor = Color(0x1A101828)
+                )
+                .testTag("main_navigation_bar")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.forEach { item ->
+                    val selected = when (item.route) {
+                        "settings" -> currentRoute == "settings" || currentRoute == "manage_words" || currentRoute == "profile"
+                        else -> currentRoute == item.route
+                    }
+                    val contentColor by animateColorAsState(
+                        targetValue = if (selected) activeColor else inactiveColor,
+                        animationSpec = tween(durationMillis = 160),
+                        label = "nav_content_color"
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(role = Role.Tab) { onSelectRoute(item.route) }
+                            .testTag("nav_item_${item.route}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.label,
+                                tint = contentColor,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            Text(
+                                text = item.label,
+                                fontFamily = InterFontFamily,
+                                fontSize = 10.5.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = contentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 data class NavigationItem(
     val route: String,
     val label: String,
     val icon: ImageVector
 )
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
 
 // Maintained for test compatibility
 @Composable

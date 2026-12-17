@@ -5,17 +5,24 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import com.example.data.local.AppDatabase
+import com.example.data.model.ArticleBookGroupEntity
+import com.example.data.model.ArticleEntity
+import com.example.data.model.ArchivedWordProgressEntity
+import com.example.data.model.BookBookmarkEntity
+import com.example.data.model.BookHighlightEntity
+import com.example.data.model.BookNoteEntity
+import com.example.data.model.CourseEntity
+import com.example.data.model.DeletedArticleTitleEntity
+import com.example.data.model.ExamAttemptEntity
+import com.example.data.model.ExamQuestionFlagsStore
+import com.example.data.model.QuestionBankEntity
 import com.example.data.model.UserProgressEntity
 import com.example.data.model.VocabularyWordEntity
-import com.example.data.model.CourseEntity
-import com.example.data.model.ArticleEntity
-import com.example.data.model.QuestionBankEntity
-import com.example.data.model.ArchivedWordProgressEntity
-import com.example.data.model.ExamAttemptEntity
 import com.example.data.parser.FileParsers
 import com.example.widget.DailyVocabWidgetProvider
 import com.example.notification.NotificationHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -68,14 +75,40 @@ class BackupManager(private val context: Context, private val database: AppDatab
     fun getExamProgressBackupFile(): File = File(getBackupDirectory(), "exam_progress.json")
 
     internal suspend fun serializeExamAttemptsJsonArray(): JSONArray {
-        val arr = JSONArray()
+        val tombstones = DeletedProgressTombstones.loadJson(context)
+        val mergedById = linkedMapOf<String, JSONObject>()
+
+        val file = getExamProgressBackupFile()
+        if (file.exists() && file.length() > 0L) {
+            try {
+                val root = JSONObject(file.readText(Charsets.UTF_8))
+                val fileTs = root.optLong("timestamp", 0L)
+                val existingArr = root.optJSONArray("examAttempts")
+                if (existingArr != null) {
+                    for (i in 0 until existingArr.length()) {
+                        val obj = existingArr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id", "").trim()
+                        if (id.isBlank()) continue
+                        val ecId = obj.optString("examCourseId", "").trim()
+                        val attTs = obj.optLong("attemptedAt", 0L)
+                        if (ecId.isNotBlank() &&
+                            DeletedProgressTombstones.isExamCourseTombstoned(tombstones, ecId, maxOf(fileTs, attTs))
+                        ) {
+                            continue
+                        }
+                        mergedById[id] = obj
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
         val attempts = try {
             database.examDao().getAllAttemptsList()
         } catch (_: Exception) {
             emptyList()
         }
         attempts.forEach { att ->
-            arr.put(JSONObject().apply {
+            mergedById[att.id] = JSONObject().apply {
                 put("id", att.id)
                 put("examId", att.examId)
                 put("examTitle", att.examTitle)
@@ -94,26 +127,77 @@ class BackupManager(private val context: Context, private val database: AppDatab
                 put("isRunningAttempt", att.isRunningAttempt)
                 put("participantUid", att.participantUid)
                 put("participantName", att.participantName)
-            })
+            }
         }
+        val arr = JSONArray()
+        mergedById.values.forEach { arr.put(it) }
         return arr
     }
 
     internal suspend fun serializeExamEnrollmentsJsonArray(): JSONArray {
-        val arr = JSONArray()
-        val courses = try {
+        val tombstones = DeletedProgressTombstones.loadJson(context)
+        val dbCourses = try {
             database.examDao().getAllExamCoursesList()
         } catch (_: Exception) {
             emptyList()
         }
-        courses.filter { it.isEnrolled }.forEach { c ->
-            arr.put(JSONObject().apply {
+        val dbById = dbCourses.associateBy { it.id }
+        val mergedById = linkedMapOf<String, JSONObject>()
+
+        val file = getExamProgressBackupFile()
+        if (file.exists() && file.length() > 0L) {
+            try {
+                val root = JSONObject(file.readText(Charsets.UTF_8))
+                val fileTs = root.optLong("timestamp", 0L)
+                val existingArr = root.optJSONArray("examEnrollments")
+                if (existingArr != null) {
+                    for (i in 0 until existingArr.length()) {
+                        val obj = existingArr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id", "").trim()
+                        if (id.isBlank() || !obj.optBoolean("isEnrolled", true)) continue
+                        if (DeletedProgressTombstones.isExamCourseTombstoned(tombstones, id, fileTs)) continue
+                        val dbEntry = dbById[id]
+                        // Respect local unenroll when course exists in DB with isEnrolled == false
+                        if (dbEntry != null && !dbEntry.isEnrolled) continue
+                        mergedById[id] = obj
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        dbCourses.filter { it.isEnrolled }.forEach { c ->
+            mergedById[c.id] = JSONObject().apply {
                 put("id", c.id)
                 put("title", c.title)
                 put("isEnrolled", true)
-            })
+            }
         }
+        val arr = JSONArray()
+        mergedById.values.forEach { arr.put(it) }
         return arr
+    }
+
+    fun serializeExamQuestionFlagsJsonObject(): JSONObject {
+        return try {
+            val flags = ExamQuestionFlagsStore.load(context)
+            val encoded = ExamQuestionFlagsStore.encodeJson(flags)
+            if (encoded.isNotBlank()) JSONObject(encoded) else JSONObject()
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    fun applyExamQuestionFlagsFromJson(flagsObj: JSONObject?) {
+        if (flagsObj == null || flagsObj.length() == 0) return
+        try {
+            val incoming = ExamQuestionFlagsStore.decodeJson(flagsObj.toString())
+            if (incoming.isEmpty()) return
+            val existing = ExamQuestionFlagsStore.load(context)
+            val merged = ExamQuestionFlagsStore.mergeFlags(existing, incoming)
+            if (merged != existing) {
+                ExamQuestionFlagsStore.save(context, merged)
+            }
+        } catch (_: Exception) {}
     }
 
     suspend fun saveExamProgressBackupFile(): Unit = withContext(Dispatchers.IO) {
@@ -123,8 +207,62 @@ class BackupManager(private val context: Context, private val database: AppDatab
                 put("timestamp", System.currentTimeMillis())
                 put("examAttempts", serializeExamAttemptsJsonArray())
                 put("examEnrollments", serializeExamEnrollmentsJsonArray())
+                put("examQuestionFlags", serializeExamQuestionFlagsJsonObject())
             }
             getExamProgressBackupFile().writeText(root.toString(2), Charsets.UTF_8)
+        } catch (_: Exception) {}
+    }
+
+    suspend fun removeExamCourseFromProgressBackup(examCourseId: String): Unit = withContext(Dispatchers.IO) {
+        val targetId = examCourseId.trim()
+        if (targetId.isEmpty()) return@withContext
+        try {
+            val file = getExamProgressBackupFile()
+            if (!file.exists() || file.length() == 0L) return@withContext
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val keptAttempts = JSONArray()
+            val oldAttempts = root.optJSONArray("examAttempts") ?: JSONArray()
+            for (i in 0 until oldAttempts.length()) {
+                val obj = oldAttempts.optJSONObject(i) ?: continue
+                if (!obj.optString("examCourseId", "").trim().equals(targetId, ignoreCase = true)) {
+                    keptAttempts.put(obj)
+                }
+            }
+            val keptEnrollments = JSONArray()
+            val oldEnrollments = root.optJSONArray("examEnrollments") ?: JSONArray()
+            for (i in 0 until oldEnrollments.length()) {
+                val obj = oldEnrollments.optJSONObject(i) ?: continue
+                if (!obj.optString("id", "").trim().equals(targetId, ignoreCase = true)) {
+                    keptEnrollments.put(obj)
+                }
+            }
+            val updated = JSONObject().apply {
+                put("type", "exam_progress_backup")
+                put("timestamp", System.currentTimeMillis())
+                put("examAttempts", keptAttempts)
+                put("examEnrollments", keptEnrollments)
+                put("examQuestionFlags", root.optJSONObject("examQuestionFlags") ?: serializeExamQuestionFlagsJsonObject())
+            }
+            file.writeText(updated.toString(2), Charsets.UTF_8)
+        } catch (_: Exception) {}
+    }
+
+    suspend fun removeBankFromQbProgressBackup(bankName: String): Unit = withContext(Dispatchers.IO) {
+        val target = bankName.trim()
+        if (target.isEmpty()) return@withContext
+        try {
+            val existing = getSavedQbProgressMap()
+            val filtered = existing.filterValues { rec ->
+                !(rec.bankName ?: "").trim().equals(target, ignoreCase = true)
+            }
+            val text = jsonTextOrProgress("", filtered)
+            getQbProgressBackupFile().writeText(text, Charsets.UTF_8)
+            val treeUriStr = getCustomTreeUri()
+            if (treeUriStr != null) {
+                try {
+                    writeToSafTree(Uri.parse(treeUriStr), "qb_progress.json", "application/json", text.toByteArray(Charsets.UTF_8))
+                } catch (_: Exception) {}
+            }
         } catch (_: Exception) {}
     }
 
@@ -189,24 +327,65 @@ class BackupManager(private val context: Context, private val database: AppDatab
      */
     suspend fun generateQbProgressJsonString(): String = withContext(Dispatchers.IO) {
         val questions = database.questionBankDao().getAllQuestionsList()
+        val savedMap = getSavedQbProgressMap()
+        val tombstones = DeletedProgressTombstones.loadJson(context)
+        val mergedById = linkedMapOf<String, com.example.data.model.QbProgressRecord>()
+
+        val savedFileTs = try {
+            val f = getQbProgressBackupFile()
+            if (f.exists() && f.length() > 0L) JSONObject(f.readText(Charsets.UTF_8)).optLong("timestamp", 0L) else 0L
+        } catch (_: Exception) { 0L }
+
+        savedMap.values.forEach { saved ->
+            val bName = saved.bankName?.trim().orEmpty()
+            if (bName.isNotEmpty() && DeletedProgressTombstones.isBankTombstoned(tombstones, bName, saved.lastAnsweredAt, savedFileTs)) {
+                return@forEach
+            }
+            mergedById[saved.id] = saved
+        }
+
+        questions.forEach { q ->
+            val hasProgress = (q.status.isNotBlank() && !q.status.equals("unrated", true)) || q.timesAnswered > 0
+            if (!hasProgress) return@forEach
+            val dbRec = com.example.data.model.QbProgressRecord(
+                id = q.id,
+                status = q.status,
+                timesAnswered = q.timesAnswered,
+                lastAnsweredAt = q.lastAnsweredAt,
+                bankName = q.bankName,
+                questionPrompt = ""
+            )
+            val existing = mergedById[q.id]
+            if (existing == null) {
+                mergedById[q.id] = dbRec
+            } else {
+                val dbScore = BackupIntegrityHelper.qbProgressScore(dbRec.status, dbRec.timesAnswered, dbRec.lastAnsweredAt)
+                val exScore = BackupIntegrityHelper.qbProgressScore(existing.status, existing.timesAnswered, existing.lastAnsweredAt)
+                mergedById[q.id] = if (dbScore >= exScore) dbRec else existing.copy(
+                    bankName = existing.bankName?.takeIf { it.isNotBlank() } ?: dbRec.bankName,
+                    questionPrompt = ""
+                )
+            }
+        }
+
         val jsonRoot = JSONObject()
         jsonRoot.put("type", "qb_progress_backup")
-        jsonRoot.put("version", "1.0")
+        jsonRoot.put("version", "2.0-id-only")
         jsonRoot.put("timestamp", System.currentTimeMillis())
-        jsonRoot.put("count", questions.size)
+        jsonRoot.put("count", mergedById.size)
 
         val progArray = JSONArray()
-        questions.forEach { q ->
+        mergedById.values.forEach { p ->
             val pObj = JSONObject()
-            pObj.put("id", q.id)
-            pObj.put("status", q.status)
-            pObj.put("timesAnswered", q.timesAnswered)
-            pObj.put("lastAnsweredAt", q.lastAnsweredAt)
-            pObj.put("bankName", q.bankName)
-            pObj.put("prompt", q.question.trim())
+            pObj.put("id", p.id)
+            pObj.put("status", p.status)
+            pObj.put("timesAnswered", p.timesAnswered)
+            pObj.put("lastAnsweredAt", p.lastAnsweredAt)
+            pObj.put("bankName", p.bankName ?: "")
             progArray.put(pObj)
         }
         jsonRoot.put("progress", progArray)
+        jsonRoot.put("deletedTombstones", tombstones)
         jsonRoot.toString(2)
     }
 
@@ -216,7 +395,14 @@ class BackupManager(private val context: Context, private val database: AppDatab
     suspend fun saveQbProgressBackupFile(): Result<File> = withContext(Dispatchers.IO) {
         try {
             val jsonText = generateQbProgressJsonString()
+            val count = runCatching { JSONObject(jsonText).optInt("count", 0) }.getOrDefault(0)
             val file = getQbProgressBackupFile()
+            if (count == 0 && file.exists() && file.length() > 0L) {
+                val existingHasData = runCatching { BackupIntegrityHelper.hasMeaningfulQbData(file.readText(Charsets.UTF_8)) }.getOrDefault(false)
+                if (existingHasData) {
+                    return@withContext Result.success(file)
+                }
+            }
             file.writeText(jsonText, Charsets.UTF_8)
 
             // Also write to custom linked folder if SAF is granted
@@ -266,38 +452,48 @@ class BackupManager(private val context: Context, private val database: AppDatab
             if (jsonFile != null) {
                 val content = jsonFile.readText(Charsets.UTF_8)
                 val root = JSONObject(content)
-                val wordsArr = root.optJSONArray("words") ?: root.optJSONArray("vocabulary") ?: JSONArray()
-                for (i in 0 until wordsArr.length()) {
-                    val obj = wordsArr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id").trim()
-                    val word = obj.optString("word").trim()
-                    val status = obj.optString("status", "unrated")
-                    val timesReviewed = obj.optInt("timesReviewed", 0)
-                    val lastReviewedAt = obj.optLong("lastReviewedAt", 0L)
-                    val quizCorrect = obj.optInt("quizCorrectCount", 0)
-                    val quizIncorrect = obj.optInt("quizIncorrectCount", 0)
-                    val lastQuizStatus = if (obj.has("lastQuizStatus")) obj.optString("lastQuizStatus") else null
-                    val isReported = obj.optBoolean("isReported", false)
-                    val reportReason = if (obj.has("reportReason")) obj.optString("reportReason") else null
 
-                    val record = SavedWordProgressRecord(
-                        id = id,
-                        word = word,
-                        status = status,
-                        timesReviewed = timesReviewed,
-                        lastReviewedAt = lastReviewedAt,
-                        quizCorrectCount = quizCorrect,
-                        quizIncorrectCount = quizIncorrect,
-                        lastQuizStatus = lastQuizStatus,
-                        isReported = isReported,
-                        reportReason = reportReason
-                    )
-                    // Per user instruction:
-                    // "word এর প্রগ্রেস শুধু মৌলিক ও এককভাবে id কলাম অনুযায়ী ম্যাচ হবে৷ কোনভাবেই অন্য কোন কলামের ডেটার সাথে মিলিয়ে ম্যাচ করবে না।"
-                    if (id.isNotBlank()) {
-                        map[id] = record
+                fun ingestArr(arr: JSONArray?, idKey: String) {
+                    if (arr == null) return
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString(idKey).ifBlank { obj.optString("id") }.trim()
+                        if (id.isBlank()) continue
+                        val word = obj.optString("word").trim()
+                        val status = obj.optString("status", "unrated")
+                        val timesReviewed = obj.optInt("timesReviewed", 0)
+                        val lastReviewedAt = obj.optLong("lastReviewedAt", 0L)
+                        val quizCorrect = obj.optInt("quizCorrectCount", 0)
+                        val quizIncorrect = obj.optInt("quizIncorrectCount", 0)
+                        val lastQuizStatus = if (obj.has("lastQuizStatus")) obj.optString("lastQuizStatus") else null
+                        val isReported = obj.optBoolean("isReported", false)
+                        val reportReason = if (obj.has("reportReason")) obj.optString("reportReason") else null
+
+                        val record = SavedWordProgressRecord(
+                            id = id,
+                            word = word,
+                            status = status,
+                            timesReviewed = timesReviewed,
+                            lastReviewedAt = lastReviewedAt,
+                            quizCorrectCount = quizCorrect,
+                            quizIncorrectCount = quizIncorrect,
+                            lastQuizStatus = lastQuizStatus,
+                            isReported = isReported,
+                            reportReason = reportReason
+                        )
+                        val ex = map[id]
+                        if (ex == null ||
+                            BackupIntegrityHelper.wordProgressScore(record.status, record.timesReviewed, record.quizCorrectCount, record.quizIncorrectCount, record.lastQuizStatus) >=
+                            BackupIntegrityHelper.wordProgressScore(ex.status, ex.timesReviewed, ex.quizCorrectCount, ex.quizIncorrectCount, ex.lastQuizStatus)
+                        ) {
+                            map[id] = record
+                        }
                     }
                 }
+
+                // Per user instruction: word progress matches strictly and solely by ID column.
+                ingestArr(root.optJSONArray("archived_word_progress"), "originalId")
+                ingestArr(root.optJSONArray("words") ?: root.optJSONArray("vocabulary"), "id")
             }
         } catch (_: Exception) {}
         map
@@ -403,18 +599,20 @@ class BackupManager(private val context: Context, private val database: AppDatab
         return try {
             val root = JSONObject()
             root.put("type", "qb_progress_backup")
-            root.put("version", "1.0")
+            root.put("version", "2.0-id-only")
             root.put("timestamp", System.currentTimeMillis())
-            root.put("count", map.size)
+            val filtered = map.values.filter {
+                (it.status.isNotBlank() && !it.status.equals("unrated", true)) || it.timesAnswered > 0
+            }
+            root.put("count", filtered.size)
             val arr = JSONArray()
-            map.values.forEach { p ->
+            filtered.forEach { p ->
                 val obj = JSONObject()
                 obj.put("id", p.id)
                 obj.put("status", p.status)
                 obj.put("timesAnswered", p.timesAnswered)
                 obj.put("lastAnsweredAt", p.lastAnsweredAt)
-                obj.put("bankName", p.bankName)
-                if (p.questionPrompt.isNotBlank()) obj.put("prompt", p.questionPrompt)
+                obj.put("bankName", p.bankName ?: "")
                 arr.put(obj)
             }
             root.put("progress", arr)
@@ -440,80 +638,92 @@ class BackupManager(private val context: Context, private val database: AppDatab
         return coursePrefs.getStringSet("selected_course_ids", null)?.takeIf { it.isNotEmpty() }
     }
 
-    /**
-     * Generates the complete JSON backup string containing courses, flashcards, articles, games, and questions.
-     * Only includes data belonging to selectedCourseIds if specified.
-     */
-    suspend fun generateBackupJsonString(userId: String = "1235", selectedCourseIds: Set<String>? = null): String = withContext(Dispatchers.IO) {
-        val targetCourseIds = selectedCourseIds
+    private suspend fun buildUnifiedFullBackupJson(
+        userId: String = "1235",
+        selectedCourseIds: Set<String>? = null
+    ): String {
+        val targetCourseIds = selectedCourseIds?.takeIf { it.isNotEmpty() }
         val allCourses = database.courseDao().getAllCoursesList()
-        val courses = if (targetCourseIds != null && targetCourseIds.isNotEmpty()) {
+        val courses = if (targetCourseIds != null) {
             allCourses.filter { it.id in targetCourseIds }
         } else {
             allCourses
         }
 
         val allWords = database.vocabularyDao().getAllWordsList()
-        val words = if (targetCourseIds != null && targetCourseIds.isNotEmpty()) {
+        val words = if (targetCourseIds != null) {
             allWords.filter { it.courseId in targetCourseIds }
         } else {
             allWords
         }
 
         val allArticles = database.articleDao().getAllArticlesList()
-        val articles = if (targetCourseIds != null && targetCourseIds.isNotEmpty()) {
+        val articles = if (targetCourseIds != null) {
             allArticles.filter { it.courseId == null || it.courseId in targetCourseIds }
         } else {
             allArticles
         }
 
-        val questions = database.questionBankDao().getAllQuestionsList()
+        val articleGroups = try {
+            database.articleBookGroupDao().getAllBookGroups().first()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val deletedArticles = try {
+            database.deletedArticleDao().getAllDeletedEntities()
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val qbProgressObj = runCatching { JSONObject(generateQbProgressJsonString()) }.getOrNull()
         val progress = database.userProgressDao().getProgressOnce(userId)
+
+        val books = try { database.bookDao().getAllBooksList() } catch (_: Exception) { emptyList() }
+        val bookmarks = try { database.bookDao().getAllBookmarks().first() } catch (_: Exception) { emptyList() }
+        val highlights = try { database.bookDao().getAllHighlights().first() } catch (_: Exception) { emptyList() }
+        val notes = try { database.bookDao().getAllNotes().first() } catch (_: Exception) { emptyList() }
 
         val courseMap = courses.associateBy { it.id }
 
         val jsonRoot = JSONObject()
         jsonRoot.put("app", "Memorizer")
-        jsonRoot.put("version", "2.1-id-only")
+        jsonRoot.put("type", "memorizer_full_backup")
+        jsonRoot.put("version", "4.0-id-only")
         jsonRoot.put("userId", userId)
         jsonRoot.put("timestamp", System.currentTimeMillis())
 
         val coursesArray = JSONArray()
         courses.forEach { c ->
-            val cObj = JSONObject()
-            cObj.put("id", c.id)
-            coursesArray.put(cObj)
+            coursesArray.put(JSONObject().apply {
+                put("id", c.id)
+                put("title", c.title)
+                put("createdAt", c.createdAt)
+            })
         }
         jsonRoot.put("courses", coursesArray)
 
-        val statsObj = JSONObject()
-        statsObj.put("totalWords", words.size)
-        statsObj.put("totalCourses", courses.size)
-        statsObj.put("knowCount", words.count { it.status == "know" })
-        statsObj.put("confusionCount", words.count { it.status == "confusion" })
-        statsObj.put("dontKnowCount", words.count { it.status == "dont_know" })
-        statsObj.put("unratedCount", words.count { it.status == "unrated" })
+        val statsObj = JSONObject().apply {
+            put("totalWords", words.size)
+            put("totalCourses", courses.size)
+            put("knowCount", words.count { it.status == "know" })
+            put("confusionCount", words.count { it.status == "confusion" })
+            put("dontKnowCount", words.count { it.status == "dont_know" })
+            put("unratedCount", words.count { it.status == "unrated" })
+        }
         jsonRoot.put("statistics", statsObj)
 
-        // User Profile & Photo serialization
         val profilePrefs = context.getSharedPreferences("memorizer_user_profile", Context.MODE_PRIVATE)
-        val profileObj = JSONObject()
-        val displayName = profilePrefs.getString("display_name", "User #1235") ?: "User #1235"
-        val avatarUri = profilePrefs.getString("avatar_uri", null)
-        val targetExam = profilePrefs.getString("target_exam", "GRE / IELTS") ?: "GRE / IELTS"
-        val dailyGoal = profilePrefs.getInt("daily_goal", 20)
-        val bio = profilePrefs.getString("bio", "Aiming for GRE 330+ and IELTS 8.0") ?: "Aiming for GRE 330+ and IELTS 8.0"
-        profileObj.put("displayName", displayName)
-        profileObj.put("avatarUri", avatarUri ?: "")
-        profileObj.put("targetExam", targetExam)
-        profileObj.put("dailyGoal", dailyGoal)
-        profileObj.put("bio", bio)
-
+        val profileObj = JSONObject().apply {
+            put("displayName", profilePrefs.getString("display_name", "User #1235") ?: "User #1235")
+            put("avatarUri", profilePrefs.getString("avatar_uri", null) ?: "")
+            put("targetExam", profilePrefs.getString("target_exam", "GRE / IELTS") ?: "GRE / IELTS")
+            put("dailyGoal", profilePrefs.getInt("daily_goal", 20))
+            put("bio", profilePrefs.getString("bio", "Aiming for GRE 330+ and IELTS 8.0") ?: "Aiming for GRE 330+ and IELTS 8.0")
+        }
         val avatarFile = File(context.filesDir, "profile_avatar.jpg")
         if (avatarFile.exists() && avatarFile.length() > 0) {
             try {
-                val bytes = avatarFile.readBytes()
-                val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                val base64 = android.util.Base64.encodeToString(avatarFile.readBytes(), android.util.Base64.NO_WRAP)
                 profileObj.put("avatarBase64", base64)
             } catch (e: Exception) {
                 android.util.Log.e("BackupManager", "Failed to encode avatarBase64: ${e.message}")
@@ -521,67 +731,150 @@ class BackupManager(private val context: Context, private val database: AppDatab
         }
         jsonRoot.put("profile", profileObj)
 
+        val trackedWords = words.filter {
+            (it.status.isNotBlank() && it.status != "unrated") ||
+                it.timesReviewed > 0 ||
+                it.quizCorrectCount > 0 ||
+                it.quizIncorrectCount > 0 ||
+                it.isReported
+        }
         val flaggedWordIdsArray = JSONArray()
         val wordsArray = JSONArray()
-        words.forEach { w ->
-            val wObj = JSONObject()
-            wObj.put("id", w.id)
-            wObj.put("courseId", w.courseId)
-            wObj.put("status", w.status)
-            wObj.put("timesReviewed", w.timesReviewed)
-            wObj.put("lastReviewedAt", w.lastReviewedAt)
-            wObj.put("lastQuizStatus", w.lastQuizStatus ?: "not_studied")
-            wObj.put("quizCorrectCount", w.quizCorrectCount)
-            wObj.put("quizIncorrectCount", w.quizIncorrectCount)
-            wObj.put("isReported", w.isReported)
-            wObj.put("reportReason", w.reportReason ?: "")
+        trackedWords.forEach { w ->
+            wordsArray.put(JSONObject().apply {
+                put("id", w.id)
+                put("status", w.status)
+                put("courseId", w.courseId)
+                put("courseTitle", courseMap[w.courseId]?.title ?: "")
+                put("lastQuizStatus", w.lastQuizStatus ?: "not_studied")
+                put("quizCorrectCount", w.quizCorrectCount)
+                put("quizIncorrectCount", w.quizIncorrectCount)
+                put("timesReviewed", w.timesReviewed)
+                put("lastReviewedAt", w.lastReviewedAt)
+                put("isReported", w.isReported)
+                put("reportReason", w.reportReason ?: "")
+            })
             if (w.isReported) {
                 flaggedWordIdsArray.put(w.id)
             }
-            wordsArray.put(wObj)
         }
         jsonRoot.put("words", wordsArray)
         jsonRoot.put("flaggedWordIds", flaggedWordIdsArray)
 
         val articlesArray = JSONArray()
-        articles.forEach { a ->
-            val aObj = JSONObject()
-            aObj.put("id", a.id)
-            aObj.put("title", a.title)
-            aObj.put("content", a.content)
-            aObj.put("author", a.author)
-            aObj.put("createdAt", a.createdAt)
-            articlesArray.put(aObj)
-        }
+        articles
+            .filter { !it.id.startsWith("cat_art_") && !it.sourceUrl.startsWith("catalog:") }
+            .forEach { a ->
+                articlesArray.put(JSONObject().apply {
+                    put("id", a.id)
+                    put("title", a.title)
+                    put("content", a.content)
+                    put("author", a.author)
+                    put("courseId", a.courseId)
+                    put("createdAt", a.createdAt)
+                    put("wordCount", a.wordCount)
+                    put("sourceUrl", a.sourceUrl)
+                    put("websiteName", a.websiteName)
+                    put("publishedDate", a.publishedDate)
+                    put("faviconUrl", a.faviconUrl)
+                    put("coverImageUrl", a.coverImageUrl)
+                })
+            }
         jsonRoot.put("articles", articlesArray)
 
-        val qbArray = JSONArray()
-        questions.forEach { q ->
-            val qObj = JSONObject()
-            qObj.put("id", q.id)
-            qObj.put("question", q.question)
-            qObj.put("opt1", q.opt1)
-            qObj.put("opt2", q.opt2)
-            qObj.put("opt3", q.opt3)
-            qObj.put("opt4", q.opt4)
-            qObj.put("opt5", q.opt5)
-            qObj.put("answer", q.answer)
-            qObj.put("explanation", q.explanation ?: "")
-            qObj.put("stem", q.stem ?: "")
-            qObj.put("stemId", q.stemId ?: "")
-            qObj.put("filter1", q.filter1 ?: "")
-            qObj.put("filter2", q.filter2 ?: "")
-            qObj.put("filter3", q.filter3 ?: "")
-            qObj.put("filter1Label", q.filter1Label ?: "Course")
-            qObj.put("filter2Label", q.filter2Label ?: "Q.type")
-            qObj.put("filter3Label", q.filter3Label ?: "Session")
-            qObj.put("bankName", q.bankName)
-            qObj.put("status", q.status)
-            qObj.put("timesAnswered", q.timesAnswered)
-            qObj.put("lastAnsweredAt", q.lastAnsweredAt)
-            qbArray.put(qObj)
+        val groupsArr = JSONArray()
+        articleGroups.forEach { g ->
+            groupsArr.put(JSONObject().apply {
+                put("id", g.id)
+                put("title", g.title)
+                put("subtitle", g.subtitle)
+                put("articleIdsJson", g.articleIdsJson)
+                put("createdAt", g.createdAt)
+                put("updatedAt", g.updatedAt)
+            })
         }
-        jsonRoot.put("questionBank", qbArray)
+        jsonRoot.put("articleBookGroups", groupsArr)
+
+        val deletedArticlesArr = JSONArray()
+        deletedArticles.forEach { d ->
+            deletedArticlesArr.put(JSONObject().apply {
+                put("normalizedTitle", d.normalizedTitle)
+                put("originalTitle", d.originalTitle)
+                put("deletedAt", d.deletedAt)
+            })
+        }
+        jsonRoot.put("deletedArticleTitles", deletedArticlesArr)
+
+        jsonRoot.put("qbProgress", qbProgressObj?.optJSONArray("progress") ?: JSONArray())
+
+        val booksArr = JSONArray()
+        books.forEach { b ->
+            booksArr.put(JSONObject().apply {
+                put("id", b.id)
+                put("title", b.title)
+                put("author", b.author)
+                put("subject", b.subject)
+                put("format", b.format)
+                put("fileName", b.fileName)
+                put("sourceType", b.sourceType)
+                put("sourceRef", b.sourceRef)
+                put("totalPages", b.totalPages)
+                put("lastReadPage", b.lastReadPage)
+                put("lastOpenedAt", b.lastOpenedAt)
+            })
+        }
+        jsonRoot.put("books", booksArr)
+
+        val bmArr = JSONArray()
+        bookmarks.forEach { bm ->
+            bmArr.put(JSONObject().apply {
+                put("id", bm.id)
+                put("bookId", bm.bookId)
+                put("pageNumber", bm.pageNumber)
+                put("title", bm.title)
+                put("snippet", bm.snippet)
+                put("createdAt", bm.createdAt)
+            })
+        }
+        jsonRoot.put("bookmarks", bmArr)
+
+        val hlArr = JSONArray()
+        highlights.forEach { hl ->
+            hlArr.put(JSONObject().apply {
+                put("id", hl.id)
+                put("bookId", hl.bookId)
+                put("pageNumber", hl.pageNumber)
+                put("selectedText", hl.selectedText)
+                put("colorHex", hl.colorHex)
+                put("startOffset", hl.startOffset)
+                put("endOffset", hl.endOffset)
+                put("createdAt", hl.createdAt)
+            })
+        }
+        jsonRoot.put("highlights", hlArr)
+
+        val notesArr = JSONArray()
+        notes.forEach { n ->
+            notesArr.put(JSONObject().apply {
+                put("id", n.id)
+                put("bookId", n.bookId)
+                put("pageNumber", n.pageNumber)
+                put("highlightId", n.highlightId ?: "")
+                put("selectedText", n.selectedText)
+                put("noteText", n.noteText)
+                put("createdAt", n.createdAt)
+                put("updatedAt", n.updatedAt)
+            })
+        }
+        jsonRoot.put("notes", notesArr)
+
+        val readerPrefs = context.getSharedPreferences("ebook_reader_prefs", Context.MODE_PRIVATE)
+        jsonRoot.put("readerPreferences", JSONObject().apply {
+            put("font_size_sp", readerPrefs.getFloat("font_size_sp", 17f).toDouble())
+            put("line_height_multiplier", readerPrefs.getFloat("line_height_multiplier", 1.65f).toDouble())
+            put("theme_mode", readerPrefs.getString("theme_mode", "PAPER") ?: "PAPER")
+            put("font_family", readerPrefs.getString("font_family", "SERIF") ?: "SERIF")
+        })
 
         val pToSave = progress ?: UserProgressEntity(
             userId = userId,
@@ -594,17 +887,17 @@ class BackupManager(private val context: Context, private val database: AppDatab
             quizCompleted = words.count { it.quizCorrectCount > 0 || (it.lastQuizStatus != null && it.lastQuizStatus != "not_studied") },
             quizTotalScore = words.sumOf { it.quizCorrectCount }
         )
-        val pObj = JSONObject()
-        pObj.put("userId", pToSave.userId)
-        pObj.put("totalWords", pToSave.totalWords)
-        pObj.put("knowCount", pToSave.knowCount)
-        pObj.put("confusionCount", pToSave.confusionCount)
-        pObj.put("dontKnowCount", pToSave.dontKnowCount)
-        pObj.put("unratedCount", pToSave.unratedCount)
-        pObj.put("streakDays", pToSave.streakDays)
-        pObj.put("quizCompleted", pToSave.quizCompleted)
-        pObj.put("quizTotalScore", pToSave.quizTotalScore)
-        jsonRoot.put("progress", pObj)
+        jsonRoot.put("progress", JSONObject().apply {
+            put("userId", pToSave.userId)
+            put("totalWords", pToSave.totalWords)
+            put("knowCount", pToSave.knowCount)
+            put("confusionCount", pToSave.confusionCount)
+            put("dontKnowCount", pToSave.dontKnowCount)
+            put("unratedCount", pToSave.unratedCount)
+            put("streakDays", pToSave.streakDays)
+            put("quizCompleted", pToSave.quizCompleted)
+            put("quizTotalScore", pToSave.quizTotalScore)
+        })
 
         val archivedItems = try {
             database.archivedWordProgressDao().getAll()
@@ -613,33 +906,51 @@ class BackupManager(private val context: Context, private val database: AppDatab
         }
         val archivedArray = JSONArray()
         archivedItems.forEach { arch ->
-            val aObj = JSONObject()
-            aObj.put("id", arch.id)
-            aObj.put("originalId", arch.originalId)
-            aObj.put("word", arch.word)
-            aObj.put("normalizedWord", arch.normalizedWord)
-            aObj.put("courseId", arch.courseId)
-            aObj.put("status", arch.status)
-            aObj.put("timesReviewed", arch.timesReviewed)
-            aObj.put("lastReviewedAt", arch.lastReviewedAt)
-            aObj.put("isReported", arch.isReported)
-            aObj.put("reportReason", arch.reportReason ?: "")
-            aObj.put("lastQuizStatus", arch.lastQuizStatus ?: "not_studied")
-            aObj.put("quizCorrectCount", arch.quizCorrectCount)
-            aObj.put("quizIncorrectCount", arch.quizIncorrectCount)
-            aObj.put("archivedAt", arch.archivedAt)
-            archivedArray.put(aObj)
+            archivedArray.put(JSONObject().apply {
+                put("id", arch.id)
+                put("originalId", arch.originalId)
+                put("courseId", arch.courseId)
+                put("status", arch.status)
+                put("timesReviewed", arch.timesReviewed)
+                put("lastReviewedAt", arch.lastReviewedAt)
+                put("isReported", arch.isReported)
+                put("reportReason", arch.reportReason ?: "")
+                put("lastQuizStatus", arch.lastQuizStatus ?: "not_studied")
+                put("quizCorrectCount", arch.quizCorrectCount)
+                put("quizIncorrectCount", arch.quizIncorrectCount)
+                put("archivedAt", arch.archivedAt)
+            })
         }
         jsonRoot.put("archived_word_progress", archivedArray)
 
-        // Exam Attempts (question-Id keyed answer scripts) & Exam Enrollments
         jsonRoot.put("examAttempts", serializeExamAttemptsJsonArray())
         jsonRoot.put("examEnrollments", serializeExamEnrollmentsJsonArray())
-
-        // Preferred Settings & User Preferences Backup
+        jsonRoot.put("examQuestionFlags", serializeExamQuestionFlagsJsonObject())
+        jsonRoot.put("deletedTombstones", DeletedProgressTombstones.loadJson(context))
         jsonRoot.put("settings", buildSettingsJson())
 
-        jsonRoot.toString(2)
+        return jsonRoot.toString(2)
+    }
+
+    /**
+     * Generates the complete JSON backup string containing courses, flashcards, articles, question bank, books, and progress.
+     * Monotonically preserves existing rich data when exporting all courses so manual exports have full parity with Drive backups.
+     */
+    suspend fun generateBackupJsonString(userId: String = "1235", selectedCourseIds: Set<String>? = null): String = withContext(Dispatchers.IO) {
+        val fresh = buildUnifiedFullBackupJson(userId, selectedCourseIds)
+        if (selectedCourseIds.isNullOrEmpty()) {
+            val localFile = getJsonBackupFile()
+            val existingLocal = if (localFile.exists() && localFile.length() > 0L) {
+                runCatching { localFile.readText(Charsets.UTF_8) }.getOrNull()
+            } else null
+            if (!existingLocal.isNullOrBlank()) {
+                val tombstones = DeletedProgressTombstones.loadJson(context)
+                val existingTomb = runCatching { JSONObject(existingLocal).optJSONObject("deletedTombstones") }.getOrNull()
+                val mergedTomb = DeletedProgressTombstones.mergeJson(tombstones, existingTomb)
+                return@withContext BackupIntegrityHelper.mergeFullUnifiedBackupJson(fresh, existingLocal, mergedTomb)
+            }
+        }
+        fresh
     }
 
     /**
@@ -659,245 +970,109 @@ class BackupManager(private val context: Context, private val database: AppDatab
         }
     }
 
+    private fun hasMeaningfulUnifiedJson(jsonStr: String?): Boolean {
+        if (jsonStr.isNullOrBlank()) return false
+        return BackupIntegrityHelper.hasMeaningfulCourseProgressData(jsonStr) ||
+            BackupIntegrityHelper.hasMeaningfulQbData(
+                runCatching {
+                    val root = JSONObject(jsonStr)
+                    JSONObject().apply { put("progress", root.optJSONArray("qbProgress") ?: JSONArray()) }.toString()
+                }.getOrDefault("{}")
+            ) ||
+            BackupIntegrityHelper.hasMeaningfulArticlesData(jsonStr) ||
+            BackupIntegrityHelper.hasMeaningfulBooksData(jsonStr)
+    }
+
     /**
      * Generates or updates both JSON and CSV files on the device automatically.
-     * Writes to the public Documents/MemorizerBackup folder and also to custom SAF folder if granted.
-     * Only courses, vocabulary words, and articles belonging to selectedCourseIds are included.
+     * Monotonically merges with existing local backup and protects richer snapshots against accidental empty overwrites.
      */
     suspend fun saveBackupFiles(userId: String = "1235", selectedCourseIds: Set<String>? = null): Result<Pair<File, File>> = withContext(Dispatchers.IO) {
         try {
-            val targetCourseIds = selectedCourseIds
+            val targetCourseIds = selectedCourseIds?.takeIf { it.isNotEmpty() }
             val allCourses = database.courseDao().getAllCoursesList()
-            val courses = if (targetCourseIds != null && targetCourseIds.isNotEmpty()) {
-                allCourses.filter { it.id in targetCourseIds }
-            } else {
-                allCourses
-            }
-
+            val courses = if (targetCourseIds != null) allCourses.filter { it.id in targetCourseIds } else allCourses
             val allWords = database.vocabularyDao().getAllWordsList()
-            val words = if (targetCourseIds != null && targetCourseIds.isNotEmpty()) {
-                allWords.filter { it.courseId in targetCourseIds }
-            } else {
-                allWords
-            }
-
-            val allArticles = database.articleDao().getAllArticlesList()
-            val articles = if (targetCourseIds != null && targetCourseIds.isNotEmpty()) {
-                allArticles.filter { it.courseId == null || it.courseId in targetCourseIds }
-            } else {
-                allArticles
-            }
-
-            val questions = database.questionBankDao().getAllQuestionsList()
-            val progress = database.userProgressDao().getProgressOnce(userId)
-
+            val words = if (targetCourseIds != null) allWords.filter { it.courseId in targetCourseIds } else allWords
             val courseMap = courses.associateBy { it.id }
 
-            // 1. JSON Backup content - Full Course Hierarchy & Associated Entities
-            val jsonRoot = JSONObject()
-            jsonRoot.put("app", "Memorizer")
-            jsonRoot.put("version", "2.0")
-            jsonRoot.put("userId", userId)
-            jsonRoot.put("timestamp", System.currentTimeMillis())
-
-            // Courses Array
-            val coursesArray = JSONArray()
-            courses.forEach { c ->
-                val cObj = JSONObject()
-                cObj.put("id", c.id)
-                cObj.put("title", c.title)
-                cObj.put("description", c.description ?: "")
-                cObj.put("createdAt", c.createdAt)
-                cObj.put("columnHeadersJson", c.columnHeadersJson ?: "")
-                coursesArray.put(cObj)
-            }
-            jsonRoot.put("courses", coursesArray)
-
-            // Statistics
-            val statsObj = JSONObject()
-            statsObj.put("totalWords", words.size)
-            statsObj.put("totalCourses", courses.size)
-            statsObj.put("knowCount", words.count { it.status == "know" })
-            statsObj.put("confusionCount", words.count { it.status == "confusion" })
-            statsObj.put("dontKnowCount", words.count { it.status == "dont_know" })
-            statsObj.put("unratedCount", words.count { it.status == "unrated" })
-            jsonRoot.put("statistics", statsObj)
-
-            // User Profile & Photo serialization
-            val profilePrefs = context.getSharedPreferences("memorizer_user_profile", Context.MODE_PRIVATE)
-            val profileObj = JSONObject()
-            val displayName = profilePrefs.getString("display_name", "User #1235") ?: "User #1235"
-            val avatarUri = profilePrefs.getString("avatar_uri", null)
-            val targetExam = profilePrefs.getString("target_exam", "GRE / IELTS") ?: "GRE / IELTS"
-            val dailyGoal = profilePrefs.getInt("daily_goal", 20)
-            val bio = profilePrefs.getString("bio", "Aiming for GRE 330+ and IELTS 8.0") ?: "Aiming for GRE 330+ and IELTS 8.0"
-            profileObj.put("displayName", displayName)
-            profileObj.put("avatarUri", avatarUri ?: "")
-            profileObj.put("targetExam", targetExam)
-            profileObj.put("dailyGoal", dailyGoal)
-            profileObj.put("bio", bio)
-
-            val avatarFile = File(context.filesDir, "profile_avatar.jpg")
-            if (avatarFile.exists() && avatarFile.length() > 0) {
-                try {
-                    val bytes = avatarFile.readBytes()
-                    val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                    profileObj.put("avatarBase64", base64)
-                } catch (e: Exception) {
-                    android.util.Log.e("BackupManager", "Failed to encode avatarBase64: ${e.message}")
-                }
-            }
-            jsonRoot.put("profile", profileObj)
-
-            // Words Array with course association
-            val flaggedWordIdsArray = JSONArray()
-            val wordsArray = JSONArray()
-            words.forEach { w ->
-                val wObj = JSONObject()
-                wObj.put("id", w.id)
-                wObj.put("word", w.word)
-                wObj.put("meaning", w.meaning)
-                wObj.put("group", w.group)
-                wObj.put("synonyms", w.synonyms ?: "")
-                wObj.put("extraWord", w.extraWord ?: "")
-                wObj.put("extraMeaning", w.extraMeaning ?: "")
-                wObj.put("example", w.example ?: "")
-                wObj.put("mnemonic", w.mnemonic ?: "")
-                wObj.put("status", w.status)
-                wObj.put("courseId", w.courseId)
-                wObj.put("courseTitle", courseMap[w.courseId]?.title ?: "General Course")
-                wObj.put("customPlacesJson", w.customPlacesJson ?: "")
-                wObj.put("lastQuizStatus", w.lastQuizStatus ?: "not_studied")
-                wObj.put("quizCorrectCount", w.quizCorrectCount)
-                wObj.put("quizIncorrectCount", w.quizIncorrectCount)
-                wObj.put("timesReviewed", w.timesReviewed)
-                wObj.put("lastReviewedAt", w.lastReviewedAt)
-                wObj.put("isReported", w.isReported)
-                wObj.put("reportReason", w.reportReason ?: "")
-                if (w.isReported) {
-                    flaggedWordIdsArray.put(w.id)
-                }
-                wordsArray.put(wObj)
-            }
-            jsonRoot.put("words", wordsArray)
-            jsonRoot.put("flaggedWordIds", flaggedWordIdsArray)
-
-            // Articles Array
-            val articlesArray = JSONArray()
-            articles.forEach { a ->
-                val aObj = JSONObject()
-                aObj.put("id", a.id)
-                aObj.put("title", a.title)
-                aObj.put("content", a.content)
-                aObj.put("author", a.author)
-                aObj.put("courseId", a.courseId)
-                aObj.put("createdAt", a.createdAt)
-                aObj.put("wordCount", a.wordCount)
-                articlesArray.put(aObj)
-            }
-            jsonRoot.put("articles", articlesArray)
-
-            // Save Question Bank progress to separate dedicated file
             saveQbProgressBackupFile()
 
-            val qbArray = JSONArray()
-            questions.forEach { q ->
-                val qObj = JSONObject()
-                qObj.put("id", q.id)
-                qObj.put("question", q.question)
-                qObj.put("opt1", q.opt1)
-                qObj.put("opt2", q.opt2)
-                qObj.put("opt3", q.opt3)
-                qObj.put("opt4", q.opt4)
-                qObj.put("opt5", q.opt5)
-                qObj.put("answer", q.answer)
-                qObj.put("explanation", q.explanation ?: "")
-                qObj.put("stem", q.stem ?: "")
-                qObj.put("stemId", q.stemId ?: "")
-                qObj.put("filter1", q.filter1 ?: "")
-                qObj.put("filter2", q.filter2 ?: "")
-                qObj.put("filter3", q.filter3 ?: "")
-                qObj.put("filter1Label", q.filter1Label ?: "Course")
-                qObj.put("filter2Label", q.filter2Label ?: "Q.type")
-                qObj.put("filter3Label", q.filter3Label ?: "Session")
-                qObj.put("bankName", q.bankName)
-                qObj.put("status", q.status)
-                qObj.put("timesAnswered", q.timesAnswered)
-                qObj.put("lastAnsweredAt", q.lastAnsweredAt)
-                qbArray.put(qObj)
-            }
-            jsonRoot.put("questionBank", qbArray)
-
-            // User Progress - always serialized, fallback calculated from words
-            val pToSave = progress ?: UserProgressEntity(
-                userId = userId,
-                totalWords = words.size,
-                knowCount = words.count { it.status.equals("know", ignoreCase = true) },
-                confusionCount = words.count { it.status.equals("confusion", ignoreCase = true) },
-                dontKnowCount = words.count { it.status.equals("dont_know", ignoreCase = true) },
-                unratedCount = words.count { it.status.equals("unrated", ignoreCase = true) },
-                streakDays = 1,
-                quizCompleted = words.count { it.quizCorrectCount > 0 || (it.lastQuizStatus != null && it.lastQuizStatus != "not_studied") },
-                quizTotalScore = words.sumOf { it.quizCorrectCount }
-            )
-            val pObj = JSONObject()
-            pObj.put("userId", pToSave.userId)
-            pObj.put("totalWords", pToSave.totalWords)
-            pObj.put("knowCount", pToSave.knowCount)
-            pObj.put("confusionCount", pToSave.confusionCount)
-            pObj.put("dontKnowCount", pToSave.dontKnowCount)
-            pObj.put("unratedCount", pToSave.unratedCount)
-            pObj.put("streakDays", pToSave.streakDays)
-            pObj.put("quizCompleted", pToSave.quizCompleted)
-            pObj.put("quizTotalScore", pToSave.quizTotalScore)
-            jsonRoot.put("progress", pObj)
-
-            // Exam Attempts & Enrollments Backup
-            jsonRoot.put("examAttempts", serializeExamAttemptsJsonArray())
-            jsonRoot.put("examEnrollments", serializeExamEnrollmentsJsonArray())
-
-            // Preferred Settings & User Preferences Backup
-            jsonRoot.put("settings", buildSettingsJson())
-
-            val jsonString = jsonRoot.toString(2)
+            val freshJson = buildUnifiedFullBackupJson(userId, selectedCourseIds)
             val jsonFile = getJsonBackupFile()
-            jsonFile.writeText(jsonString)
-
-            // 2. CSV / Excel format backup content - includes courseId & courseTitle
-            val csvSb = java.lang.StringBuilder()
-            csvSb.append("id,courseId,courseTitle,group,Place1: Word,Place2: Meaning,Place3: Example,Place4: Synonyms,Place5: Extra,Place6: Mnemonic,status,isReported,reportReason\n")
-            words.forEach { w ->
-                val cTitle = courseMap[w.courseId]?.title ?: "General Course"
-                csvSb.append("\"${w.id}\",")
-                csvSb.append("\"${w.courseId}\",")
-                csvSb.append("\"${escapeCsv(cTitle)}\",")
-                csvSb.append("\"${escapeCsv(w.group)}\",")
-                csvSb.append("\"${escapeCsv(w.word)}\",")
-                csvSb.append("\"${escapeCsv(w.meaning)}\",")
-                csvSb.append("\"${escapeCsv(w.example ?: "")}\",")
-                csvSb.append("\"${escapeCsv(w.synonyms ?: "")}\",")
-                csvSb.append("\"${escapeCsv(w.extraWord ?: "")}\",")
-                csvSb.append("\"${escapeCsv(w.mnemonic ?: "")}\",")
-                csvSb.append("\"${w.status}\",")
-                csvSb.append("\"${w.isReported}\",")
-                csvSb.append("\"${escapeCsv(w.reportReason ?: "")}\"\n")
-            }
-            val csvString = csvSb.toString()
             val csvFile = getCsvBackupFile()
-            csvFile.writeText(csvString)
 
-            // If user granted permission to a custom SAF folder, write to it as well
+            val existingLocal = if (jsonFile.exists() && jsonFile.length() > 0L) {
+                runCatching { jsonFile.readText(Charsets.UTF_8) }.getOrNull()
+            } else null
+
+            // Guard against an accidental empty overwrite when richer local backup already exists
+            val jsonString = if (targetCourseIds == null && !existingLocal.isNullOrBlank()) {
+                if (!hasMeaningfulUnifiedJson(freshJson) && hasMeaningfulUnifiedJson(existingLocal)) {
+                    existingLocal
+                } else {
+                    val mergedTomb = DeletedProgressTombstones.mergeJson(
+                        DeletedProgressTombstones.loadJson(context),
+                        runCatching { JSONObject(existingLocal).optJSONObject("deletedTombstones") }.getOrNull()
+                    )
+                    BackupIntegrityHelper.mergeFullUnifiedBackupJson(freshJson, existingLocal, mergedTomb)
+                }
+            } else {
+                freshJson
+            }
+
+            jsonFile.writeText(jsonString, Charsets.UTF_8)
+
+            // 2. ID-only progress CSV (anti-piracy: never export proprietary word/meaning/example/mnemonic text)
+            val csvSb = java.lang.StringBuilder()
+            csvSb.append("id,courseId,courseTitle,status,timesReviewed,lastReviewedAt,lastQuizStatus,quizCorrectCount,quizIncorrectCount,isReported,reportReason\n")
+            words
+                .filter {
+                    (it.status.isNotBlank() && it.status != "unrated") ||
+                        it.timesReviewed > 0 ||
+                        it.quizCorrectCount > 0 ||
+                        it.quizIncorrectCount > 0 ||
+                        it.isReported
+                }
+                .forEach { w ->
+                    val cTitle = courseMap[w.courseId]?.title ?: ""
+                    csvSb.append("\"${w.id}\",")
+                    csvSb.append("\"${w.courseId}\",")
+                    csvSb.append("\"${escapeCsv(cTitle)}\",")
+                    csvSb.append("\"${w.status}\",")
+                    csvSb.append("${w.timesReviewed},")
+                    csvSb.append("${w.lastReviewedAt},")
+                    csvSb.append("\"${escapeCsv(w.lastQuizStatus ?: "not_studied")}\",")
+                    csvSb.append("${w.quizCorrectCount},")
+                    csvSb.append("${w.quizIncorrectCount},")
+                    csvSb.append("${w.isReported},")
+                    csvSb.append("\"${escapeCsv(w.reportReason ?: "")}\"\n")
+                }
+            val csvString = csvSb.toString()
+            csvFile.writeText(csvString, Charsets.UTF_8)
+
+            // If user granted permission to a custom SAF folder, write only if SAF isn't richer while local is empty
             val customTreeUriStr = getCustomTreeUri()
-            if (customTreeUriStr != null) {
+            if (customTreeUriStr != null && hasMeaningfulUnifiedJson(jsonString)) {
                 try {
                     val treeUri = Uri.parse(customTreeUriStr)
-                    writeToSafTree(treeUri, "memorizer_backup.json", "application/json", jsonString.toByteArray())
-                    writeToSafTree(treeUri, "memorizer_progress.json", "application/json", jsonString.toByteArray())
-                    writeToSafTree(treeUri, "memorizer_vocabulary.csv", "text/csv", csvString.toByteArray())
+                    val existingSaf = readTextFromSafTree(treeUri, "memorizer_backup.json")
+                        ?: readTextFromSafTree(treeUri, "memorizer_progress.json")
+                    val safJson = if (!existingSaf.isNullOrBlank()) {
+                        val mergedTomb = DeletedProgressTombstones.mergeJson(
+                            DeletedProgressTombstones.loadJson(context),
+                            runCatching { JSONObject(existingSaf).optJSONObject("deletedTombstones") }.getOrNull()
+                        )
+                        BackupIntegrityHelper.mergeFullUnifiedBackupJson(jsonString, existingSaf, mergedTomb)
+                    } else jsonString
+                    writeToSafTree(treeUri, "memorizer_backup.json", "application/json", safJson.toByteArray(Charsets.UTF_8))
+                    writeToSafTree(treeUri, "memorizer_progress.json", "application/json", safJson.toByteArray(Charsets.UTF_8))
+                    writeToSafTree(treeUri, "memorizer_vocabulary.csv", "text/csv", csvString.toByteArray(Charsets.UTF_8))
                 } catch (_: Exception) {}
             }
 
             // Update user progress timestamp
+            val progress = database.userProgressDao().getProgressOnce(userId)
             val updatedProgress = (progress ?: UserProgressEntity(userId)).copy(
                 totalWords = words.size,
                 knowCount = words.count { it.status == "know" },
@@ -918,7 +1093,7 @@ class BackupManager(private val context: Context, private val database: AppDatab
 
     /**
      * Directly backups and replaces memorizer_backup.json inside the user's linked Google Drive / SAF folder.
-     * Prevents duplicate files by overwriting in-place.
+     * Prevents duplicate files by overwriting in-place AND guards against empty/partial overwrites.
      */
     suspend fun backupDirectlyToLinkedFolder(userId: String = "1235"): Result<String> = withContext(Dispatchers.IO) {
         val treeUriStr = getCustomTreeUri()
@@ -926,42 +1101,58 @@ class BackupManager(private val context: Context, private val database: AppDatab
 
         try {
             val treeUri = Uri.parse(treeUriStr)
-            val jsonText = generateBackupJsonString(userId)
-            val jsonBytes = jsonText.toByteArray()
+            val existingSaf = readTextFromSafTree(treeUri, "memorizer_backup.json")
+                ?: readTextFromSafTree(treeUri, "memorizer_progress.json")
+            val freshJson = generateBackupJsonString(userId)
+
+            if (!hasMeaningfulUnifiedJson(freshJson) && hasMeaningfulUnifiedJson(existingSaf)) {
+                return@withContext Result.failure(
+                    Exception("Your linked folder already contains a richer backup. Restore from Drive first before backing up an empty device.")
+                )
+            }
+
+            val finalJsonText = if (!existingSaf.isNullOrBlank()) {
+                val mergedTomb = DeletedProgressTombstones.mergeJson(
+                    DeletedProgressTombstones.loadJson(context),
+                    runCatching { JSONObject(existingSaf).optJSONObject("deletedTombstones") }.getOrNull()
+                )
+                DeletedProgressTombstones.saveJson(context, mergedTomb)
+                BackupIntegrityHelper.mergeFullUnifiedBackupJson(freshJson, existingSaf, mergedTomb)
+            } else {
+                freshJson
+            }
+            val jsonBytes = finalJsonText.toByteArray(Charsets.UTF_8)
 
             writeToSafTree(treeUri, "memorizer_backup.json", "application/json", jsonBytes)
             writeToSafTree(treeUri, "memorizer_progress.json", "application/json", jsonBytes)
 
-            val targetCourseIds = getSelectedCourseIds()
             val allCourses = database.courseDao().getAllCoursesList()
-            val courses = if (targetCourseIds != null && targetCourseIds.isNotEmpty()) {
-                allCourses.filter { it.id in targetCourseIds }
-            } else {
-                allCourses
-            }
             val allWords = database.vocabularyDao().getAllWordsList()
-            val words = if (targetCourseIds != null && targetCourseIds.isNotEmpty()) {
-                allWords.filter { it.courseId in targetCourseIds }
-            } else {
-                allWords
-            }
-            val courseMap = courses.associateBy { it.id }
+            val courseMap = allCourses.associateBy { it.id }
             val csvSb = java.lang.StringBuilder()
-            csvSb.append("id,courseId,courseTitle,group,Place1: Word,Place2: Meaning,Place3: Example,Place4: Synonyms,Place5: Extra,Place6: Mnemonic,status,isReported,reportReason\n")
-            words.forEach { w ->
-                val cTitle = courseMap[w.courseId]?.title ?: "General Course"
-                csvSb.append("\"${w.id}\",\"${w.courseId}\",\"${escapeCsv(cTitle)}\",\"${escapeCsv(w.group)}\",\"${escapeCsv(w.word)}\",\"${escapeCsv(w.meaning)}\",\"${escapeCsv(w.example ?: "")}\",\"${escapeCsv(w.synonyms ?: "")}\",\"${escapeCsv(w.extraWord ?: "")}\",\"${escapeCsv(w.mnemonic ?: "")}\",\"${w.status}\",\"${w.isReported}\",\"${escapeCsv(w.reportReason ?: "")}\"\n")
-            }
-            writeToSafTree(treeUri, "memorizer_vocabulary.csv", "text/csv", csvSb.toString().toByteArray())
+            csvSb.append("id,courseId,courseTitle,status,timesReviewed,lastReviewedAt,lastQuizStatus,quizCorrectCount,quizIncorrectCount,isReported,reportReason\n")
+            allWords
+                .filter {
+                    (it.status.isNotBlank() && it.status != "unrated") ||
+                        it.timesReviewed > 0 ||
+                        it.quizCorrectCount > 0 ||
+                        it.quizIncorrectCount > 0 ||
+                        it.isReported
+                }
+                .forEach { w ->
+                    val cTitle = courseMap[w.courseId]?.title ?: ""
+                    csvSb.append("\"${w.id}\",\"${w.courseId}\",\"${escapeCsv(cTitle)}\",\"${w.status}\",${w.timesReviewed},${w.lastReviewedAt},\"${escapeCsv(w.lastQuizStatus ?: "not_studied")}\",${w.quizCorrectCount},${w.quizIncorrectCount},${w.isReported},\"${escapeCsv(w.reportReason ?: "")}\"\n")
+                }
+            writeToSafTree(treeUri, "memorizer_vocabulary.csv", "text/csv", csvSb.toString().toByteArray(Charsets.UTF_8))
 
             // Update timestamp
             val progress = database.userProgressDao().getProgressOnce(userId)
             val updatedProgress = (progress ?: UserProgressEntity(userId)).copy(
-                totalWords = words.size,
-                knowCount = words.count { it.status == "know" },
-                confusionCount = words.count { it.status == "confusion" },
-                dontKnowCount = words.count { it.status == "dont_know" },
-                unratedCount = words.count { it.status == "unrated" },
+                totalWords = allWords.size,
+                knowCount = allWords.count { it.status == "know" },
+                confusionCount = allWords.count { it.status == "confusion" },
+                dontKnowCount = allWords.count { it.status == "dont_know" },
+                unratedCount = allWords.count { it.status == "unrated" },
                 lastBackupTimestamp = System.currentTimeMillis()
             )
             database.userProgressDao().insertOrUpdate(updatedProgress)
@@ -969,6 +1160,44 @@ class BackupManager(private val context: Context, private val database: AppDatab
             Result.success("Backup overwritten in-place in your linked Drive folder (memorizer_backup.json, memorizer_progress.json, memorizer_vocabulary.csv)!")
         } catch (e: Exception) {
             Result.failure(Exception("Failed to save to Drive folder: ${e.message}", e))
+        }
+    }
+
+    private fun readTextFromSafTree(treeUri: Uri, targetFileName: String): String? {
+        return try {
+            val parentDocId = try {
+                if (DocumentsContract.isDocumentUri(context, treeUri)) {
+                    DocumentsContract.getDocumentId(treeUri)
+                } else {
+                    DocumentsContract.getTreeDocumentId(treeUri)
+                }
+            } catch (_: Exception) {
+                DocumentsContract.getTreeDocumentId(treeUri)
+            }
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            var foundUri: Uri? = null
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                if (idIdx >= 0 && nameIdx >= 0) {
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(nameIdx) ?: ""
+                        if (isTargetFileMatch(name, targetFileName)) {
+                            foundUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idIdx))
+                            break
+                        }
+                    }
+                }
+            }
+            foundUri?.let { uri ->
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -1216,19 +1445,36 @@ class BackupManager(private val context: Context, private val database: AppDatab
      */
     suspend fun restoreFromFileContent(content: String, isJson: Boolean, userId: String = "1235"): Result<Int> = withContext(Dispatchers.IO) {
         try {
-            val existingFlaggedMap = try {
-                database.vocabularyDao().getAllWordsList().filter { it.isReported }.associate { it.id to (it.reportReason ?: "") }
+            val existingDbCoursesById = try {
+                database.courseDao().getAllCoursesList().associateBy { it.id }
             } catch (_: Exception) {
-                emptyMap<String, String>()
+                emptyMap()
             }
+            val existingDbWordsById = try {
+                database.vocabularyDao().getAllWordsList().associateBy { it.id }
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            val existingDbQuestionsById = try {
+                database.questionBankDao().getAllQuestionsList().associateBy { it.id }
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            val existingFlaggedMap = existingDbWordsById.values
+                .filter { it.isReported }
+                .associate { it.id to (it.reportReason ?: "") }
 
             val coursesToInsert = mutableListOf<CourseEntity>()
             val wordsToInsert = mutableListOf<VocabularyWordEntity>()
             val articlesToInsert = mutableListOf<ArticleEntity>()
+            val articleBookGroupsToInsert = mutableListOf<ArticleBookGroupEntity>()
+            val deletedArticlesToInsert = mutableListOf<DeletedArticleTitleEntity>()
             val questionsToInsert = mutableListOf<QuestionBankEntity>()
+            val qbProgressRecordsFromBackup = linkedMapOf<String, com.example.data.model.QbProgressRecord>()
             val archivedToInsert = mutableListOf<ArchivedWordProgressEntity>()
             val examAttemptsFromBackup = mutableListOf<ExamAttemptEntity>()
             val enrolledExamCourseIdsFromBackup = mutableSetOf<String>()
+            var extraRestoredCount = 0
 
             val trimmed = content.trim()
             if (isJson || trimmed.startsWith("{") || trimmed.startsWith("[")) {
@@ -1238,6 +1484,15 @@ class BackupManager(private val context: Context, private val database: AppDatab
                     // Check if this is a Question Bank progress-only backup
                     if (root.optString("type") == "qb_progress_backup" || (root.has("progress") && !root.has("courses") && !root.has("words"))) {
                         return@withContext restoreQbProgressFromJsonString(trimmed)
+                    }
+
+                    // Merge tombstones metadata if present in backup
+                    root.optJSONObject("deletedTombstones")?.let { remoteTomb ->
+                        val mergedTomb = DeletedProgressTombstones.mergeJson(
+                            DeletedProgressTombstones.loadJson(context),
+                            remoteTomb
+                        )
+                        DeletedProgressTombstones.saveJson(context, mergedTomb)
                     }
 
                     val backupFlaggedIds = mutableSetOf<String>()
@@ -1290,11 +1545,12 @@ class BackupManager(private val context: Context, private val database: AppDatab
                         applySettingsFromJson(settingsObj)
                     }
 
-                    // Helper lambdas to parse a word JSON object:
+                    // Helper lambdas to parse a word JSON object (hydrating from existing DB when legacy backup only stored IDs):
                     fun parseWordObj(wObj: JSONObject, fallbackCourseId: String, fallbackCourseTitle: String) {
                         val wId = findStr(wObj, "id", "wordId", "word_id").ifEmpty {
                             "word_${System.currentTimeMillis()}_${wordsToInsert.size}"
                         }
+                        val existingDbWord = existingDbWordsById[wId]
                         var word = findStr(wObj, "word", "Word", "place1", "Place1", "Place 1", "Place1: Word", "Place 1: Word", "term", "Term", "vocabulary", "Vocabulary", "name")
                         if (word.isBlank()) {
                             val keys = wObj.keys()
@@ -1320,27 +1576,50 @@ class BackupManager(private val context: Context, private val database: AppDatab
                             }
                         }
 
+                        val rawGrp = findStr(wObj, "group", "Group", "grp", "category", "Category", "groupNumber", "group_number")
+                        val wordCourseId = findStr(wObj, "courseId", "course_id", "courseID", "course", "CourseId").ifEmpty {
+                            existingDbWord?.courseId?.ifBlank { null } ?: fallbackCourseId
+                        }
+                        val existingDbCourseForWord = existingDbCoursesById[wordCourseId]
+                        val wordCourseTitle = BackupIntegrityHelper.pickBestCourseTitle(
+                            primary = findStr(wObj, "courseTitle", "course_title", "courseName", "course_name", "Course").ifEmpty { fallbackCourseTitle },
+                            secondary = existingDbCourseForWord?.title,
+                            fallback = "Restored Course"
+                        )
+
+                        if (word.isBlank() && existingDbWord != null && existingDbWord.word.isNotBlank()) {
+                            word = existingDbWord.word
+                            if (meaning.isBlank()) meaning = existingDbWord.meaning
+                        }
+
+                        val isFlagged = wObj.optBoolean("isReported", false) ||
+                            wObj.optBoolean("isFlagged", false) ||
+                            wObj.optString("isReported", "").equals("true", ignoreCase = true) ||
+                            backupFlaggedIds.contains(wId) ||
+                            existingFlaggedMap.containsKey(wId) ||
+                            (existingDbWord?.isReported == true)
+                        val flagReason = findStr(wObj, "reportReason", "report_reason", "flagReason").ifEmpty {
+                            existingFlaggedMap[wId] ?: existingDbWord?.reportReason
+                        }
+                        val wStatus = findStr(wObj, "status", "Status", "rating", "Rating").ifEmpty { "unrated" }
+                        val wTimesReviewed = findIntVal(wObj, 0, "timesReviewed", "times_reviewed")
+                        val wLastReviewedAt = if (wObj.has("lastReviewedAt")) wObj.optLong("lastReviewedAt") else System.currentTimeMillis()
+                        val wLastQuizStatus = findStr(wObj, "lastQuizStatus", "last_quiz_status", "quizStatus").ifEmpty { "not_studied" }
+                        val wQuizCorrect = findIntVal(wObj, 0, "quizCorrectCount", "quiz_correct_count", "correctCount", "correct")
+                        val wQuizIncorrect = findIntVal(wObj, 0, "quizIncorrectCount", "quiz_incorrect_count", "incorrectCount", "incorrect")
+
                         if (word.isNotBlank()) {
-                            val rawGrp = findStr(wObj, "group", "Group", "grp", "category", "Category", "groupNumber", "group_number")
-                            val wordGroup = if (rawGrp.isNotBlank()) rawGrp else "1"
-                            val wordCourseId = findStr(wObj, "courseId", "course_id", "courseID", "course", "CourseId").ifEmpty {
-                                fallbackCourseId
-                            }
-                            val wordCourseTitle = findStr(wObj, "courseTitle", "course_title", "courseName", "course_name", "Course").ifEmpty {
-                                fallbackCourseTitle
-                            }
-
+                            val wordGroup = if (rawGrp.isNotBlank()) rawGrp else existingDbWord?.group?.ifBlank { null } ?: "1"
                             if (wordCourseId.isNotBlank() && coursesToInsert.none { it.id == wordCourseId }) {
-                                coursesToInsert.add(CourseEntity(id = wordCourseId, title = wordCourseTitle.ifEmpty { "Restored Course" }))
-                            }
-
-                            val isFlagged = wObj.optBoolean("isReported", false) ||
-                                    wObj.optBoolean("isFlagged", false) ||
-                                    wObj.optString("isReported", "").equals("true", ignoreCase = true) ||
-                                    backupFlaggedIds.contains(wId) ||
-                                    existingFlaggedMap.containsKey(wId)
-                            val flagReason = findStr(wObj, "reportReason", "report_reason", "flagReason").ifEmpty {
-                                existingFlaggedMap[wId]
+                                coursesToInsert.add(
+                                    CourseEntity(
+                                        id = wordCourseId,
+                                        title = wordCourseTitle,
+                                        description = existingDbCourseForWord?.description,
+                                        createdAt = existingDbCourseForWord?.createdAt ?: System.currentTimeMillis(),
+                                        columnHeadersJson = existingDbCourseForWord?.columnHeadersJson
+                                    )
+                                )
                             }
 
                             wordsToInsert.add(
@@ -1349,21 +1628,42 @@ class BackupManager(private val context: Context, private val database: AppDatab
                                     word = word,
                                     meaning = meaning,
                                     group = wordGroup,
-                                    synonyms = findStr(wObj, "synonyms", "Synonyms", "synonym", "Synonym", "place4", "Place4", "Place 4").ifEmpty { null },
-                                    extraWord = findStr(wObj, "extraWord", "ExtraWord", "extra", "Extra", "forms", "Forms", "place5", "Place5", "Place 5").ifEmpty { null },
-                                    extraMeaning = findStr(wObj, "extraMeaning", "ExtraMeaning").ifEmpty { null },
-                                    example = findStr(wObj, "example", "Example", "place3", "Place3", "Place 3", "sentence", "Sentence").ifEmpty { null },
-                                    mnemonic = findStr(wObj, "mnemonic", "Mnemonic", "notes", "Notes", "hint", "Hint", "place6", "Place6", "Place 6").ifEmpty { null },
-                                    status = findStr(wObj, "status", "Status", "rating", "Rating").ifEmpty { "unrated" },
+                                    synonyms = findStr(wObj, "synonyms", "Synonyms", "synonym", "Synonym", "place4", "Place4", "Place 4").ifEmpty { existingDbWord?.synonyms ?: "" }.ifEmpty { null },
+                                    extraWord = findStr(wObj, "extraWord", "ExtraWord", "extra", "Extra", "forms", "Forms", "place5", "Place5", "Place 5").ifEmpty { existingDbWord?.extraWord ?: "" }.ifEmpty { null },
+                                    extraMeaning = findStr(wObj, "extraMeaning", "ExtraMeaning").ifEmpty { existingDbWord?.extraMeaning ?: "" }.ifEmpty { null },
+                                    example = findStr(wObj, "example", "Example", "place3", "Place3", "Place 3", "sentence", "Sentence").ifEmpty { existingDbWord?.example ?: "" }.ifEmpty { null },
+                                    mnemonic = findStr(wObj, "mnemonic", "Mnemonic", "notes", "Notes", "hint", "Hint", "place6", "Place6", "Place 6").ifEmpty { existingDbWord?.mnemonic ?: "" }.ifEmpty { null },
+                                    status = wStatus,
                                     courseId = wordCourseId,
-                                    customPlacesJson = findStr(wObj, "customPlacesJson", "placesJson").ifEmpty { null },
-                                    timesReviewed = findIntVal(wObj, 0, "timesReviewed", "times_reviewed"),
-                                    lastReviewedAt = if (wObj.has("lastReviewedAt")) wObj.optLong("lastReviewedAt") else System.currentTimeMillis(),
-                                    lastQuizStatus = findStr(wObj, "lastQuizStatus", "last_quiz_status", "quizStatus").ifEmpty { "not_studied" },
-                                    quizCorrectCount = findIntVal(wObj, 0, "quizCorrectCount", "quiz_correct_count", "correctCount", "correct"),
-                                    quizIncorrectCount = findIntVal(wObj, 0, "quizIncorrectCount", "quiz_incorrect_count", "incorrectCount", "incorrect"),
+                                    customPlacesJson = findStr(wObj, "customPlacesJson", "placesJson").ifEmpty { existingDbWord?.customPlacesJson ?: "" }.ifEmpty { null },
+                                    timesReviewed = wTimesReviewed,
+                                    lastReviewedAt = wLastReviewedAt,
+                                    lastQuizStatus = wLastQuizStatus,
+                                    quizCorrectCount = wQuizCorrect,
+                                    quizIncorrectCount = wQuizIncorrect,
                                     isReported = isFlagged,
                                     reportReason = flagReason?.ifBlank { null }
+                                )
+                            )
+                        } else if (wId.isNotBlank() && (wStatus != "unrated" || wTimesReviewed > 0 || wQuizCorrect > 0 || wQuizIncorrect > 0 || isFlagged)) {
+                            // Legacy "2.1-id-only" backup where course words are not downloaded yet:
+                            // preserve progress in archived_word_progress so re-adding the course applies it by originalId
+                            archivedToInsert.add(
+                                ArchivedWordProgressEntity(
+                                    id = "${wordCourseId}_$wId",
+                                    originalId = wId,
+                                    word = "",
+                                    normalizedWord = "",
+                                    courseId = wordCourseId,
+                                    status = wStatus,
+                                    timesReviewed = wTimesReviewed,
+                                    lastReviewedAt = wLastReviewedAt,
+                                    isReported = isFlagged,
+                                    reportReason = flagReason?.ifBlank { null },
+                                    lastQuizStatus = wLastQuizStatus,
+                                    quizCorrectCount = wQuizCorrect,
+                                    quizIncorrectCount = wQuizIncorrect,
+                                    archivedAt = System.currentTimeMillis()
                                 )
                             )
                         }
@@ -1375,10 +1675,16 @@ class BackupManager(private val context: Context, private val database: AppDatab
                         for (i in 0 until cArr.length()) {
                             val cObj = cArr.getJSONObject(i)
                             val cId = findStr(cObj, "id", "courseId", "course_id").ifEmpty { "course_${System.currentTimeMillis()}_$i" }
-                            val cTitle = findStr(cObj, "title", "name", "courseTitle", "courseName").ifEmpty { "Course ${i + 1}" }
-                            val cDesc = findStr(cObj, "description", "desc").ifEmpty { null }
-                            val cCreated = if (cObj.has("createdAt")) cObj.optLong("createdAt") else System.currentTimeMillis()
-                            val cHeaders = findStr(cObj, "columnHeadersJson", "headers").ifEmpty { null }
+                            val existingDbCourse = existingDbCoursesById[cId]
+                            val rawTitle = findStr(cObj, "title", "name", "courseTitle", "courseName")
+                            val cTitle = BackupIntegrityHelper.pickBestCourseTitle(
+                                primary = rawTitle,
+                                secondary = existingDbCourse?.title,
+                                fallback = "Course ${i + 1}"
+                            )
+                            val cDesc = findStr(cObj, "description", "desc").ifEmpty { existingDbCourse?.description ?: "" }.ifEmpty { null }
+                            val cCreated = if (cObj.has("createdAt") && cObj.optLong("createdAt", 0L) > 0L) cObj.optLong("createdAt") else existingDbCourse?.createdAt ?: System.currentTimeMillis()
+                            val cHeaders = findStr(cObj, "columnHeadersJson", "headers").ifEmpty { existingDbCourse?.columnHeadersJson ?: "" }.ifEmpty { null }
 
                             if (coursesToInsert.none { it.id == cId }) {
                                 coursesToInsert.add(
@@ -1437,7 +1743,7 @@ class BackupManager(private val context: Context, private val database: AppDatab
                         }
                     }
 
-                    // 3. Root-level Articles
+                    // 3. Root-level Articles & Book Groups & Deleted Article Tombstones
                     val aArr = root.optJSONArray("articles")
                     if (aArr != null) {
                         for (i in 0 until aArr.length()) {
@@ -1456,14 +1762,53 @@ class BackupManager(private val context: Context, private val database: AppDatab
                                         author = findStr(aObj, "author").ifEmpty { "Unknown Author" },
                                         courseId = aCourseId,
                                         createdAt = if (aObj.has("createdAt")) aObj.optLong("createdAt") else System.currentTimeMillis(),
-                                        wordCount = findIntVal(aObj, aContent.split("\\s+".toRegex()).size, "wordCount")
+                                        wordCount = findIntVal(aObj, aContent.split("\\s+".toRegex()).size, "wordCount"),
+                                        sourceUrl = findStr(aObj, "sourceUrl", "source_url"),
+                                        websiteName = findStr(aObj, "websiteName", "website_name"),
+                                        publishedDate = findStr(aObj, "publishedDate", "published_date"),
+                                        faviconUrl = findStr(aObj, "faviconUrl", "favicon_url"),
+                                        coverImageUrl = findStr(aObj, "coverImageUrl", "cover_image_url")
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    root.optJSONArray("articleBookGroups")?.let { grpArr ->
+                        for (i in 0 until grpArr.length()) {
+                            val gObj = grpArr.optJSONObject(i) ?: continue
+                            val gId = gObj.optString("id", "").trim()
+                            val gTitle = gObj.optString("title", "").trim()
+                            if (gId.isNotBlank() && gTitle.isNotBlank()) {
+                                articleBookGroupsToInsert.add(
+                                    ArticleBookGroupEntity(
+                                        id = gId,
+                                        title = gTitle,
+                                        subtitle = gObj.optString("subtitle", ""),
+                                        articleIdsJson = gObj.optString("articleIdsJson", "[]"),
+                                        createdAt = gObj.optLong("createdAt", System.currentTimeMillis()),
+                                        updatedAt = gObj.optLong("updatedAt", System.currentTimeMillis())
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    root.optJSONArray("deletedArticleTitles")?.let { delArr ->
+                        for (i in 0 until delArr.length()) {
+                            val dObj = delArr.optJSONObject(i) ?: continue
+                            val norm = dObj.optString("normalizedTitle", "").trim().lowercase()
+                            if (norm.isNotBlank()) {
+                                deletedArticlesToInsert.add(
+                                    DeletedArticleTitleEntity(
+                                        normalizedTitle = norm,
+                                        originalTitle = dObj.optString("originalTitle", norm),
+                                        deletedAt = dObj.optLong("deletedAt", System.currentTimeMillis())
                                     )
                                 )
                             }
                         }
                     }
 
-                    // 5. Root-level Question Bank
+                    // 5. Root-level Question Bank + QB Progress
                     val qArr = root.optJSONArray("questionBank")
                         ?: root.optJSONArray("question_bank")
                         ?: root.optJSONArray("questions")
@@ -1515,17 +1860,26 @@ class BackupManager(private val context: Context, private val database: AppDatab
                             }
                         }
                     }
+                    root.optJSONArray("qbProgress")?.let { qbpArr ->
+                        val parsedMap = parseQbProgressJsonToMap(
+                            JSONObject().apply { put("progress", qbpArr) }.toString()
+                        )
+                        qbProgressRecordsFromBackup.putAll(parsedMap)
+                    }
 
                     // 5.1 Archived Word Progress
                     val archArr = root.optJSONArray("archived_word_progress")
                     if (archArr != null) {
                         for (i in 0 until archArr.length()) {
                             val aObj = archArr.optJSONObject(i) ?: continue
-                            val word = aObj.optString("word", "").trim()
-                            if (word.isBlank()) continue
-                            val origId = aObj.optString("originalId", "arch_${System.currentTimeMillis()}_$i")
+                            val rawOrigId = aObj.optString("originalId", "").trim()
+                            val origId = rawOrigId.ifEmpty { "arch_${System.currentTimeMillis()}_$i" }
+                            val word = aObj.optString("word", "").trim().ifEmpty { existingDbWordsById[origId]?.word ?: "" }
+                            if (word.isBlank() && rawOrigId.isBlank()) continue
                             val courseId = aObj.optString("courseId", "course_default")
-                            val id = aObj.optString("id", "${courseId}_${word.lowercase().trim()}")
+                            val id = aObj.optString("id", "").trim().ifEmpty {
+                                if (word.isNotBlank()) "${courseId}_${word.lowercase().trim()}" else "${courseId}_$origId"
+                            }
                             val rawReason = aObj.optString("reportReason", "").trim()
                             archivedToInsert.add(
                                 ArchivedWordProgressEntity(
@@ -1566,6 +1920,119 @@ class BackupManager(private val context: Context, private val database: AppDatab
                             val cId = obj.optString("id", "").trim()
                             if (cId.isNotBlank() && obj.optBoolean("isEnrolled", true)) {
                                 enrolledExamCourseIdsFromBackup.add(cId)
+                            }
+                        }
+                    }
+                    // Restore personal exam question flag tags from Drive/local backup
+                    root.optJSONObject("examQuestionFlags")?.let { flagsObj ->
+                        applyExamQuestionFlagsFromJson(flagsObj)
+                    }
+
+                    // 5.3 Books, Bookmarks, Highlights, Notes & Reader Preferences (when present in unified backup)
+                    root.optJSONObject("readerPreferences")?.let { prefObj ->
+                        val rPrefs = context.getSharedPreferences("ebook_reader_prefs", Context.MODE_PRIVATE)
+                        val ed = rPrefs.edit()
+                        if (prefObj.has("font_size_sp")) ed.putFloat("font_size_sp", prefObj.optDouble("font_size_sp", 17.0).toFloat())
+                        if (prefObj.has("line_height_multiplier")) ed.putFloat("line_height_multiplier", prefObj.optDouble("line_height_multiplier", 1.65).toFloat())
+                        if (prefObj.has("theme_mode")) ed.putString("theme_mode", prefObj.optString("theme_mode", "PAPER"))
+                        if (prefObj.has("font_family")) ed.putString("font_family", prefObj.optString("font_family", "SERIF"))
+                        ed.apply()
+                    }
+                    if (root.has("books") || root.has("bookmarks") || root.has("highlights") || root.has("notes")) {
+                        val localBooks = runCatching { database.bookDao().getAllBooksList() }.getOrDefault(emptyList())
+                        val bById = localBooks.associateBy { it.id }
+                        val bBySourceRef = localBooks.filter { it.sourceRef.isNotBlank() }.associateBy { it.sourceRef }
+                        val bByFileName = localBooks.filter { it.fileName.isNotBlank() }.associateBy { it.fileName.trim().lowercase() }
+                        val bByTitle = localBooks.filter { it.title.isNotBlank() }.associateBy { it.title.trim().lowercase() }
+                        val bookIdRemap = mutableMapOf<String, String>()
+
+                        root.optJSONArray("books")?.let { bArr ->
+                            for (i in 0 until bArr.length()) {
+                                val bObj = bArr.optJSONObject(i) ?: continue
+                                val backupId = bObj.optString("id", "")
+                                val sourceRef = bObj.optString("sourceRef", "")
+                                val fileName = bObj.optString("fileName", "").trim().lowercase()
+                                val title = bObj.optString("title", "").trim().lowercase()
+                                val matched = bById[backupId]
+                                    ?: (if (sourceRef.isNotBlank()) bBySourceRef[sourceRef] else null)
+                                    ?: (if (fileName.isNotBlank()) bByFileName[fileName] else null)
+                                    ?: (if (title.isNotBlank()) bByTitle[title] else null)
+                                if (matched != null) {
+                                    if (backupId.isNotBlank()) bookIdRemap[backupId] = matched.id
+                                    val lastReadPage = bObj.optInt("lastReadPage", 1)
+                                    val lastOpenedAt = bObj.optLong("lastOpenedAt", System.currentTimeMillis())
+                                    if (lastReadPage > matched.lastReadPage) {
+                                        database.bookDao().updateReadingProgress(matched.id, lastReadPage, lastOpenedAt)
+                                        extraRestoredCount++
+                                    }
+                                }
+                            }
+                        }
+                        root.optJSONArray("bookmarks")?.let { bmArr ->
+                            for (i in 0 until bmArr.length()) {
+                                val obj = bmArr.optJSONObject(i) ?: continue
+                                val rawBookId = obj.optString("bookId", "")
+                                val targetBookId = bookIdRemap[rawBookId] ?: if (bById.containsKey(rawBookId)) rawBookId else null
+                                if (targetBookId != null) {
+                                    val id = obj.optString("id", "").ifBlank { "bm_${targetBookId}_${obj.optInt("pageNumber", 1)}" }
+                                    database.bookDao().insertBookmark(
+                                        BookBookmarkEntity(
+                                            id = id,
+                                            bookId = targetBookId,
+                                            pageNumber = obj.optInt("pageNumber", 1),
+                                            title = obj.optString("title", ""),
+                                            snippet = obj.optString("snippet", ""),
+                                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                                        )
+                                    )
+                                    extraRestoredCount++
+                                }
+                            }
+                        }
+                        root.optJSONArray("highlights")?.let { hlArr ->
+                            for (i in 0 until hlArr.length()) {
+                                val obj = hlArr.optJSONObject(i) ?: continue
+                                val rawBookId = obj.optString("bookId", "")
+                                val targetBookId = bookIdRemap[rawBookId] ?: if (bById.containsKey(rawBookId)) rawBookId else null
+                                if (targetBookId != null) {
+                                    val id = obj.optString("id", "").ifBlank { "hl_${System.currentTimeMillis()}_$i" }
+                                    database.bookDao().insertHighlight(
+                                        BookHighlightEntity(
+                                            id = id,
+                                            bookId = targetBookId,
+                                            pageNumber = obj.optInt("pageNumber", 1),
+                                            selectedText = obj.optString("selectedText", ""),
+                                            colorHex = obj.optString("colorHex", "#FDE047"),
+                                            startOffset = obj.optInt("startOffset", 0),
+                                            endOffset = obj.optInt("endOffset", 0),
+                                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                                        )
+                                    )
+                                    extraRestoredCount++
+                                }
+                            }
+                        }
+                        root.optJSONArray("notes")?.let { notesArr ->
+                            for (i in 0 until notesArr.length()) {
+                                val obj = notesArr.optJSONObject(i) ?: continue
+                                val rawBookId = obj.optString("bookId", "")
+                                val targetBookId = bookIdRemap[rawBookId] ?: if (bById.containsKey(rawBookId)) rawBookId else null
+                                if (targetBookId != null) {
+                                    val id = obj.optString("id", "").ifBlank { "note_${System.currentTimeMillis()}_$i" }
+                                    database.bookDao().insertNote(
+                                        BookNoteEntity(
+                                            id = id,
+                                            bookId = targetBookId,
+                                            pageNumber = obj.optInt("pageNumber", 1),
+                                            highlightId = obj.optString("highlightId", "").takeIf { it.isNotBlank() },
+                                            selectedText = obj.optString("selectedText", ""),
+                                            noteText = obj.optString("noteText", ""),
+                                            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                                            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                                        )
+                                    )
+                                    extraRestoredCount++
+                                }
                             }
                         }
                     }
@@ -1625,7 +2092,11 @@ class BackupManager(private val context: Context, private val database: AppDatab
                         val item = rootArr.optJSONObject(i) ?: continue
                         if (item.has("title") || item.has("courseTitle") || item.has("name")) {
                             val cId = findStr(item, "id", "courseId").ifEmpty { "course_${System.currentTimeMillis()}_$i" }
-                            val cTitle = findStr(item, "title", "courseTitle", "name").ifEmpty { "Course ${i + 1}" }
+                            val cTitle = BackupIntegrityHelper.pickBestCourseTitle(
+                                primary = findStr(item, "title", "courseTitle", "name"),
+                                secondary = existingDbCoursesById[cId]?.title,
+                                fallback = "Course ${i + 1}"
+                            )
                             if (coursesToInsert.none { it.id == cId }) {
                                 coursesToInsert.add(CourseEntity(id = cId, title = cTitle))
                             }
@@ -1654,8 +2125,13 @@ class BackupManager(private val context: Context, private val database: AppDatab
                             val meaning = findStr(item, "meaning", "Meaning", "place2", "Place2")
                             val cId = findStr(item, "courseId", "course_id").ifEmpty { "course_restored_1" }
                             if (word.isNotBlank()) {
+                                val resolvedTitle = BackupIntegrityHelper.pickBestCourseTitle(
+                                    primary = findStr(item, "courseTitle"),
+                                    secondary = existingDbCoursesById[cId]?.title,
+                                    fallback = "Restored Course"
+                                )
                                 if (coursesToInsert.none { it.id == cId }) {
-                                    coursesToInsert.add(CourseEntity(id = cId, title = findStr(item, "courseTitle").ifEmpty { "Restored Course" }))
+                                    coursesToInsert.add(CourseEntity(id = cId, title = resolvedTitle))
                                 }
                                 wordsToInsert.add(
                                     VocabularyWordEntity(
@@ -1676,7 +2152,8 @@ class BackupManager(private val context: Context, private val database: AppDatab
                         wordsToInsert.addAll(rawWords)
                         val distinctCIds = rawWords.map { it.courseId }.distinct()
                         distinctCIds.forEach { cId ->
-                            coursesToInsert.add(CourseEntity(id = cId, title = "Course $cId"))
+                            val title = existingDbCoursesById[cId]?.title?.takeIf { it.isNotBlank() } ?: "Course $cId"
+                            coursesToInsert.add(CourseEntity(id = cId, title = title))
                         }
                     }
                 }
@@ -1698,11 +2175,12 @@ class BackupManager(private val context: Context, private val database: AppDatab
                             val parts = FileParsers.extractHeaders(lines[i])
                             if (cIdIdx in parts.indices && parts[cIdIdx].isNotBlank()) {
                                 val cId = parts[cIdIdx].trim()
-                                val cTitle = if (cTitleIdx != -1 && cTitleIdx in parts.indices && parts[cTitleIdx].isNotBlank()) {
-                                    parts[cTitleIdx].trim()
-                                } else {
-                                    "Course $cId"
-                                }
+                                val csvTitle = if (cTitleIdx != -1 && cTitleIdx in parts.indices) parts[cTitleIdx].trim() else ""
+                                val cTitle = BackupIntegrityHelper.pickBestCourseTitle(
+                                    primary = csvTitle,
+                                    secondary = existingDbCoursesById[cId]?.title,
+                                    fallback = "Course $cId"
+                                )
                                 courseMap[cId] = cTitle
                             }
                         }
@@ -1715,7 +2193,8 @@ class BackupManager(private val context: Context, private val database: AppDatab
                 // Ensure every word has a matching course
                 wordsToInsert.map { it.courseId }.distinct().forEach { cId ->
                     if (coursesToInsert.none { it.id == cId }) {
-                        coursesToInsert.add(CourseEntity(id = cId, title = "Course $cId"))
+                        val title = existingDbCoursesById[cId]?.title?.takeIf { it.isNotBlank() } ?: "Course $cId"
+                        coursesToInsert.add(CourseEntity(id = cId, title = title))
                     }
                 }
             }
@@ -1735,27 +2214,16 @@ class BackupManager(private val context: Context, private val database: AppDatab
 
             // =========================================================================
             // INTELLIGENT DEDUPLICATION & PROGRESS MERGING
-            // Requirement:
-            // 1. If course name appears multiple times in restore file, keep ONLY ONCE.
-            // 2. The course with HIGHER progress record is kept as winner.
-            // 3. No course should ever appear twice in the app.
-            // 4. Intelligent progress preservation: words and progress from duplicate courses
-            //    are merged safely into the winner course so no data or progress is lost.
             // =========================================================================
 
             fun calculateWordProgressScore(w: VocabularyWordEntity): Int {
-                var score = when (w.status.lowercase().trim()) {
-                    "know" -> 100
-                    "almost_learned" -> 75
-                    "confusion" -> 50
-                    "dont_know" -> 25
-                    else -> 0
-                }
-                score += w.timesReviewed * 10
-                score += w.quizCorrectCount * 15
-                if (w.lastQuizStatus.equals("correct", ignoreCase = true)) score += 10
-                else if (w.lastQuizStatus.equals("incorrect", ignoreCase = true)) score += 5
-                return score
+                return BackupIntegrityHelper.wordProgressScore(
+                    status = w.status,
+                    timesReviewed = w.timesReviewed,
+                    quizCorrectCount = w.quizCorrectCount,
+                    quizIncorrectCount = w.quizIncorrectCount,
+                    lastQuizStatus = w.lastQuizStatus
+                )
             }
 
             fun calculateCourseProgressScore(words: List<VocabularyWordEntity>): Int {
@@ -1769,18 +2237,22 @@ class BackupManager(private val context: Context, private val database: AppDatab
                 return score
             }
 
-            // Step 1: Deduplicate courses inside the incoming restore data by course title
+            // Step 1: Deduplicate courses inside the incoming restore data by course ID / non-placeholder title
             val rawWordsByCourse = wordsToInsert.groupBy { it.courseId }
-            val coursesGroupedByTitle = coursesToInsert.groupBy { it.title.trim().lowercase() }
+            val coursesGroupedKey = coursesToInsert.groupBy { c ->
+                if (BackupIntegrityHelper.isPlaceholderCourseTitle(c.title)) {
+                    "__id__${c.id}"
+                } else {
+                    c.title.trim().lowercase()
+                }
+            }
             val deduplicatedIncomingCourses = mutableListOf<CourseEntity>()
             val incomingIdRemap = mutableMapOf<String, String>() // loserId -> winnerId
 
-            for ((_, groupList) in coursesGroupedByTitle) {
+            for ((_, groupList) in coursesGroupedKey) {
                 if (groupList.size == 1) {
                     deduplicatedIncomingCourses.add(groupList.first())
                 } else {
-                    // Multiple courses with the exact same title in incoming restore file!
-                    // Select the winner based on higher progress record score
                     val winner = groupList.maxWithOrNull(compareBy(
                         { calculateCourseProgressScore(rawWordsByCourse[it.id] ?: emptyList()) },
                         { (rawWordsByCourse[it.id] ?: emptyList()).size },
@@ -1805,11 +2277,8 @@ class BackupManager(private val context: Context, private val database: AppDatab
                 val existingW = wordMap[wordId]
                 if (existingW == null) {
                     wordMap[wordId] = w.copy(courseId = targetCourseId)
-                } else {
-                    // Same word ID in duplicate courses: keep the one with higher learning progress!
-                    if (calculateWordProgressScore(w) > calculateWordProgressScore(existingW)) {
-                        wordMap[wordId] = w.copy(id = existingW.id, courseId = targetCourseId)
-                    }
+                } else if (calculateWordProgressScore(w) > calculateWordProgressScore(existingW)) {
+                    wordMap[wordId] = w.copy(id = existingW.id, courseId = targetCourseId)
                 }
             }
 
@@ -1823,8 +2292,10 @@ class BackupManager(private val context: Context, private val database: AppDatab
             val existingDbWords = database.vocabularyDao().getAllWordsList()
             val existingDbWordsByCourse = existingDbWords.groupBy { it.courseId }
 
-            // Deduplicate existing DB courses if any duplicate titles already exist in DB
-            val existingDbByTitle = existingDbCourses.groupBy { it.title.trim().lowercase() }
+            // Deduplicate existing DB courses if any non-placeholder duplicate titles already exist in DB
+            val existingDbByTitle = existingDbCourses
+                .filter { !BackupIntegrityHelper.isPlaceholderCourseTitle(it.title) }
+                .groupBy { it.title.trim().lowercase() }
             for ((_, dupList) in existingDbByTitle) {
                 if (dupList.size > 1) {
                     val dbWinner = dupList.maxWithOrNull(compareBy(
@@ -1853,58 +2324,71 @@ class BackupManager(private val context: Context, private val database: AppDatab
             val finalWordsToInsert = mutableListOf<VocabularyWordEntity>()
             val globalCourseIdRemap = mutableMapOf<String, String>()
 
-            // Compare incoming deduplicated courses with current DB courses
+            // Compare incoming deduplicated courses with current DB courses (ID match first, then non-placeholder title)
             for (resCourse in deduplicatedIncomingCourses) {
                 val normTitle = resCourse.title.trim().lowercase()
-                val matchInDb = currentDbCourses.firstOrNull { it.title.trim().lowercase() == normTitle }
+                val isPlaceholderTitle = BackupIntegrityHelper.isPlaceholderCourseTitle(resCourse.title)
+                val matchInDb = currentDbCourses.firstOrNull { it.id == resCourse.id }
+                    ?: if (!isPlaceholderTitle) currentDbCourses.firstOrNull { it.title.trim().lowercase() == normTitle } else null
                 val incomingCourseWords = remappedWordsList.filter { it.courseId == resCourse.id }
                 val incomingScore = calculateCourseProgressScore(incomingCourseWords)
 
                 if (matchInDb != null) {
-                    // Match found in DB! Compare progress records
+                    val winnerTitle = BackupIntegrityHelper.pickBestCourseTitle(
+                        primary = resCourse.title,
+                        secondary = matchInDb.title,
+                        fallback = matchInDb.title
+                    )
+                    val mergedCourse = resCourse.copy(
+                        title = winnerTitle,
+                        description = resCourse.description ?: matchInDb.description,
+                        createdAt = minOf(resCourse.createdAt, matchInDb.createdAt).takeIf { it > 0L } ?: matchInDb.createdAt,
+                        columnHeadersJson = resCourse.columnHeadersJson ?: matchInDb.columnHeadersJson
+                    )
+
                     val dbWords = currentDbWordsByCourse[matchInDb.id] ?: emptyList()
                     val dbScore = calculateCourseProgressScore(dbWords)
 
                     val isDbSampleOrUnrated = matchInDb.id.startsWith("course_gre_") ||
-                            matchInDb.id.startsWith("course_ielts_") ||
-                            matchInDb.id.startsWith("course_bilingual_") ||
-                            matchInDb.id == "course_default" ||
-                            dbWords.all { it.status == "unrated" && it.timesReviewed == 0 && it.quizCorrectCount == 0 }
+                        matchInDb.id.startsWith("course_ielts_") ||
+                        matchInDb.id.startsWith("course_bilingual_") ||
+                        matchInDb.id == "course_default" ||
+                        dbWords.all { it.status == "unrated" && it.timesReviewed == 0 && it.quizCorrectCount == 0 }
 
-                    if (!isDbSampleOrUnrated && dbScore > incomingScore) {
-                        // DB course has legitimately higher progress: preserve DB course ID as sole course!
+                    if (!isDbSampleOrUnrated && (incomingCourseWords.isEmpty() || dbScore > incomingScore)) {
+                        if (matchInDb.title != winnerTitle && !BackupIntegrityHelper.isPlaceholderCourseTitle(winnerTitle)) {
+                            database.courseDao().updateCourseTitle(matchInDb.id, winnerTitle)
+                        }
                         globalCourseIdRemap[resCourse.id] = matchInDb.id
                         val dbWordMap = dbWords.associateBy { it.id }.toMutableMap()
                         for (rw in incomingCourseWords) {
                             val existingW = dbWordMap[rw.id]
                             if (existingW == null) {
                                 finalWordsToInsert.add(rw.copy(courseId = matchInDb.id))
+                            } else if (calculateWordProgressScore(rw) >= calculateWordProgressScore(existingW)) {
+                                finalWordsToInsert.add(rw.copy(id = existingW.id, courseId = matchInDb.id))
                             } else {
-                                if (calculateWordProgressScore(rw) >= calculateWordProgressScore(existingW)) {
-                                    finalWordsToInsert.add(rw.copy(id = existingW.id, courseId = matchInDb.id))
-                                } else {
-                                    finalWordsToInsert.add(existingW)
-                                }
+                                finalWordsToInsert.add(existingW)
                             }
                         }
-                    } else {
-                        // Restored course has higher progress or DB had sample/unrated data!
+                    } else if (incomingCourseWords.isNotEmpty()) {
                         database.courseDao().deleteCourseById(matchInDb.id)
                         database.vocabularyDao().deleteWordsByCourse(matchInDb.id)
 
-                        finalCoursesToInsert.add(resCourse)
-                        globalCourseIdRemap[matchInDb.id] = resCourse.id
+                        finalCoursesToInsert.add(mergedCourse)
+                        globalCourseIdRemap[matchInDb.id] = mergedCourse.id
 
                         val restoredWordMap = incomingCourseWords.associateBy { it.id }
                         for (dbW in dbWords) {
                             if (!restoredWordMap.containsKey(dbW.id)) {
-                                finalWordsToInsert.add(dbW.copy(courseId = resCourse.id))
+                                finalWordsToInsert.add(dbW.copy(courseId = mergedCourse.id))
                             }
                         }
-                        finalWordsToInsert.addAll(incomingCourseWords)
+                        finalWordsToInsert.addAll(incomingCourseWords.map { it.copy(courseId = mergedCourse.id) })
                     }
-                } else {
-                    // Brand new unique course
+                } else if (incomingCourseWords.isNotEmpty()) {
+                    // Never insert an empty 0-word stub course for an ID-only backup whose catalog course
+                    // has not been downloaded yet; its word progress is saved in archived_word_progress.
                     finalCoursesToInsert.add(resCourse)
                     finalWordsToInsert.addAll(incomingCourseWords)
                 }
@@ -1946,10 +2430,24 @@ class BackupManager(private val context: Context, private val database: AppDatab
                 finalWordsToInsert.addAll(safeWords)
             }
 
-            val totalRestoredCount = finalWordsToInsert.size + finalCoursesToInsert.size + finalArticlesToInsert.size + finalQuestionsToInsert.size + archivedToInsert.size + examAttemptsFromBackup.size + enrolledExamCourseIdsFromBackup.size
+            val totalRestoredCount = finalWordsToInsert.size +
+                finalCoursesToInsert.size +
+                finalArticlesToInsert.size +
+                articleBookGroupsToInsert.size +
+                deletedArticlesToInsert.size +
+                finalQuestionsToInsert.size +
+                qbProgressRecordsFromBackup.size +
+                archivedToInsert.size +
+                examAttemptsFromBackup.size +
+                enrolledExamCourseIdsFromBackup.size +
+                extraRestoredCount
+
             if (totalRestoredCount > 0) {
                 if (finalCoursesToInsert.isNotEmpty()) {
                     database.courseDao().insertCourses(finalCoursesToInsert)
+                    finalCoursesToInsert.forEach { c ->
+                        DeletedProgressTombstones.clearCourseDeleted(context, c.id, c.title)
+                    }
                 }
                 if (finalWordsToInsert.isNotEmpty()) {
                     database.vocabularyDao().insertWords(finalWordsToInsert)
@@ -1957,22 +2455,80 @@ class BackupManager(private val context: Context, private val database: AppDatab
                 if (finalArticlesToInsert.isNotEmpty()) {
                     database.articleDao().insertArticles(finalArticlesToInsert)
                 }
+                if (articleBookGroupsToInsert.isNotEmpty()) {
+                    articleBookGroupsToInsert.forEach { grp ->
+                        database.articleBookGroupDao().insertBookGroup(grp)
+                    }
+                }
+                if (deletedArticlesToInsert.isNotEmpty()) {
+                    database.deletedArticleDao().insertDeletedList(deletedArticlesToInsert)
+                }
                 if (finalQuestionsToInsert.isNotEmpty()) {
                     database.questionBankDao().insertQuestions(finalQuestionsToInsert)
-                    val qbProgMap = finalQuestionsToInsert.associate {
-                        it.id to com.example.data.model.QbProgressRecord(it.id, it.status, it.timesAnswered, it.lastAnsweredAt, it.bankName, it.question)
+                    finalQuestionsToInsert.map { it.bankName.trim() }.filter { it.isNotEmpty() }.distinct().forEach { bName ->
+                        DeletedProgressTombstones.clearBankDeleted(context, bName)
                     }
-                    if (qbProgMap.isNotEmpty()) {
-                        val existingLocalMap = getSavedQbProgressMap()
-                        val merged = existingLocalMap + qbProgMap
-                        getQbProgressBackupFile().writeText(jsonTextOrProgress("", merged), Charsets.UTF_8)
+                }
+                if (qbProgressRecordsFromBackup.isNotEmpty() || finalQuestionsToInsert.isNotEmpty()) {
+                    val combinedQbMap = LinkedHashMap(getSavedQbProgressMap())
+                    finalQuestionsToInsert.forEach { q ->
+                        val rec = com.example.data.model.QbProgressRecord(q.id, q.status, q.timesAnswered, q.lastAnsweredAt, q.bankName, q.question)
+                        val ex = combinedQbMap[q.id]
+                        if (ex == null || BackupIntegrityHelper.qbProgressScore(rec.status, rec.timesAnswered, rec.lastAnsweredAt) >=
+                            BackupIntegrityHelper.qbProgressScore(ex.status, ex.timesAnswered, ex.lastAnsweredAt)
+                        ) {
+                            combinedQbMap[q.id] = rec
+                        }
+                    }
+                    qbProgressRecordsFromBackup.forEach { (qId, rec) ->
+                        val ex = combinedQbMap[qId]
+                        if (ex == null || BackupIntegrityHelper.qbProgressScore(rec.status, rec.timesAnswered, rec.lastAnsweredAt) >=
+                            BackupIntegrityHelper.qbProgressScore(ex.status, ex.timesAnswered, ex.lastAnsweredAt)
+                        ) {
+                            combinedQbMap[qId] = rec
+                        }
+                        val dbQ = existingDbQuestionsById[qId]
+                        if (dbQ != null && BackupIntegrityHelper.qbProgressScore(rec.status, rec.timesAnswered, rec.lastAnsweredAt) >
+                            BackupIntegrityHelper.qbProgressScore(dbQ.status, dbQ.timesAnswered, dbQ.lastAnsweredAt)
+                        ) {
+                            database.questionBankDao().updateQuestionProgress(
+                                id = dbQ.id,
+                                status = rec.status,
+                                timesAnswered = rec.timesAnswered,
+                                lastAnsweredAt = rec.lastAnsweredAt
+                            )
+                        }
+                        rec.bankName?.trim()?.takeIf { it.isNotEmpty() }?.let { bName ->
+                            DeletedProgressTombstones.clearBankDeleted(context, bName)
+                        }
+                    }
+                    if (combinedQbMap.isNotEmpty()) {
+                        getQbProgressBackupFile().writeText(jsonTextOrProgress("", combinedQbMap), Charsets.UTF_8)
                     }
                 }
                 if (archivedToInsert.isNotEmpty()) {
-                    database.archivedWordProgressDao().insertAll(archivedToInsert)
+                    val existingArchived = runCatching { database.archivedWordProgressDao().getAll() }.getOrDefault(emptyList())
+                    val mergedArchByKey = LinkedHashMap<String, ArchivedWordProgressEntity>()
+                    existingArchived.forEach { a ->
+                        mergedArchByKey[a.originalId.ifBlank { a.id }] = a
+                    }
+                    archivedToInsert.forEach { inc ->
+                        val key = inc.originalId.ifBlank { inc.id }
+                        val ex = mergedArchByKey[key]
+                        if (ex == null || BackupIntegrityHelper.wordProgressScore(
+                                inc.status, inc.timesReviewed, inc.quizCorrectCount, inc.quizIncorrectCount, inc.lastQuizStatus
+                            ) >= BackupIntegrityHelper.wordProgressScore(
+                                ex.status, ex.timesReviewed, ex.quizCorrectCount, ex.quizIncorrectCount, ex.lastQuizStatus
+                            )
+                        ) {
+                            mergedArchByKey[key] = inc
+                        }
+                    }
+                    database.archivedWordProgressDao().insertAll(mergedArchByKey.values.toList())
                 }
                 if (enrolledExamCourseIdsFromBackup.isNotEmpty()) {
                     enrolledExamCourseIdsFromBackup.forEach { cId ->
+                        DeletedProgressTombstones.clearExamCourseDeleted(context, cId)
                         database.examDao().setExamCourseEnrolled(cId, true)
                     }
                 }

@@ -79,19 +79,14 @@ class ExamExcelParserTest {
     }
 
     @Test
-    fun parseCourseCatalogAndRoutineWorkbook() {
+    fun parseRoutineWorkbookWithoutSeparateCoursesSheet() {
         val xlsxBytes = buildMinimalXlsx(
             sheets = listOf(
-                "Courses" to listOf(
-                    listOf("CourseId", "CourseTitle", "Subtitle", "Enrolled"),
-                    listOf("bcs47", "47th BCS Batch", "Full Model Test Series", "Yes"),
-                    listOf("bank26", "Combined Bank Batch", "Math and English", "No")
-                ),
                 "Routine" to listOf(
-                    listOf("Serial", "Course", "ExamTitle", "Subject", "Status", "Date", "StartTime", "EndTime", "Syllabus", "Duration", "NegativeMark", "SheetName"),
-                    listOf("1", "47th BCS Batch", "Live Test 01", "English", "Running", "2026-11-25", "10:00 AM", "10:00 PM", "Vocabulary & Idioms", "20", "0.25", "LiveQ"),
-                    listOf("2", "47th BCS Batch", "Past Test 00", "GK", "Archive", "2026-11-18", "", "", "Liberation War", "25", "0.5", "PastQ"),
-                    listOf("1", "Combined Bank Batch", "Upcoming Test 01", "Math", "Upcoming", "2026-12-05", "08:00 PM", "09:00 PM", "Arithmetic", "30", "0.25", "")
+                    listOf("Serial", "Course", "ExamTitle", "Subject", "Status", "Date", "StartTime", "EndTime", "Syllabus", "Duration", "NegativeMark", "SheetName", "instruction"),
+                    listOf("1", "47th BCS Batch", "Live Test 01", "English", "Running", "2026-11-25", "10:00 AM", "10:00 PM", "Vocabulary & Idioms", "20", "0.25", "LiveQ", "Read all stem lines before answering."),
+                    listOf("2", "47th BCS Batch", "Past Test 00", "GK", "Archive", "2026-11-18", "", "", "Liberation War", "25", "0.5", "PastQ", ""),
+                    listOf("1", "Combined Bank Batch", "Upcoming Test 01", "Math", "Upcoming", "2026-12-05", "08:00 PM", "09:00 PM", "Arithmetic", "30", "0.25", "", "")
                 ),
                 "LiveQ" to listOf(
                     listOf("Id", "Question", "Opt1", "Opt2", "Answer", "Explanation"),
@@ -108,8 +103,6 @@ class ExamExcelParserTest {
         assertEquals(2, result.courses.size)
         val bcsCourse = result.courses.first { it.title == "47th BCS Batch" }
         val bankCourse = result.courses.first { it.title == "Combined Bank Batch" }
-        assertTrue(bcsCourse.isEnrolled)
-        assertTrue(!bankCourse.isEnrolled)
 
         assertEquals(3, result.exams.size)
         val liveExam = result.exams.first { it.exam.title == "Live Test 01" }.exam
@@ -121,6 +114,7 @@ class ExamExcelParserTest {
         assertEquals("Running", liveExam.status)
         assertEquals("Vocabulary & Idioms", liveExam.syllabus)
         assertEquals("10:00 AM", liveExam.startTime)
+        assertEquals("Read all stem lines before answering.", liveExam.instruction)
 
         assertEquals("Archive", pastExam.status)
         assertEquals(2, pastExam.serialNumber)
@@ -198,18 +192,13 @@ class ExamExcelParserTest {
     }
 
     @Test
-    fun parseStrictThreeTierWorkbookWithOptionalOpt5AndDateLifecycle() {
+    fun parseSelfContainedWorkbookWithCommaSeparatedCourseIdsAndInstruction() {
         val xlsxBytes = buildMinimalXlsx(
             sheets = listOf(
-                "Sheet1" to listOf(
-                    listOf("CourseId", "CourseTitle", "Description"),
-                    listOf("BCS47", "47th BCS Batch", "Complete BCS model test series"),
-                    listOf("BANK26", "Combined Bank 2026", "Senior officer & officer math/english")
-                ),
-                "Sheet2" to listOf(
-                    listOf("CourseID", "ExamTitle", "Subject", "RunningDate", "Duration", "MarksPerQuestion", "NegativeMark", "Syllabus", "SheetName"),
-                    listOf("BCS47", "Model Test 01", "English", "2026-12-10", "40", "1", "0.25", "Grammar & Vocab", "BCS_Q1"),
-                    listOf("BANK26", "Model Test 01", "Math", "2026-12-12", "30", "2", "0.5", "Arithmetic", "BANK_Q1")
+                "Exams" to listOf(
+                    listOf("CourseID", "ExamTitle", "Subject", "RunningDate", "Duration", "MarksPerQuestion", "NegativeMark", "SheetName", "Syllabus", "instruction"),
+                    listOf("bcs_47, bank_prep", "Model Test 01", "English", "2026-12-10", "40", "1", "0.25", "BCS_Q1", "Grammar & Vocab", "No calculator. Answer carefully."),
+                    listOf("bank_prep", "Model Test 01", "Math", "2026-12-12", "30", "2", "0.5", "BANK_Q1", "Arithmetic", "Time limit strictly enforced.")
                 ),
                 "BCS_Q1" to listOf(
                     listOf("Id", "Question", "Opt1", "Opt2", "Opt3", "Opt4", "Opt5", "Ans", "Explanation", "Stem"),
@@ -223,27 +212,33 @@ class ExamExcelParserTest {
             )
         )
 
-        val result = ExamExcelParser.parseFromBytes(xlsxBytes, "Strict_Three_Tier.xlsx")
+        val result = ExamExcelParser.parseFromBytes(xlsxBytes, "Self_Contained_Exams.xlsx")
         assertEquals(2, result.courses.size)
         assertEquals(2, result.exams.size)
         assertEquals(3, result.totalQuestions)
 
-        val bcsCourse = result.courses.first { it.title == "47th BCS Batch" }
-        val bankCourse = result.courses.first { it.title == "Combined Bank 2026" }
-        assertEquals("Complete BCS model test series", bcsCourse.description)
+        val bcsCourse = result.courses.first { it.id == "exam_course_bcs_47" }
+        val bankCourse = result.courses.first { it.id == "exam_course_bank_prep" }
 
-        val bcsBundle = result.exams.first { it.exam.courseId == bcsCourse.id }
-        val bankBundle = result.exams.first { it.exam.courseId == bankCourse.id }
+        val sharedBundle = result.exams.first { it.exam.subject == "English" }
+        val bankOnlyBundle = result.exams.first { it.exam.subject == "Math" }
+
+        // Multi-course comma-separated CourseID attaches the exam to BOTH courses
+        assertEquals(setOf(bcsCourse.id, bankCourse.id), sharedBundle.exam.effectiveCourseIds())
+        assertEquals("No calculator. Answer carefully.", sharedBundle.exam.instruction)
+
+        assertEquals(setOf(bankCourse.id), bankOnlyBundle.exam.effectiveCourseIds())
+        assertEquals("Time limit strictly enforced.", bankOnlyBundle.exam.instruction)
 
         // Even with identical ExamTitle ("Model Test 01"), distinct CourseIDs produce non-colliding exam IDs
-        assertTrue(bcsBundle.exam.id != bankBundle.exam.id)
-        assertEquals(40, bcsBundle.exam.durationMinutes)
-        assertEquals(0.25, bcsBundle.exam.negativeMarkPerWrong, 0.001)
-        assertEquals("Grammar & Vocab", bcsBundle.exam.syllabus)
+        assertTrue(sharedBundle.exam.id != bankOnlyBundle.exam.id)
+        assertEquals(40, sharedBundle.exam.durationMinutes)
+        assertEquals(0.25, sharedBundle.exam.negativeMarkPerWrong, 0.001)
+        assertEquals("Grammar & Vocab", sharedBundle.exam.syllabus)
 
         // Optional Opt5 behavior + unique question Id preservation
-        val q1 = bcsBundle.questions[0]
-        val q2 = bcsBundle.questions[1]
+        val q1 = sharedBundle.questions[0]
+        val q2 = sharedBundle.questions[1]
         assertTrue(q1.id.endsWith("_q_bcs_q1_1"))
         assertEquals("", q1.opt5)
         assertEquals("Clear", q1.answer)
@@ -252,10 +247,10 @@ class ExamExcelParserTest {
         assertEquals("Opt E", q2.answer)
 
         // Strict RunningDate lifecycle check
-        val bounds = com.example.data.model.ExamCodec.parseExamDayBounds(bcsBundle.exam.examDate)!!
-        assertEquals("Upcoming", com.example.data.model.ExamCodec.resolveEffectiveCategory(bcsBundle.exam, bounds.first - 1L))
-        assertEquals("Running", com.example.data.model.ExamCodec.resolveEffectiveCategory(bcsBundle.exam, bounds.first + 1000L))
-        assertEquals("Archive", com.example.data.model.ExamCodec.resolveEffectiveCategory(bcsBundle.exam, bounds.second + 1L))
+        val bounds = com.example.data.model.ExamCodec.parseExamDayBounds(sharedBundle.exam.examDate)!!
+        assertEquals("Upcoming", com.example.data.model.ExamCodec.resolveEffectiveCategory(sharedBundle.exam, bounds.first - 1L))
+        assertEquals("Running", com.example.data.model.ExamCodec.resolveEffectiveCategory(sharedBundle.exam, bounds.first + 1000L))
+        assertEquals("Archive", com.example.data.model.ExamCodec.resolveEffectiveCategory(sharedBundle.exam, bounds.second + 1L))
     }
 
     private fun buildMinimalXlsx(sheets: List<Pair<String, List<List<String>>>>): ByteArray {

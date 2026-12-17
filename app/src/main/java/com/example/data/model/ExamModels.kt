@@ -18,6 +18,7 @@ data class ExamCourseEntity(
     val isEnrolled: Boolean = false,
     val sourceUrl: String = "",
     val sourceFileName: String = "",
+    val themeAccentHex: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -44,8 +45,22 @@ data class ExamEntity(
     val serialNumber: Int = 1,
     val syllabus: String = "",
     val startTime: String = "",
-    val endTime: String = ""
-)
+    val endTime: String = "",
+    val courseIds: String = "",
+    val instruction: String = ""
+) {
+    fun effectiveCourseIds(): Set<String> {
+        val out = linkedSetOf<String>()
+        if (courseId.isNotBlank()) out.add(courseId.trim())
+        if (courseIds.isNotBlank()) {
+            courseIds.split(",").forEach { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isNotBlank()) out.add(trimmed)
+            }
+        }
+        return out
+    }
+}
 
 @Entity(
     tableName = "exam_questions",

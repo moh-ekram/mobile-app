@@ -30,7 +30,10 @@ data class RemoteCatalogItem(
     val contentHash: String = "",
     val revision: Long = 0L,
     val driveModifiedTime: String = "",
-    val parsedJson: String = ""
+    val parsedJson: String = "",
+    val linkedBookIds: List<String> = emptyList(),
+    val linkedBookTitles: List<String> = emptyList(),
+    val courseKey: String = ""
 ) {
     fun effectiveDownloadTarget(): String {
         if (sourceUrl.isNotBlank()) return sourceUrl
@@ -81,7 +84,11 @@ data class RemoteExamCourseItem(
     val contentHash: String = "",
     val revision: Long = 0L,
     val driveModifiedTime: String = "",
-    val parsedJson: String = ""
+    val parsedJson: String = "",
+    val examCount: Int = 0,
+    val linkedBookIds: List<String> = emptyList(),
+    val linkedBookTitles: List<String> = emptyList(),
+    val themeAccentHex: String = ""
 ) {
     fun effectiveDownloadTarget(): String {
         if (sourceUrl.isNotBlank()) return sourceUrl
@@ -107,6 +114,8 @@ data class RemoteExamCourseItem(
             revision.toString(),
             driveModifiedTime.trim(),
             updatedAt.toString(),
+            examCount.toString(),
+            themeAccentHex.trim(),
             if (parsedJson.isNotBlank()) GoogleDriveSyncService.sha256Hex(parsedJson) else ""
         ).joinToString("|")
         return GoogleDriveSyncService.sha256Hex(raw)
@@ -125,17 +134,135 @@ data class RemoteExamControlItem(
     val endTime: String? = null,
     val durationMinutes: Int? = null,
     val syllabus: String? = null,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val instruction: String = ""
 )
+
+data class PackageBundleItem(
+    val id: String = "",
+    val type: String = "", // "course", "qb", "exam_course", "exam"
+    val courseId: String = "",
+    val title: String = "",
+    val name: String = "",
+    val courseKey: String = "",
+    val driveFileId: String = ""
+) {
+    val effectiveId: String
+        get() = id.ifBlank { courseId }.trim()
+
+    val effectiveTitle: String
+        get() = title.ifBlank { name }.trim()
+}
+
+data class RemotePackageAdItem(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val badgeText: String = "",
+    val bannerMode: String = "auto", // "image", "template", or "auto"
+    val imageUrl: String = "",
+    val features: List<String> = emptyList(),
+    val priceText: String = "",
+    val originalPriceText: String = "",
+    val accentColorHex: String = "",
+    val ctaLabel: String = "View Details",
+    val targetRoute: String = "",
+    val actionUrl: String = "",
+    val description: String = "",
+    val displayOrder: Int = 0,
+    val isActive: Boolean = true,
+    val updatedAt: Long = 0L,
+    val courseIds: List<String> = emptyList(),
+    val qbIds: List<String> = emptyList(),
+    val examCourseIds: List<String> = emptyList(),
+    val examIds: List<String> = emptyList(),
+    val bundleItems: List<PackageBundleItem> = emptyList()
+) {
+    val includedCourseIds: List<String> get() = courseIds
+    val includedQbIds: List<String> get() = qbIds
+    val includedExamCourseIds: List<String> get() = examCourseIds
+    val includedExamIds: List<String> get() = examIds
+
+    val usesCustomImage: Boolean
+        get() = when (bannerMode.trim().lowercase(Locale.US)) {
+            "image" -> imageUrl.isNotBlank()
+            "template" -> false
+            else -> imageUrl.isNotBlank()
+        }
+
+    val isFreePackage: Boolean
+        get() {
+            val clean = priceText.trim().lowercase(Locale.US)
+            return clean in setOf(
+                "free", "free access", "ফ্রি", "0", "0.0", "0.00", "৳0", "৳ 0", "$0", "bdt 0", "0 tk"
+            )
+        }
+
+    val isExplicitlyFreePrice: Boolean
+        get() {
+            val clean = priceText.trim().lowercase(Locale.US)
+            return clean in setOf(
+                "free", "free access", "ফ্রি", "0", "0.0", "0.00", "৳0", "৳ 0", "bdt 0", "0 tk"
+            )
+        }
+
+    val hasIncludedComboItems: Boolean
+        get() = courseIds.isNotEmpty() || qbIds.isNotEmpty() || examCourseIds.isNotEmpty() || examIds.isNotEmpty()
+}
+
+data class PackageEntitlements(
+    val activePackageIds: Set<String> = emptySet(),
+    val unlockedCourseIds: Set<String> = emptySet(),
+    val unlockedCourseKeys: Set<String> = emptySet(),
+    val unlockedCourseDriveFileIds: Set<String> = emptySet(),
+    val unlockedQbIds: Set<String> = emptySet(),
+    val unlockedQbDriveFileIds: Set<String> = emptySet(),
+    val unlockedExamCourseIds: Set<String> = emptySet(),
+    val unlockedExamIds: Set<String> = emptySet(),
+    val directEnrolledCourseIds: Set<String> = emptySet(),
+    val directEnrolledExamCourseIds: Set<String> = emptySet(),
+    val updatedAt: Long = 0L
+) {
+    fun isPackageEnrolled(packageId: String): Boolean =
+        packageId.isNotBlank() && packageId in activePackageIds
+
+    fun hasAnyEntitlements(): Boolean =
+        activePackageIds.isNotEmpty() ||
+            unlockedCourseIds.isNotEmpty() ||
+            unlockedCourseKeys.isNotEmpty() ||
+            unlockedCourseDriveFileIds.isNotEmpty() ||
+            unlockedQbIds.isNotEmpty() ||
+            unlockedQbDriveFileIds.isNotEmpty() ||
+            unlockedExamCourseIds.isNotEmpty() ||
+            unlockedExamIds.isNotEmpty() ||
+            directEnrolledCourseIds.isNotEmpty() ||
+            directEnrolledExamCourseIds.isNotEmpty()
+
+    fun mergeWith(other: PackageEntitlements): PackageEntitlements = PackageEntitlements(
+        activePackageIds = activePackageIds + other.activePackageIds,
+        unlockedCourseIds = unlockedCourseIds + other.unlockedCourseIds,
+        unlockedCourseKeys = unlockedCourseKeys + other.unlockedCourseKeys,
+        unlockedCourseDriveFileIds = unlockedCourseDriveFileIds + other.unlockedCourseDriveFileIds,
+        unlockedQbIds = unlockedQbIds + other.unlockedQbIds,
+        unlockedQbDriveFileIds = unlockedQbDriveFileIds + other.unlockedQbDriveFileIds,
+        unlockedExamCourseIds = unlockedExamCourseIds + other.unlockedExamCourseIds,
+        unlockedExamIds = unlockedExamIds + other.unlockedExamIds,
+        directEnrolledCourseIds = directEnrolledCourseIds + other.directEnrolledCourseIds,
+        directEnrolledExamCourseIds = directEnrolledExamCourseIds + other.directEnrolledExamCourseIds,
+        updatedAt = maxOf(updatedAt, other.updatedAt)
+    )
+}
 
 data class AdminVisibilityState(
     val isAuthenticated: Boolean = false,
     val hasContentCatalogLoaded: Boolean = false,
     val hasExamCatalogLoaded: Boolean = false,
     val hasExamControlsLoaded: Boolean = false,
+    val hasPackagesLoaded: Boolean = false,
     val contentCatalog: List<RemoteCatalogItem> = emptyList(),
     val examCourseCatalog: List<RemoteExamCourseItem> = emptyList(),
-    val examControls: List<RemoteExamControlItem> = emptyList()
+    val examControls: List<RemoteExamControlItem> = emptyList(),
+    val packageAds: List<RemotePackageAdItem> = emptyList()
 ) {
     val activeCourses: List<RemoteCatalogItem>
         get() = contentCatalog.filter { it.isActive && it.type == "course" }
@@ -166,6 +293,11 @@ data class AdminVisibilityState(
 
     val inactiveExamCourses: List<RemoteExamCourseItem>
         get() = examCourseCatalog.filter { !it.isActive }
+
+    val activePackageAds: List<RemotePackageAdItem>
+        get() = packageAds
+            .filter { it.isActive }
+            .sortedWith(compareBy<RemotePackageAdItem> { it.displayOrder }.thenByDescending { it.updatedAt })
 }
 
 data class CatalogLinkMetadata(
@@ -174,7 +306,9 @@ data class CatalogLinkMetadata(
     val title: String = "",
     val syncedFingerprint: String = "",
     val syncedContentHash: String = "",
-    val syncedAt: Long = 0L
+    val syncedAt: Long = 0L,
+    val linkedBookIds: List<String> = emptyList(),
+    val linkedBookTitles: List<String> = emptyList()
 )
 
 object AdminCatalogParser {
@@ -258,6 +392,15 @@ object AdminCatalogParser {
             .lowercase(Locale.US)
     }
 
+    fun normalizeCourseKey(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.trim()
+            .replace(Regex("""\.(xlsx|xls|csv|tsv|json|docx|doc|rtf|pdf|txt)$""", RegexOption.IGNORE_CASE), "")
+            .lowercase(Locale.US)
+            .replace(Regex("""[^a-z0-9\u0980-\u09FF]+"""), "_")
+            .trim('_')
+    }
+
     fun parseCatalogItem(docId: String, data: Map<String, Any?>): RemoteCatalogItem? {
         val rawType = firstNonBlankString(
             data,
@@ -323,6 +466,18 @@ object AdminCatalogParser {
             data,
             listOf("parsedJson", "parsedData", "parsedContent", "itemsJson", "rowsJson", "wordsJson", "questionsJson", "items", "words", "questions")
         )
+        val linkedBookIds = extractIdList(
+            data,
+            listOf("linkedBookIds", "ebookIds", "explanationBookIds", "bookIds", "linkedEbookIds", "linkedBookId", "ebookId", "explanationBookId")
+        )
+        val linkedBookTitles = extractIdList(
+            data,
+            listOf("linkedBookTitles", "ebookTitles", "explanationBookTitles", "bookTitles", "linkedBookTitle", "ebookTitle")
+        )
+        val courseKey = firstNonBlankString(
+            data,
+            listOf("courseKey", "key", "slug", "courseCode", "code")
+        ) ?: ""
 
         return RemoteCatalogItem(
             id = docId,
@@ -340,7 +495,10 @@ object AdminCatalogParser {
             contentHash = contentHash,
             revision = revision,
             driveModifiedTime = driveModifiedTime,
-            parsedJson = parsedJson
+            parsedJson = parsedJson,
+            linkedBookIds = linkedBookIds,
+            linkedBookTitles = linkedBookTitles,
+            courseKey = courseKey
         )
     }
 
@@ -398,6 +556,25 @@ object AdminCatalogParser {
             data,
             listOf("parsedJson", "parsedData", "parsedContent", "examsJson", "workbookJson", "exams")
         )
+        val explicitExamCount = extractLong(
+            data,
+            listOf("examCount", "totalExams", "examsCount", "paperCount", "count")
+        ).toInt().coerceAtLeast(0)
+        val examCount = if (explicitExamCount > 0) explicitExamCount else countExamsFromParsedJson(parsedJson)
+        val linkedBookIds = extractIdList(
+            data,
+            listOf("linkedBookIds", "ebookIds", "explanationBookIds", "bookIds", "linkedEbookIds", "linkedBookId", "ebookId", "explanationBookId")
+        )
+        val linkedBookTitles = extractIdList(
+            data,
+            listOf("linkedBookTitles", "ebookTitles", "explanationBookTitles", "bookTitles", "linkedBookTitle", "ebookTitle")
+        )
+        val themeMap = data["theme"] as? Map<*, *>
+        val themeAccentHex = (themeMap?.get("accent") as? String)?.trim()?.takeIf { it.isNotBlank() }
+            ?: firstNonBlankString(
+                data,
+                listOf("themeAccent", "themeAccentHex", "accentColor", "accentColorHex", "themeColor", "accent")
+            ) ?: ""
 
         return RemoteExamCourseItem(
             id = docId,
@@ -413,8 +590,32 @@ object AdminCatalogParser {
             contentHash = contentHash,
             revision = revision,
             driveModifiedTime = driveModifiedTime,
-            parsedJson = parsedJson
+            parsedJson = parsedJson,
+            examCount = examCount,
+            linkedBookIds = linkedBookIds,
+            linkedBookTitles = linkedBookTitles,
+            themeAccentHex = themeAccentHex
         )
+    }
+
+    private fun countExamsFromParsedJson(parsedJson: String): Int {
+        val trimmed = parsedJson.trim()
+        if (trimmed.isBlank()) return 0
+        return try {
+            when {
+                trimmed.startsWith("[") -> JSONArray(trimmed).length()
+                trimmed.startsWith("{") -> {
+                    val obj = JSONObject(trimmed)
+                    obj.optJSONArray("exams")?.length()
+                        ?: obj.optJSONArray("sheets")?.length()
+                        ?: obj.optJSONArray("papers")?.length()
+                        ?: 0
+                }
+                else -> 0
+            }
+        } catch (_: Exception) {
+            0
+        }
     }
 
     fun parseExamControlItem(docId: String, data: Map<String, Any?>): RemoteExamControlItem {
@@ -429,6 +630,10 @@ object AdminCatalogParser {
         val duration = (data["durationMinutes"] as? Number)?.toInt()
             ?: (data["duration"] as? Number)?.toInt()
         val syllabus = firstNonBlankString(data, listOf("syllabus", "description"))
+        val instruction = firstNonBlankString(
+            data,
+            listOf("instruction", "instructions", "examInstruction", "examInstructions", "notice", "guidelines")
+        ) ?: ""
         val updatedAt = extractTimestampMs(data["updatedAt"] ?: data["updatedAtMs"] ?: data["modifiedAt"])
 
         return RemoteExamControlItem(
@@ -443,8 +648,406 @@ object AdminCatalogParser {
             endTime = endTime,
             durationMinutes = duration,
             syllabus = syllabus,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            instruction = instruction
         )
+    }
+
+    fun normalizeAdImageUrl(rawUrl: String?): String {
+        val trimmed = rawUrl?.trim()?.takeIf { it.isNotBlank() } ?: return ""
+        if (trimmed.contains("drive.google.com", ignoreCase = true) ||
+            trimmed.contains("docs.google.com", ignoreCase = true)
+        ) {
+            val driveId = extractDriveIdFromAny(trimmed)
+            if (!driveId.isNullOrBlank()) {
+                return "https://drive.google.com/uc?export=view&id=$driveId"
+            }
+        }
+        return trimmed
+    }
+
+    fun parsePackageAdItem(docId: String, data: Map<String, Any?>): RemotePackageAdItem? {
+        val rawImageUrl = firstNonBlankString(
+            data,
+            listOf("imageUrl", "bannerUrl", "posterUrl", "photoUrl", "thumbnailUrl", "image", "bannerImageUrl")
+        )
+        val imageUrl = normalizeAdImageUrl(rawImageUrl)
+        val title = firstNonBlankString(
+            data,
+            listOf("title", "packageTitle", "name", "heading", "displayName")
+        ) ?: if (imageUrl.isNotBlank()) "Featured Package" else return null
+
+        val subtitle = firstNonBlankString(
+            data,
+            listOf("subtitle", "tagline", "caption", "subTitle")
+        ) ?: ""
+
+        val badgeText = firstNonBlankString(
+            data,
+            listOf("badgeText", "badge", "tag", "discountBadge", "label")
+        ) ?: ""
+
+        val rawMode = firstNonBlankString(
+            data,
+            listOf("bannerMode", "mode", "adType", "templateMode")
+        )?.lowercase(Locale.US) ?: "auto"
+        val bannerMode = when (rawMode) {
+            "image", "custom_image", "uploaded", "poster" -> "image"
+            "template", "auto_template", "generated", "card" -> "template"
+            else -> "auto"
+        }
+
+        val features = extractFeatureList(data)
+        val priceText = extractPriceString(data, listOf("priceText", "price", "offerPrice", "salePrice", "discountedPrice"))
+        val originalPriceText = extractPriceString(data, listOf("originalPriceText", "originalPrice", "regularPrice", "mrp"))
+        val accentColorHex = firstNonBlankString(
+            data,
+            listOf("accentColorHex", "accentColor", "themeColor", "colorHex", "color")
+        ) ?: ""
+        val ctaLabel = firstNonBlankString(
+            data,
+            listOf("ctaLabel", "buttonText", "ctaText", "actionLabel")
+        ) ?: "View Details"
+        val targetRoute = firstNonBlankString(
+            data,
+            listOf("targetRoute", "destinationRoute", "navigateTo", "route")
+        ) ?: ""
+        val actionUrl = firstNonBlankString(
+            data,
+            listOf("actionUrl", "linkUrl", "checkoutUrl", "externalUrl", "url", "link")
+        ) ?: ""
+        val description = firstNonBlankString(
+            data,
+            listOf("description", "details", "summary")
+        ) ?: ""
+        val displayOrder = (data["displayOrder"] as? Number)?.toInt()
+            ?: (data["order"] as? Number)?.toInt()
+            ?: (data["sortOrder"] as? Number)?.toInt()
+            ?: (data["priority"] as? Number)?.toInt()
+            ?: 0
+        val updatedAt = extractTimestampMs(
+            data["updatedAt"] ?: data["updatedAtMs"] ?: data["modifiedAt"] ?: data["createdAt"]
+        )
+        val bundleItems = extractBundleItems(data)
+        val courseIds = (extractIdList(
+            data,
+            listOf("includedCourseIds", "courseIds", "selectedCourseIds", "courses", "courseCatalogIds")
+        ) + bundleItems.filter { it.type == "course" }.mapNotNull { it.effectiveId.takeIf(String::isNotBlank) }).distinct()
+        val qbIds = (extractIdList(
+            data,
+            listOf("includedQbIds", "qbIds", "selectedQbIds", "qbs", "questionBankIds", "qbCatalogIds", "questionBanks")
+        ) + bundleItems.filter { it.type == "qb" }.mapNotNull { it.effectiveId.takeIf(String::isNotBlank) }).distinct()
+        val examCourseIds = (extractIdList(
+            data,
+            listOf("includedExamCourseIds", "examCourseIds", "selectedExamCourseIds", "examCourses", "examCatalogIds", "batchIds")
+        ) + bundleItems.filter { it.type == "exam_course" }.mapNotNull { it.effectiveId.takeIf(String::isNotBlank) }).distinct()
+        val examIds = (extractIdList(
+            data,
+            listOf("includedExamIds", "examIds", "selectedExamIds", "exams")
+        ) + bundleItems.filter { it.type == "exam" }.mapNotNull { it.effectiveId.takeIf(String::isNotBlank) }).distinct()
+
+        return RemotePackageAdItem(
+            id = docId,
+            title = title,
+            subtitle = subtitle,
+            badgeText = badgeText,
+            bannerMode = bannerMode,
+            imageUrl = imageUrl,
+            features = features,
+            priceText = priceText,
+            originalPriceText = originalPriceText,
+            accentColorHex = accentColorHex,
+            ctaLabel = ctaLabel,
+            targetRoute = targetRoute,
+            actionUrl = actionUrl,
+            description = description,
+            displayOrder = displayOrder,
+            isActive = isDocActive(data),
+            updatedAt = updatedAt,
+            courseIds = courseIds,
+            qbIds = qbIds,
+            examCourseIds = examCourseIds,
+            examIds = examIds,
+            bundleItems = bundleItems
+        )
+    }
+
+    fun extractBundleItems(data: Map<String, Any?>): List<PackageBundleItem> {
+        val result = mutableListOf<PackageBundleItem>()
+        fun normalizeItemType(raw: String?): String {
+            val clean = raw?.trim()?.lowercase(Locale.US)?.replace("-", "_") ?: return ""
+            return when {
+                clean == "exam_course" || clean == "examcourse" || clean == "exam_batch" || clean == "batch" -> "exam_course"
+                clean == "exam" || clean == "exams" -> "exam"
+                clean == "qb" || clean == "qbank" || clean.contains("question") -> "qb"
+                clean == "course" || clean == "courses" || clean.contains("vocab") -> "course"
+                else -> clean
+            }
+        }
+        fun parseMapEntry(rawMap: Map<*, *>, defaultType: String = "") {
+            val id = (rawMap["id"] ?: rawMap["catalogId"] ?: rawMap["qbId"] ?: rawMap["examCourseId"] ?: rawMap["examId"] ?: rawMap["courseId"])
+                ?.toString()?.trim().orEmpty()
+            val courseId = (rawMap["courseId"] ?: rawMap["id"])?.toString()?.trim().orEmpty()
+            val title = (rawMap["title"] ?: rawMap["courseTitle"] ?: rawMap["name"])?.toString()?.trim().orEmpty()
+            val name = (rawMap["name"] ?: rawMap["title"])?.toString()?.trim().orEmpty()
+            val courseKey = (rawMap["courseKey"] ?: rawMap["key"] ?: rawMap["slug"])?.toString()?.trim().orEmpty()
+            val driveFileId = (rawMap["driveFileId"] ?: rawMap["fileId"])?.toString()?.trim().orEmpty()
+            val type = normalizeItemType((rawMap["type"] ?: rawMap["module"] ?: rawMap["kind"] ?: rawMap["category"])?.toString())
+                .ifBlank { defaultType }
+            if (id.isNotBlank() || courseId.isNotBlank() || title.isNotBlank() || driveFileId.isNotBlank()) {
+                result.add(
+                    PackageBundleItem(
+                        id = id.ifBlank { courseId },
+                        type = type,
+                        courseId = courseId.ifBlank { id },
+                        title = title.ifBlank { name },
+                        name = name.ifBlank { title },
+                        courseKey = courseKey,
+                        driveFileId = driveFileId
+                    )
+                )
+            }
+        }
+        for (key in listOf("bundleItems", "packageItems", "modules", "includedItems", "items")) {
+            when (val raw = data[key]) {
+                is List<*> -> {
+                    val mapElems = raw.filterIsInstance<Map<*, *>>()
+                    if (mapElems.isNotEmpty()) {
+                        mapElems.forEach { parseMapEntry(it) }
+                        if (result.isNotEmpty()) return result
+                    }
+                }
+                is Map<*, *> -> {
+                    (raw["courses"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.forEach { parseMapEntry(it, "course") }
+                    (raw["qbs"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.forEach { parseMapEntry(it, "qb") }
+                    (raw["questionBanks"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.forEach { parseMapEntry(it, "qb") }
+                    (raw["examCourses"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.forEach { parseMapEntry(it, "exam_course") }
+                    (raw["exams"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.forEach { parseMapEntry(it, "exam") }
+                    if (result.isNotEmpty()) return result
+                }
+                is String -> {
+                    val trimmed = raw.trim()
+                    if (trimmed.startsWith("[")) {
+                        try {
+                            val arr = JSONArray(trimmed)
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                val id = obj.optString("id", obj.optString("courseId", "")).trim()
+                                val cId = obj.optString("courseId", id).trim()
+                                val t = obj.optString("title", obj.optString("name", "")).trim()
+                                val n = obj.optString("name", t).trim()
+                                val ck = obj.optString("courseKey", obj.optString("key", "")).trim()
+                                val dfId = obj.optString("driveFileId", obj.optString("fileId", "")).trim()
+                                val tp = normalizeItemType(obj.optString("type", obj.optString("module", "")))
+                                if (id.isNotBlank() || cId.isNotBlank() || t.isNotBlank() || dfId.isNotBlank()) {
+                                    result.add(PackageBundleItem(id, tp, cId, t, n, ck, dfId))
+                                }
+                            }
+                            if (result.isNotEmpty()) return result
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    fun parsePackageEntitlements(data: Map<String, Any?>?): PackageEntitlements {
+        if (data == null || data.isEmpty()) return PackageEntitlements()
+        return PackageEntitlements(
+            activePackageIds = extractIdList(data, listOf("activePackageIds", "packageIds", "enrolledPackageIds")).toSet(),
+            unlockedCourseIds = extractIdList(data, listOf("unlockedCourseIds", "courseIds", "includedCourseIds")).toSet(),
+            unlockedCourseKeys = extractIdList(data, listOf("unlockedCourseKeys", "courseKeys"))
+                .mapNotNull { normalizeCourseKey(it).takeIf(String::isNotBlank) }
+                .toSet(),
+            unlockedCourseDriveFileIds = extractIdList(data, listOf("unlockedCourseDriveFileIds", "courseDriveFileIds")).toSet(),
+            unlockedQbIds = extractIdList(data, listOf("unlockedQbIds", "qbIds", "questionBankIds", "includedQbIds")).toSet(),
+            unlockedQbDriveFileIds = extractIdList(data, listOf("unlockedQbDriveFileIds", "qbDriveFileIds")).toSet(),
+            unlockedExamCourseIds = extractIdList(data, listOf("unlockedExamCourseIds", "examCourseIds", "includedExamCourseIds")).toSet(),
+            unlockedExamIds = extractIdList(data, listOf("unlockedExamIds", "examIds", "includedExamIds")).toSet(),
+            updatedAt = extractTimestampMs(data["updatedAt"] ?: data["updatedAtMs"] ?: data["syncedAt"])
+        )
+    }
+
+    private val approvedEnrollmentStatusSet = setOf(
+        "active", "approved", "verified", "enrolled", "completed", "paid", "success", "granted"
+    )
+
+    private val rejectedOrPendingEnrollmentStatusSet = setOf(
+        "pending", "submitted", "under_review", "review", "waiting", "queued",
+        "rejected", "declined", "revoked", "cancelled", "canceled", "expired",
+        "inactive", "failed", "unpaid"
+    )
+
+    fun parseApprovedPackageEnrollmentDoc(docId: String, data: Map<String, Any?>?): PackageEntitlements? {
+        if (data == null || data.isEmpty()) return null
+        if (!isDocActive(data)) return null
+        val rawStatus = firstNonBlankString(
+            data,
+            listOf("status", "approvalStatus", "paymentStatus", "enrollmentStatus", "state")
+        )?.lowercase(Locale.US) ?: ""
+        if (rawStatus in rejectedOrPendingEnrollmentStatusSet) return null
+        val approvedByFlag = (data["isApproved"] as? Boolean == true) ||
+            (data["approved"] as? Boolean == true) ||
+            (data["isActive"] as? Boolean == true) ||
+            (data["isEnrolled"] as? Boolean == true)
+        val isApproved = if (rawStatus.isNotBlank()) {
+            rawStatus in approvedEnrollmentStatusSet
+        } else {
+            approvedByFlag
+        }
+        if (!isApproved) return null
+
+        val base = parsePackageEntitlements(data)
+        val pkgIds = (base.activePackageIds + listOfNotNull(
+            firstNonBlankString(data, listOf("packageId", "pkgId", "adPackageId")),
+            if (docId.startsWith("pkg_")) docId else null
+        )).toSet()
+        val bundleItems = extractBundleItems(data)
+        val courseIds = base.unlockedCourseIds.toMutableSet()
+        val courseKeys = base.unlockedCourseKeys.toMutableSet()
+        val courseDriveIds = base.unlockedCourseDriveFileIds.toMutableSet()
+        val qbIds = base.unlockedQbIds.toMutableSet()
+        val qbDriveIds = base.unlockedQbDriveFileIds.toMutableSet()
+        val examCourseIds = base.unlockedExamCourseIds.toMutableSet()
+        val examIds = base.unlockedExamIds.toMutableSet()
+
+        bundleItems.forEach { b ->
+            val rawKey = b.courseKey.ifBlank { b.effectiveTitle }
+            when (b.type) {
+                "course" -> {
+                    if (b.effectiveId.isNotBlank()) courseIds.add(b.effectiveId)
+                    if (b.driveFileId.isNotBlank()) courseDriveIds.add(b.driveFileId)
+                    normalizeCourseKey(rawKey).takeIf { it.isNotBlank() }?.let { courseKeys.add(it) }
+                }
+                "qb" -> {
+                    if (b.effectiveId.isNotBlank()) qbIds.add(b.effectiveId)
+                    if (b.driveFileId.isNotBlank()) qbDriveIds.add(b.driveFileId)
+                }
+                "exam_course" -> if (b.effectiveId.isNotBlank()) examCourseIds.add(b.effectiveId)
+                "exam" -> if (b.effectiveId.isNotBlank()) examIds.add(b.effectiveId)
+            }
+        }
+        return base.copy(
+            activePackageIds = pkgIds,
+            unlockedCourseIds = courseIds,
+            unlockedCourseKeys = courseKeys,
+            unlockedCourseDriveFileIds = courseDriveIds,
+            unlockedQbIds = qbIds,
+            unlockedQbDriveFileIds = qbDriveIds,
+            unlockedExamCourseIds = examCourseIds,
+            unlockedExamIds = examIds
+        )
+    }
+
+    private fun extractIdList(data: Map<String, Any?>, keys: List<String>): List<String> {
+        val collected = mutableListOf<String>()
+        for (key in keys) {
+            when (val raw = data[key]) {
+                is List<*> -> {
+                    raw.forEach { elem ->
+                        when (elem) {
+                            is String -> elem.trim().takeIf { it.isNotEmpty() }?.let { collected.add(it) }
+                            is Map<*, *> -> {
+                                val idVal = (elem["id"] ?: elem["catalogId"] ?: elem["courseId"] ?: elem["examCourseId"] ?: elem["examId"] ?: elem["driveFileId"])
+                                    ?.toString()?.trim()
+                                if (!idVal.isNullOrEmpty()) collected.add(idVal)
+                            }
+                        }
+                    }
+                    if (collected.isNotEmpty()) return collected.distinct()
+                }
+                is String -> {
+                    if (raw.isNotBlank()) {
+                        val trimmed = raw.trim()
+                        if (trimmed.startsWith("[")) {
+                            try {
+                                val arr = JSONArray(trimmed)
+                                for (i in 0 until arr.length()) {
+                                    arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { collected.add(it) }
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        if (collected.isEmpty()) {
+                            trimmed.split(',', '\n', '|')
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .let { collected.addAll(it) }
+                        }
+                        if (collected.isNotEmpty()) return collected.distinct()
+                    }
+                }
+            }
+        }
+        return collected.distinct()
+    }
+
+    private fun extractFeatureList(data: Map<String, Any?>): List<String> {
+        val keys = listOf("features", "includedFeatures", "items", "highlights", "featureList")
+        val collected = mutableListOf<String>()
+        for (key in keys) {
+            when (val raw = data[key]) {
+                is List<*> -> {
+                    raw.forEach { elem ->
+                        when (elem) {
+                            is String -> elem.trim().takeIf { it.isNotEmpty() }?.let { collected.add(it) }
+                            is Map<*, *> -> {
+                                val text = (elem["label"] ?: elem["title"] ?: elem["name"] ?: elem["text"])?.toString()?.trim()
+                                if (!text.isNullOrEmpty()) collected.add(text)
+                            }
+                        }
+                    }
+                    if (collected.isNotEmpty()) return collected.distinct()
+                }
+                is String -> {
+                    if (raw.isNotBlank()) {
+                        val trimmed = raw.trim()
+                        if (trimmed.startsWith("[")) {
+                            try {
+                                val arr = JSONArray(trimmed)
+                                for (i in 0 until arr.length()) {
+                                    arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { collected.add(it) }
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        if (collected.isEmpty()) {
+                            trimmed.split(',', '\n', '•', '|')
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .let { collected.addAll(it) }
+                        }
+                        if (collected.isNotEmpty()) return collected.distinct()
+                    }
+                }
+            }
+        }
+        // Fallback boolean feature toggles if admin form writes booleans
+        val boolMap = listOf(
+            "includeCourses" to "Courses",
+            "includeQb" to "Question Bank",
+            "includeQuestionBank" to "Question Bank",
+            "includeExams" to "Exams",
+            "includeBooks" to "eBooks",
+            "includeArticles" to "Articles"
+        )
+        for ((k, label) in boolMap) {
+            if (data[k] as? Boolean == true) collected.add(label)
+        }
+        return collected.distinct()
+    }
+
+    private fun extractPriceString(data: Map<String, Any?>, keys: List<String>): String {
+        for (key in keys) {
+            when (val raw = data[key]) {
+                is String -> if (raw.isNotBlank()) return raw.trim()
+                is Number -> {
+                    val d = raw.toDouble()
+                    if (d <= 0.0) return "Free"
+                    return if (d % 1.0 == 0.0) "৳${d.toInt()}" else "৳$d"
+                }
+            }
+        }
+        return ""
     }
 
     private fun firstNonBlankString(data: Map<String, Any?>, keys: List<String>): String? {
@@ -637,25 +1240,55 @@ object AdminVisibilityFilter {
         state: AdminVisibilityState,
         courseLinks: Map<String, CatalogLinkMetadata> = emptyMap(),
         fallbackAllowedCourseIds: Set<String> = emptySet(),
-        fallbackBlockedCourseIds: Set<String> = emptySet()
+        fallbackBlockedCourseIds: Set<String> = emptySet(),
+        wordCountsByCourseId: Map<String, Int> = emptyMap(),
+        progressScoresByCourseId: Map<String, Int> = emptyMap()
     ): List<CourseEntity> {
-        if (!state.isAuthenticated) return emptyList()
-        if (!state.hasContentCatalogLoaded) {
-            return if (fallbackAllowedCourseIds.isEmpty()) emptyList()
+        val rawVisible = if (!state.hasContentCatalogLoaded) {
+            if (fallbackAllowedCourseIds.isEmpty()) emptyList()
             else localCourses.filter { it.id in fallbackAllowedCourseIds && it.id !in fallbackBlockedCourseIds }
+        } else {
+            val active = state.activeCourses
+            val inactive = state.inactiveCourses
+            localCourses.filter { course ->
+                val meta = courseLinks[course.id]
+                val explicitlyInactive = inactive.any {
+                    matchesCatalogItem(course.id, course.title, course.description.orEmpty(), meta, it)
+                }
+                if (explicitlyInactive) return@filter false
+                active.any {
+                    matchesCatalogItem(course.id, course.title, course.description.orEmpty(), meta, it)
+                }
+            }
         }
-        val active = state.activeCourses
-        val inactive = state.inactiveCourses
-        return localCourses.filter { course ->
+        if (rawVisible.size <= 1) return rawVisible
+
+        val ranked = rawVisible.sortedWith(
+            compareByDescending<CourseEntity> { progressScoresByCourseId[it.id] ?: 0 }
+                .thenByDescending { wordCountsByCourseId[it.id] ?: 0 }
+                .thenByDescending { if ((wordCountsByCourseId[it.id] ?: 0) > 0) 1 else 0 }
+                .thenByDescending { if (courseLinks[it.id]?.catalogId?.isNotBlank() == true) 1 else 0 }
+                .thenByDescending { if (it.id.startsWith("cat_c_")) 1 else 0 }
+                .thenByDescending { it.createdAt }
+        )
+        val seenKeys = HashSet<String>()
+        val deduped = ArrayList<CourseEntity>(ranked.size)
+        for (course in ranked) {
             val meta = courseLinks[course.id]
-            val explicitlyInactive = inactive.any {
-                matchesCatalogItem(course.id, course.title, course.description.orEmpty(), meta, it)
-            }
-            if (explicitlyInactive) return@filter false
-            active.any {
-                matchesCatalogItem(course.id, course.title, course.description.orEmpty(), meta, it)
-            }
+            val catalogKey = meta?.catalogId?.takeIf { it.isNotBlank() }?.let { "cat:$it" }
+            val driveKey = (meta?.driveFileId?.takeIf { it.isNotBlank() }
+                ?: AdminCatalogParser.extractDriveIdFromAny(course.description))
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "drive:$it" }
+            val titleKey = AdminCatalogParser.normalizeComparableTitle(course.title)
+                .takeIf { it.isNotBlank() }
+                ?.let { "title:$it" }
+            val keys = listOfNotNull(catalogKey, driveKey, titleKey).ifEmpty { listOf("id:${course.id}") }
+            if (keys.any { it in seenKeys }) continue
+            seenKeys.addAll(keys)
+            deduped.add(course)
         }
+        return deduped
     }
 
     fun filterVisibleWords(
@@ -673,7 +1306,6 @@ object AdminVisibilityFilter {
         qbLinks: Map<String, CatalogLinkMetadata> = emptyMap(),
         fallbackAllowedBankNames: Set<String> = emptySet()
     ): List<QuestionBankEntity> {
-        if (!state.isAuthenticated) return emptyList()
         if (!state.hasContentCatalogLoaded) {
             return if (fallbackAllowedBankNames.isEmpty()) emptyList()
             else allQuestions.filter { it.bankName in fallbackAllowedBankNames }
@@ -699,23 +1331,58 @@ object AdminVisibilityFilter {
         bookLinks: Map<String, CatalogLinkMetadata> = emptyMap(),
         fallbackAllowedBookIds: Set<String> = emptySet()
     ): List<BookEntity> {
-        if (!state.isAuthenticated) return emptyList()
-        if (!state.hasContentCatalogLoaded) {
-            return if (fallbackAllowedBookIds.isEmpty()) emptyList()
+        val rawVisible = if (!state.hasContentCatalogLoaded) {
+            if (fallbackAllowedBookIds.isEmpty()) emptyList()
             else allBooks.filter { it.id in fallbackAllowedBookIds }
-        }
-        val active = state.activeBooks
-        val inactive = state.inactiveBooks
-        return allBooks.filter { book ->
-            val meta = bookLinks[book.id]
-            val explicitlyInactive = inactive.any {
-                matchesCatalogItem(book.id, book.title, book.sourceRef, meta, it)
+        } else {
+            val active = state.activeBooks
+            val inactive = state.inactiveBooks
+            allBooks.filter { book ->
+                val meta = bookLinks[book.id]
+                val explicitlyInactive = inactive.any {
+                    matchesCatalogItem(book.id, book.title, book.sourceRef, meta, it)
+                }
+                if (explicitlyInactive) return@filter false
+                active.any {
+                    matchesCatalogItem(book.id, book.title, book.sourceRef, meta, it)
+                }
             }
-            if (explicitlyInactive) return@filter false
-            active.any {
-                matchesCatalogItem(book.id, book.title, book.sourceRef, meta, it)
-            }
         }
+        if (rawVisible.size <= 1) return rawVisible
+
+        val ranked = rawVisible.sortedWith(
+            compareByDescending<BookEntity> { it.indexStatus == "ready" }
+                .thenByDescending { it.totalPages > 0 }
+                .thenByDescending { it.sourceType == "catalog" }
+                .thenByDescending { it.lastReadPage }
+                .thenByDescending { it.lastOpenedAt }
+                .thenByDescending { it.importedAt }
+        )
+        val seenKeys = HashSet<String>()
+        val deduped = ArrayList<BookEntity>(ranked.size)
+        for (book in ranked) {
+            val driveKey = AdminCatalogParser.extractDriveIdFromAny(book.sourceRef)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "drive:$it" }
+            val catalogKey = bookLinks[book.id]?.catalogId
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "cat:$it" }
+            val titleKey = AdminCatalogParser.normalizeComparableTitle(book.title)
+                .takeIf { it.isNotBlank() }
+                ?.let { "title:$it" }
+            val keys = listOfNotNull(driveKey, catalogKey, titleKey).ifEmpty { listOf("id:${book.id}") }
+            if (keys.any { it in seenKeys }) continue
+            seenKeys.addAll(keys)
+            deduped.add(book)
+        }
+        return deduped
+    }
+
+    private fun isUserPersonalArticle(article: ArticleEntity, linkMeta: CatalogLinkMetadata?): Boolean {
+        if (linkMeta != null && linkMeta.catalogId.isNotBlank()) return false
+        if (article.id.startsWith("cat_art_") || article.id.startsWith("art_sample_")) return false
+        if (article.sourceUrl.startsWith("catalog:")) return false
+        return article.id.startsWith("user_art_")
     }
 
     fun filterVisibleArticles(
@@ -724,15 +1391,17 @@ object AdminVisibilityFilter {
         articleLinks: Map<String, CatalogLinkMetadata> = emptyMap(),
         fallbackAllowedArticleIds: Set<String> = emptySet()
     ): List<ArticleEntity> {
-        if (!state.isAuthenticated) return emptyList()
-        if (!state.hasContentCatalogLoaded) {
-            return if (fallbackAllowedArticleIds.isEmpty()) emptyList()
-            else allArticles.filter { it.id in fallbackAllowedArticleIds }
-        }
-        val active = state.activeArticles
-        val inactive = state.inactiveArticles
         return allArticles.filter { article ->
             val meta = articleLinks[article.id]
+            // Always keep user-added personal articles (added via URL link or paste text) visible
+            if (isUserPersonalArticle(article, meta)) {
+                return@filter true
+            }
+            if (!state.hasContentCatalogLoaded) {
+                return@filter article.id in fallbackAllowedArticleIds
+            }
+            val active = state.activeArticles
+            val inactive = state.inactiveArticles
             val explicitlyInactive = inactive.any {
                 matchesCatalogItem(article.id, article.title, article.sourceUrl, meta, it)
             }
@@ -749,7 +1418,6 @@ object AdminVisibilityFilter {
         examCourseLinks: Map<String, CatalogLinkMetadata> = emptyMap(),
         fallbackAllowedCourseIds: Set<String> = emptySet()
     ): List<ExamCourseEntity> {
-        if (!state.isAuthenticated) return emptyList()
         if (!state.hasExamCatalogLoaded) {
             return if (fallbackAllowedCourseIds.isEmpty()) emptyList()
             else localCourses.filter { it.id in fallbackAllowedCourseIds }
@@ -769,13 +1437,13 @@ object AdminVisibilityFilter {
         visibleExamCourses: List<ExamCourseEntity>,
         state: AdminVisibilityState
     ): List<ExamEntity> {
-        if (!state.isAuthenticated) return emptyList()
         val visibleCourseIds = visibleExamCourses.map { it.id }.toSet()
         if (visibleCourseIds.isEmpty()) return emptyList()
 
         val controls = state.examControls
         return localExams.mapNotNull { exam ->
-            if (exam.courseId !in visibleCourseIds) return@mapNotNull null
+            val examCids = exam.effectiveCourseIds()
+            if (examCids.none { it in visibleCourseIds }) return@mapNotNull null
 
             val matchedControl = controls.firstOrNull { ctrl ->
                 ctrl.id == exam.id ||
@@ -785,7 +1453,7 @@ object AdminVisibilityFilter {
                 ctrl.title.isNotBlank() &&
                     AdminCatalogParser.normalizeComparableTitle(ctrl.title) ==
                     AdminCatalogParser.normalizeComparableTitle(exam.title) &&
-                    (ctrl.courseId.isBlank() || ctrl.courseId == exam.courseId)
+                    (ctrl.courseId.isBlank() || ctrl.courseId in examCids)
             }
 
             if (matchedControl != null && !matchedControl.isActive) {
@@ -800,7 +1468,8 @@ object AdminVisibilityFilter {
                     startTime = matchedControl.startTime?.ifBlank { null } ?: exam.startTime,
                     endTime = matchedControl.endTime?.ifBlank { null } ?: exam.endTime,
                     durationMinutes = matchedControl.durationMinutes ?: exam.durationMinutes,
-                    syllabus = matchedControl.syllabus?.ifBlank { null } ?: exam.syllabus
+                    syllabus = matchedControl.syllabus?.ifBlank { null } ?: exam.syllabus,
+                    instruction = matchedControl.instruction.ifBlank { null } ?: exam.instruction
                 )
             } else {
                 exam
@@ -811,3 +1480,574 @@ object AdminVisibilityFilter {
     private fun sanitizeForId(raw: String): String =
         raw.replace("/", "_").replace("..", "_").trim()
 }
+
+data class AccessibleBundleKeys(
+    val courseIds: Set<String> = emptySet(),
+    val courseKeys: Set<String> = emptySet(),
+    val courseDriveFileIds: Set<String> = emptySet(),
+    val qbIds: Set<String> = emptySet(),
+    val qbDriveFileIds: Set<String> = emptySet(),
+    val examCourseIds: Set<String> = emptySet(),
+    val examIds: Set<String> = emptySet()
+)
+
+data class PackageBundleBreakdown(
+    val courseNames: List<String> = emptyList(),
+    val qbNames: List<String> = emptyList(),
+    val examCourseNames: List<String> = emptyList(),
+    val totalExamCount: Int = 0
+) {
+    val courseCount: Int get() = courseNames.size
+    val qbCount: Int get() = qbNames.size
+    val examCourseCount: Int get() = examCourseNames.size
+
+    fun summaryPills(): List<String> = buildList {
+        if (courseCount > 0) add("$courseCount ${if (courseCount == 1) "Course" else "Courses"}")
+        if (qbCount > 0) add("$qbCount ${if (qbCount == 1) "Question bank" else "Question banks"}")
+        if (totalExamCount > 0) {
+            add("$totalExamCount ${if (totalExamCount == 1) "Exam" else "Exams"}")
+        } else if (examCourseCount > 0) {
+            add("$examCourseCount ${if (examCourseCount == 1) "Exam course" else "Exam courses"}")
+        }
+    }
+}
+
+/**
+ * Resolves whether a Course, Question Bank, or Exam Course is accessible via active Free Packages
+ * or unlocked via the student's PackageEntitlements, and computes package breakdown counts/names.
+ */
+object PackageAccessResolver {
+
+    private fun idVariants(raw: String): Set<String> {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return emptySet()
+        return setOf(
+            clean,
+            clean.lowercase(Locale.US),
+            clean.removePrefix("course_"),
+            clean.removePrefix("course_").lowercase(Locale.US),
+            clean.removePrefix("exam_course_"),
+            clean.removePrefix("exam_course_").lowercase(Locale.US)
+        )
+    }
+
+    internal fun anyIdMatches(targetId: String, candidates: Collection<String>): Boolean {
+        if (candidates.isEmpty() || targetId.isBlank()) return false
+        val targetVars = idVariants(targetId)
+        for (c in candidates) {
+            val cVars = idVariants(c)
+            if (targetVars.any { it in cVars }) return true
+        }
+        return false
+    }
+
+    internal fun anyKeyMatches(rawCandidate: String?, normalizedKeys: Set<String>): Boolean {
+        if (normalizedKeys.isEmpty() || rawCandidate.isNullOrBlank()) return false
+        val norm = AdminCatalogParser.normalizeCourseKey(rawCandidate)
+        if (norm.isBlank()) return false
+        return normalizedKeys.any { key ->
+            key == norm || AdminCatalogParser.normalizeCourseKey(key) == norm
+        }
+    }
+
+    fun expandEntitlementsWithPackages(
+        base: PackageEntitlements,
+        packages: List<RemotePackageAdItem>
+    ): PackageEntitlements {
+        if (base.activePackageIds.isEmpty() || packages.isEmpty()) return base
+        val courses = base.unlockedCourseIds.toMutableSet()
+        val courseKeys = base.unlockedCourseKeys.toMutableSet()
+        val courseDriveIds = base.unlockedCourseDriveFileIds.toMutableSet()
+        val qbs = base.unlockedQbIds.toMutableSet()
+        val qbDriveIds = base.unlockedQbDriveFileIds.toMutableSet()
+        val examCourses = base.unlockedExamCourseIds.toMutableSet()
+        val exams = base.unlockedExamIds.toMutableSet()
+
+        packages.filter { it.id in base.activePackageIds }.forEach { pkg ->
+            courses.addAll(pkg.courseIds)
+            qbs.addAll(pkg.qbIds)
+            examCourses.addAll(pkg.examCourseIds)
+            exams.addAll(pkg.examIds)
+            pkg.bundleItems.forEach { b ->
+                val rawKey = b.courseKey.ifBlank { b.effectiveTitle }
+                when (b.type) {
+                    "course" -> {
+                        if (b.effectiveId.isNotBlank()) courses.add(b.effectiveId)
+                        if (b.driveFileId.isNotBlank()) courseDriveIds.add(b.driveFileId)
+                        AdminCatalogParser.normalizeCourseKey(rawKey).takeIf(String::isNotBlank)?.let { courseKeys.add(it) }
+                    }
+                    "qb" -> {
+                        if (b.effectiveId.isNotBlank()) qbs.add(b.effectiveId)
+                        if (b.driveFileId.isNotBlank()) qbDriveIds.add(b.driveFileId)
+                    }
+                    "exam_course" -> if (b.effectiveId.isNotBlank()) examCourses.add(b.effectiveId)
+                    "exam" -> if (b.effectiveId.isNotBlank()) exams.add(b.effectiveId)
+                }
+            }
+        }
+        return base.copy(
+            unlockedCourseIds = courses,
+            unlockedCourseKeys = courseKeys,
+            unlockedCourseDriveFileIds = courseDriveIds,
+            unlockedQbIds = qbs,
+            unlockedQbDriveFileIds = qbDriveIds,
+            unlockedExamCourseIds = examCourses,
+            unlockedExamIds = exams
+        )
+    }
+
+    /**
+     * Combines all IDs, DriveFileIds, and CourseKeys from active Free Packages AND user-entitled/purchased packages.
+     * Any course, question bank, or exam outside this set stays hidden to the user.
+     */
+    fun collectAccessibleKeys(
+        packages: List<RemotePackageAdItem>,
+        entitlements: PackageEntitlements
+    ): AccessibleBundleKeys {
+        val expanded = expandEntitlementsWithPackages(entitlements, packages)
+        val courses = (expanded.unlockedCourseIds + expanded.directEnrolledCourseIds).toMutableSet()
+        val courseKeys = expanded.unlockedCourseKeys
+            .mapNotNull { AdminCatalogParser.normalizeCourseKey(it).takeIf(String::isNotBlank) }
+            .toMutableSet()
+        val courseDriveIds = expanded.unlockedCourseDriveFileIds.toMutableSet()
+        val qbs = expanded.unlockedQbIds.toMutableSet()
+        val qbDriveIds = expanded.unlockedQbDriveFileIds.toMutableSet()
+        val examCourses = (expanded.unlockedExamCourseIds + expanded.directEnrolledExamCourseIds).toMutableSet()
+        val exams = expanded.unlockedExamIds.toMutableSet()
+
+        packages.filter { it.isActive && it.isFreePackage }.forEach { freePkg ->
+            courses.addAll(freePkg.courseIds)
+            qbs.addAll(freePkg.qbIds)
+            examCourses.addAll(freePkg.examCourseIds)
+            exams.addAll(freePkg.examIds)
+            freePkg.bundleItems.forEach { b ->
+                val rawKey = b.courseKey.ifBlank { b.effectiveTitle }
+                when (b.type) {
+                    "course" -> {
+                        if (b.effectiveId.isNotBlank()) courses.add(b.effectiveId)
+                        if (b.driveFileId.isNotBlank()) courseDriveIds.add(b.driveFileId)
+                        AdminCatalogParser.normalizeCourseKey(rawKey).takeIf(String::isNotBlank)?.let { courseKeys.add(it) }
+                    }
+                    "qb" -> {
+                        if (b.effectiveId.isNotBlank()) qbs.add(b.effectiveId)
+                        if (b.driveFileId.isNotBlank()) qbDriveIds.add(b.driveFileId)
+                    }
+                    "exam_course" -> if (b.effectiveId.isNotBlank()) examCourses.add(b.effectiveId)
+                    "exam" -> if (b.effectiveId.isNotBlank()) exams.add(b.effectiveId)
+                }
+            }
+        }
+        return AccessibleBundleKeys(
+            courseIds = courses,
+            courseKeys = courseKeys,
+            courseDriveFileIds = courseDriveIds,
+            qbIds = qbs,
+            qbDriveFileIds = qbDriveIds,
+            examCourseIds = examCourses,
+            examIds = exams
+        )
+    }
+
+    fun isCourseCatalogItemAccessible(
+        item: RemoteCatalogItem,
+        accessible: AccessibleBundleKeys
+    ): Boolean {
+        if (anyIdMatches(item.id, accessible.courseIds)) return true
+        if (item.driveFileId.isNotBlank() &&
+            (anyIdMatches(item.driveFileId, accessible.courseDriveFileIds) ||
+                anyIdMatches(item.driveFileId, accessible.courseIds))
+        ) {
+            return true
+        }
+        val keyCandidate = item.courseKey.ifBlank { item.title }
+        if (anyKeyMatches(keyCandidate, accessible.courseKeys)) return true
+        if (item.courseKey.isNotBlank() && anyKeyMatches(item.title, accessible.courseKeys)) return true
+        return false
+    }
+
+    fun isQbCatalogItemAccessible(
+        item: RemoteCatalogItem,
+        accessible: AccessibleBundleKeys
+    ): Boolean {
+        if (anyIdMatches(item.id, accessible.qbIds)) return true
+        if (item.driveFileId.isNotBlank() &&
+            (anyIdMatches(item.driveFileId, accessible.qbDriveFileIds) ||
+                anyIdMatches(item.driveFileId, accessible.qbIds))
+        ) {
+            return true
+        }
+        return false
+    }
+
+    fun isExamCourseCatalogItemAccessible(
+        item: RemoteExamCourseItem,
+        accessible: AccessibleBundleKeys,
+        localCourses: List<ExamCourseEntity> = emptyList(),
+        examLinks: Map<String, CatalogLinkMetadata> = emptyMap(),
+        localExams: List<ExamEntity> = emptyList()
+    ): Boolean {
+        val matchedLocal = if (localCourses.isNotEmpty()) {
+            localCourses.firstOrNull { local ->
+                AdminVisibilityFilter.matchesExamCourse(local, examLinks[local.id], item)
+            }
+        } else null
+        val keys = listOfNotNull(
+            item.id.takeIf { it.isNotBlank() },
+            item.excelCourseId.takeIf { it.isNotBlank() },
+            item.driveFileId.takeIf { it.isNotBlank() },
+            matchedLocal?.id?.takeIf { it.isNotBlank() }
+        )
+        if (keys.any { anyIdMatches(it, accessible.examCourseIds) }) return true
+        if (accessible.examIds.isNotEmpty()) {
+            if (matchedLocal != null && localExams.isNotEmpty()) {
+                if (localExams.any { matchedLocal.id in it.effectiveCourseIds() && anyIdMatches(it.id, accessible.examIds) }) {
+                    return true
+                }
+            }
+            if (parsedJsonContainsAnyExamId(item.parsedJson, accessible.examIds)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun parsedJsonContainsAnyExamId(parsedJson: String, targetExamIds: Set<String>): Boolean {
+        if (parsedJson.isBlank() || targetExamIds.isEmpty()) return false
+        return try {
+            val trimmed = parsedJson.trim()
+            val arr = when {
+                trimmed.startsWith("[") -> JSONArray(trimmed)
+                trimmed.startsWith("{") -> {
+                    val obj = JSONObject(trimmed)
+                    obj.optJSONArray("exams") ?: obj.optJSONArray("sheets") ?: obj.optJSONArray("papers")
+                }
+                else -> null
+            } ?: return false
+            for (i in 0 until arr.length()) {
+                val e = arr.optJSONObject(i) ?: continue
+                val candidates = listOf(
+                    e.optString("id", ""),
+                    e.optString("examId", ""),
+                    e.optString("rawExamId", "")
+                ).filter { it.isNotBlank() }
+                if (candidates.any { anyIdMatches(it, targetExamIds) }) return true
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isLocalCourseAccessible(
+        course: CourseEntity,
+        linkMeta: CatalogLinkMetadata?,
+        state: AdminVisibilityState,
+        accessible: AccessibleBundleKeys
+    ): Boolean {
+        if (state.hasContentCatalogLoaded) {
+            val matchedRemote = state.activeCourses.firstOrNull {
+                AdminVisibilityFilter.matchesCatalogItem(course.id, course.title, course.description.orEmpty(), linkMeta, it)
+            } ?: return false
+            return isCourseCatalogItemAccessible(matchedRemote, accessible)
+        }
+        val localKeys = listOfNotNull(
+            course.id.takeIf { it.isNotBlank() },
+            linkMeta?.catalogId?.takeIf { it.isNotBlank() }
+        )
+        if (localKeys.any { anyIdMatches(it, accessible.courseIds) }) return true
+
+        val localDriveIds = listOfNotNull(
+            linkMeta?.driveFileId?.takeIf { it.isNotBlank() },
+            AdminCatalogParser.extractDriveIdFromAny(course.description)
+        )
+        if (localDriveIds.any { anyIdMatches(it, accessible.courseDriveFileIds) || anyIdMatches(it, accessible.courseIds) }) {
+            return true
+        }
+        return anyKeyMatches(course.title, accessible.courseKeys)
+    }
+
+    fun isLocalQbBankAccessible(
+        bankName: String,
+        linkMeta: CatalogLinkMetadata?,
+        state: AdminVisibilityState,
+        accessible: AccessibleBundleKeys
+    ): Boolean {
+        if (state.hasContentCatalogLoaded) {
+            val matchedRemote = state.activeQbFiles.firstOrNull {
+                AdminVisibilityFilter.matchesCatalogItem(bankName, bankName, "", linkMeta, it)
+            } ?: return false
+            return isQbCatalogItemAccessible(matchedRemote, accessible)
+        }
+        val localKeys = listOfNotNull(
+            bankName.takeIf { it.isNotBlank() },
+            linkMeta?.catalogId?.takeIf { it.isNotBlank() }
+        )
+        if (localKeys.any { anyIdMatches(it, accessible.qbIds) }) return true
+        val driveId = linkMeta?.driveFileId?.takeIf { it.isNotBlank() }
+        return driveId != null && (anyIdMatches(driveId, accessible.qbDriveFileIds) || anyIdMatches(driveId, accessible.qbIds))
+    }
+
+    fun isLocalExamCourseAccessible(
+        course: ExamCourseEntity,
+        linkMeta: CatalogLinkMetadata?,
+        state: AdminVisibilityState,
+        accessible: AccessibleBundleKeys,
+        localExamsForCourse: List<ExamEntity> = emptyList()
+    ): Boolean {
+        if (state.hasExamCatalogLoaded) {
+            val matchedRemote = state.activeExamCourses.firstOrNull {
+                AdminVisibilityFilter.matchesExamCourse(course, linkMeta, it)
+            } ?: return false
+            val keys = listOfNotNull(
+                matchedRemote.id.takeIf { it.isNotBlank() },
+                matchedRemote.excelCourseId.takeIf { it.isNotBlank() },
+                matchedRemote.driveFileId.takeIf { it.isNotBlank() },
+                course.id.takeIf { it.isNotBlank() },
+                linkMeta?.catalogId?.takeIf { it.isNotBlank() },
+                linkMeta?.driveFileId?.takeIf { it.isNotBlank() }
+            )
+            if (keys.any { anyIdMatches(it, accessible.examCourseIds) }) return true
+            return localExamsForCourse.any { anyIdMatches(it.id, accessible.examIds) }
+        }
+        val localKeys = listOfNotNull(
+            course.id.takeIf { it.isNotBlank() },
+            linkMeta?.catalogId?.takeIf { it.isNotBlank() },
+            linkMeta?.driveFileId?.takeIf { it.isNotBlank() },
+            AdminCatalogParser.extractDriveIdFromAny(course.sourceUrl)
+        )
+        if (localKeys.any { anyIdMatches(it, accessible.examCourseIds) }) return true
+        return localExamsForCourse.any { anyIdMatches(it.id, accessible.examIds) }
+    }
+
+    fun isExamEntityAccessible(
+        exam: ExamEntity,
+        course: ExamCourseEntity?,
+        courseLinkMeta: CatalogLinkMetadata?,
+        state: AdminVisibilityState,
+        accessible: AccessibleBundleKeys
+    ): Boolean {
+        if (exam.effectiveCourseIds().any { anyIdMatches(it, accessible.examCourseIds) }) {
+            return true
+        }
+        if (course != null) {
+            val matchedRemote = if (state.hasExamCatalogLoaded) {
+                state.activeExamCourses.firstOrNull {
+                    AdminVisibilityFilter.matchesExamCourse(course, courseLinkMeta, it)
+                }
+            } else null
+            val courseKeys = buildList {
+                add(course.id)
+                courseLinkMeta?.catalogId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                courseLinkMeta?.driveFileId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                matchedRemote?.let { r ->
+                    add(r.id)
+                    if (r.excelCourseId.isNotBlank()) add(r.excelCourseId)
+                    if (r.driveFileId.isNotBlank()) add(r.driveFileId)
+                }
+            }
+            if (courseKeys.any { anyIdMatches(it, accessible.examCourseIds) }) return true
+        }
+        return anyIdMatches(exam.id, accessible.examIds)
+    }
+
+    fun resolvePackageBreakdown(
+        pkg: RemotePackageAdItem,
+        activeCourses: List<RemoteCatalogItem>,
+        activeQbFiles: List<RemoteCatalogItem>,
+        activeExamCourses: List<RemoteExamCourseItem>,
+        examControls: List<RemoteExamControlItem> = emptyList(),
+        localCourses: List<CourseEntity> = emptyList(),
+        localExamCourses: List<ExamCourseEntity> = emptyList(),
+        localExams: List<ExamEntity> = emptyList(),
+        courseLinks: Map<String, CatalogLinkMetadata> = emptyMap(),
+        examLinks: Map<String, CatalogLinkMetadata> = emptyMap()
+    ): PackageBundleBreakdown {
+        val courseNames = mutableListOf<String>()
+        pkg.courseIds.forEach { rawId ->
+            val bundleHint = pkg.bundleItems.firstOrNull { it.type == "course" && anyIdMatches(rawId, listOf(it.effectiveId)) }
+            val remote = activeCourses.firstOrNull {
+                anyIdMatches(rawId, listOfNotNull(it.id, it.driveFileId.takeIf(String::isNotBlank)))
+            }
+            val local = if (remote == null) {
+                localCourses.firstOrNull { c ->
+                    anyIdMatches(rawId, listOfNotNull(c.id, courseLinks[c.id]?.catalogId?.takeIf(String::isNotBlank)))
+                }
+            } else null
+            val resolvedTitle = (remote?.title ?: local?.title ?: bundleHint?.effectiveTitle ?: rawId.removePrefix("course_")).trim()
+            if (resolvedTitle.isNotEmpty() && resolvedTitle !in courseNames) {
+                courseNames.add(resolvedTitle)
+            }
+        }
+
+        val qbNames = mutableListOf<String>()
+        pkg.qbIds.forEach { rawId ->
+            val bundleHint = pkg.bundleItems.firstOrNull { it.type == "qb" && anyIdMatches(rawId, listOf(it.effectiveId)) }
+            val remote = activeQbFiles.firstOrNull {
+                anyIdMatches(rawId, listOfNotNull(it.id, it.driveFileId.takeIf(String::isNotBlank)))
+            }
+            val resolvedTitle = (remote?.title ?: bundleHint?.effectiveTitle ?: rawId).trim()
+            if (resolvedTitle.isNotEmpty() && resolvedTitle !in qbNames) {
+                qbNames.add(resolvedTitle)
+            }
+        }
+
+        val examCourseNames = mutableListOf<String>()
+        val coveredLocalExamIds = HashSet<String>()
+        var totalExams = 0
+
+        fun isExamActive(exam: ExamEntity): Boolean {
+            val examCids = exam.effectiveCourseIds()
+            val ctrl = examControls.firstOrNull { c ->
+                c.id == exam.id || c.examId == exam.id || c.id == exam.id.replace("/", "_").replace("..", "_").trim()
+            } ?: examControls.firstOrNull { c ->
+                c.title.isNotBlank() &&
+                    AdminCatalogParser.normalizeComparableTitle(c.title) == AdminCatalogParser.normalizeComparableTitle(exam.title) &&
+                    (c.courseId.isBlank() || c.courseId in examCids)
+            }
+            return ctrl?.isActive != false
+        }
+
+        pkg.examCourseIds.forEach { rawId ->
+            val bundleHint = pkg.bundleItems.firstOrNull { it.type == "exam_course" && anyIdMatches(rawId, listOf(it.effectiveId)) }
+            val remote = activeExamCourses.firstOrNull {
+                anyIdMatches(
+                    rawId,
+                    listOfNotNull(
+                        it.id,
+                        it.excelCourseId.takeIf(String::isNotBlank),
+                        it.driveFileId.takeIf(String::isNotBlank)
+                    )
+                )
+            }
+            val local = if (remote != null) {
+                localExamCourses.firstOrNull { lc -> AdminVisibilityFilter.matchesExamCourse(lc, examLinks[lc.id], remote) }
+            } else {
+                localExamCourses.firstOrNull { lc ->
+                    anyIdMatches(rawId, listOfNotNull(lc.id, examLinks[lc.id]?.catalogId?.takeIf(String::isNotBlank)))
+                }
+            }
+            val courseTitle = (remote?.title ?: local?.title ?: bundleHint?.effectiveTitle ?: rawId.removePrefix("exam_course_")).trim()
+            if (courseTitle.isNotEmpty() && courseTitle !in examCourseNames) {
+                examCourseNames.add(courseTitle)
+            }
+            val activeLocalExams = if (local != null) {
+                localExams.filter { local.id in it.effectiveCourseIds() && isExamActive(it) }
+            } else emptyList()
+
+            if (activeLocalExams.isNotEmpty()) {
+                totalExams += activeLocalExams.size
+                activeLocalExams.forEach { coveredLocalExamIds.add(it.id) }
+            } else if (remote != null && remote.examCount > 0) {
+                totalExams += remote.examCount
+            }
+        }
+
+        if (pkg.examIds.isNotEmpty()) {
+            var extraUncoveredExams = 0
+            pkg.examIds.distinct().forEach { rawExamId ->
+                val matchedExam = localExams.firstOrNull { anyIdMatches(rawExamId, listOf(it.id)) }
+                if (matchedExam != null) {
+                    if (matchedExam.id !in coveredLocalExamIds && isExamActive(matchedExam)) {
+                        coveredLocalExamIds.add(matchedExam.id)
+                        extraUncoveredExams++
+                        val parentLocal = localExamCourses.firstOrNull { it.id in matchedExam.effectiveCourseIds() }
+                        val parentRemote = if (parentLocal != null) {
+                            activeExamCourses.firstOrNull { AdminVisibilityFilter.matchesExamCourse(parentLocal, examLinks[parentLocal.id], it) }
+                        } else null
+                        val parentTitle = (parentRemote?.title ?: parentLocal?.title).orEmpty().trim()
+                        if (parentTitle.isNotEmpty() && parentTitle !in examCourseNames) {
+                            examCourseNames.add(parentTitle)
+                        }
+                    }
+                } else if (pkg.examCourseIds.isEmpty()) {
+                    extraUncoveredExams++
+                }
+            }
+            totalExams += extraUncoveredExams
+        }
+
+        return PackageBundleBreakdown(
+            courseNames = courseNames,
+            qbNames = qbNames,
+            examCourseNames = examCourseNames,
+            totalExamCount = totalExams
+        )
+    }
+
+    fun findBlockingPackageForCourse(
+        item: RemoteCatalogItem,
+        packages: List<RemotePackageAdItem>,
+        entitlements: PackageEntitlements,
+        alreadyInstalledLocally: Boolean = false
+    ): RemotePackageAdItem? {
+        if (alreadyInstalledLocally) return null
+        val accessible = collectAccessibleKeys(packages, entitlements)
+        if (isCourseCatalogItemAccessible(item, accessible)) return null
+        val expanded = expandEntitlementsWithPackages(entitlements, packages)
+        val itemKeys = listOfNotNull(
+            item.id.takeIf { it.isNotBlank() },
+            item.driveFileId.takeIf { it.isNotBlank() }
+        )
+        val matchingPaid = packages.filter { pkg ->
+            pkg.isActive && !pkg.isFreePackage && itemKeys.any { anyIdMatches(it, pkg.courseIds) }
+        }
+        if (matchingPaid.isEmpty()) return null
+        val hasUnlockedPackage = matchingPaid.any { it.id in expanded.activePackageIds }
+        return if (hasUnlockedPackage) null else matchingPaid.first()
+    }
+
+    fun findBlockingPackageForQb(
+        item: RemoteCatalogItem,
+        packages: List<RemotePackageAdItem>,
+        entitlements: PackageEntitlements,
+        alreadyInstalledLocally: Boolean = false
+    ): RemotePackageAdItem? {
+        if (alreadyInstalledLocally) return null
+        val accessible = collectAccessibleKeys(packages, entitlements)
+        if (isQbCatalogItemAccessible(item, accessible)) return null
+        val expanded = expandEntitlementsWithPackages(entitlements, packages)
+        val itemKeys = listOfNotNull(
+            item.id.takeIf { it.isNotBlank() },
+            item.driveFileId.takeIf { it.isNotBlank() }
+        )
+        val matchingPaid = packages.filter { pkg ->
+            pkg.isActive && !pkg.isFreePackage && itemKeys.any { anyIdMatches(it, pkg.qbIds) }
+        }
+        if (matchingPaid.isEmpty()) return null
+        val hasUnlockedPackage = matchingPaid.any { it.id in expanded.activePackageIds }
+        return if (hasUnlockedPackage) null else matchingPaid.first()
+    }
+
+    fun findBlockingPackageForExamCourse(
+        item: RemoteExamCourseItem,
+        packages: List<RemotePackageAdItem>,
+        entitlements: PackageEntitlements,
+        alreadyEnrolledLocally: Boolean = false
+    ): RemotePackageAdItem? {
+        if (alreadyEnrolledLocally) return null
+        val accessible = collectAccessibleKeys(packages, entitlements)
+        if (isExamCourseCatalogItemAccessible(item, accessible)) return null
+        val expanded = expandEntitlementsWithPackages(entitlements, packages)
+        val itemKeys = listOfNotNull(
+            item.id.takeIf { it.isNotBlank() },
+            item.excelCourseId.takeIf { it.isNotBlank() },
+            item.driveFileId.takeIf { it.isNotBlank() }
+        )
+        val matchingPaid = packages.filter { pkg ->
+            pkg.isActive && !pkg.isFreePackage && itemKeys.any { anyIdMatches(it, pkg.examCourseIds) }
+        }
+        if (matchingPaid.isEmpty()) return null
+        val hasUnlockedPackage = matchingPaid.any { it.id in expanded.activePackageIds }
+        return if (hasUnlockedPackage) null else matchingPaid.first()
+    }
+
+    fun resolvePrimaryInAppRouteForPackage(pkg: RemotePackageAdItem): String? {
+        return when {
+            pkg.courseIds.isNotEmpty() -> "courses"
+            pkg.examCourseIds.isNotEmpty() || pkg.examIds.isNotEmpty() -> "exam"
+            pkg.qbIds.isNotEmpty() -> "question_bank"
+            else -> null
+        }
+    }
+}
+

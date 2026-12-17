@@ -833,3 +833,82 @@ object ArticleParser {
         results
     }
 }
+
+data class SharedArticleDraft(
+    val url: String = "",
+    val rawText: String = "",
+    val suggestedTitle: String = "",
+    val isUrlShare: Boolean = false,
+    val errorMessage: String? = null
+)
+
+object SharedArticleIntentParser {
+    private val httpUrlRegex = Regex("""https?://[^\s<>"'\[\]]+""", RegexOption.IGNORE_CASE)
+    private val wwwUrlRegex = Regex("""\bwww\.[a-z0-9.-]+\.[a-z]{2,}[^\s<>"'\[\]]*""", RegexOption.IGNORE_CASE)
+
+    fun parse(sharedText: String?, sharedSubject: String? = null): SharedArticleDraft? {
+        val raw = sharedText?.trim().orEmpty()
+        val subject = sharedSubject?.trim().orEmpty()
+        if (raw.isBlank() && subject.isBlank()) return null
+
+        val rawMatch = httpUrlRegex.find(raw)?.value ?: wwwUrlRegex.find(raw)?.value
+        if (rawMatch != null) {
+            val cleanedUrl = trimTrailingUrlPunctuation(rawMatch)
+            val normalizedUrl = if (
+                cleanedUrl.startsWith("http://", ignoreCase = true) ||
+                cleanedUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                cleanedUrl
+            } else {
+                "https://$cleanedUrl"
+            }
+
+            val remainder = raw.replace(rawMatch, " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .trim('-', '|', ':', '–', '—', '•')
+                .trim()
+
+            // Treat as a URL article share when the shared text is purely a link or a short headline + link
+            if (remainder.length <= 220) {
+                val titleHint = subject.ifBlank {
+                    remainder.takeIf { it.length in 3..140 && !it.startsWith("http", ignoreCase = true) }.orEmpty()
+                }
+                return SharedArticleDraft(
+                    url = normalizedUrl,
+                    rawText = raw,
+                    suggestedTitle = titleHint,
+                    isUrlShare = true
+                )
+            }
+        }
+
+        val fallbackContent = raw.ifBlank { subject }
+        return SharedArticleDraft(
+            url = "",
+            rawText = fallbackContent,
+            suggestedTitle = if (raw.isNotBlank()) subject else "",
+            isUrlShare = false
+        )
+    }
+
+    private fun trimTrailingUrlPunctuation(candidate: String): String {
+        var result = candidate
+        while (result.isNotEmpty()) {
+            val last = result.last()
+            val shouldTrim = when (last) {
+                '.', ',', ';', ':', '!', '?', '"', '\'' -> true
+                ')' -> result.count { it == '(' } < result.count { it == ')' }
+                ']' -> result.count { it == '[' } < result.count { it == ']' }
+                else -> false
+            }
+            if (shouldTrim) {
+                result = result.dropLast(1)
+            } else {
+                break
+            }
+        }
+        return result
+    }
+}
+

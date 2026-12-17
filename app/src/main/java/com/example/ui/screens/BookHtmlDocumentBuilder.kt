@@ -54,6 +54,53 @@ object BookHtmlDocumentBuilder {
         "svg" to "image/svg+xml"
     )
 
+    private const val MAX_CONTINUOUS_HTML_CACHE = 6
+    private val continuousHtmlCacheLock = Any()
+    private val continuousHtmlCache = object : LinkedHashMap<String, String>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > MAX_CONTINUOUS_HTML_CACHE
+    }
+
+    fun buildContinuousCacheKey(
+        bookId: String,
+        pages: List<BookPageEntity>,
+        ebookPrefs: EbookReaderPreferences,
+        readerTheme: ReaderThemePalette,
+        highlightsByPage: Map<Int, List<BookHighlightEntity>>,
+        searchHighlightPage: Int?,
+        searchHighlightQuery: String?,
+        highlightParagraph: String?,
+        paperBackgroundColor: Color,
+        bookTitle: String
+    ): String {
+        val sb = StringBuilder(128)
+        sb.append(bookId).append('|')
+        sb.append(pages.firstOrNull()?.pageNumber ?: 0).append('-').append(pages.lastOrNull()?.pageNumber ?: 0)
+            .append(':').append(pages.size).append('|')
+        var pageContentHash = 17L
+        for (p in pages) {
+            pageContentHash = 31L * pageContentHash + p.pageNumber
+            pageContentHash = 31L * pageContentHash + p.htmlContent.hashCode()
+            pageContentHash = 31L * pageContentHash + p.textContent.hashCode()
+        }
+        sb.append(java.lang.Long.toHexString(pageContentHash)).append('|')
+        sb.append(ebookPrefs.hashCode()).append('|')
+        sb.append(readerTheme.key).append('|')
+        sb.append(paperBackgroundColor.toArgb()).append('|')
+        sb.append(bookTitle.hashCode()).append('|')
+        sb.append(highlightsByPage.hashCode()).append('|')
+        sb.append(searchHighlightPage ?: -1).append('|')
+        sb.append(searchHighlightQuery.orEmpty().hashCode()).append('|')
+        sb.append(highlightParagraph.orEmpty().hashCode())
+        return sb.toString()
+    }
+
+    fun peekCachedContinuousHtml(cacheKey: String): String? {
+        synchronized(continuousHtmlCacheLock) {
+            return continuousHtmlCache[cacheKey]
+        }
+    }
+
     /**
      * Cleans noisy auto-generated file identifiers (e.g. "বাংলাদেশ বিষয়াবলি id-b123...")
      * or trailing file extensions from book titles for calm editorial headers.
@@ -186,6 +233,20 @@ object BookHtmlDocumentBuilder {
         paperBackgroundColor: Color = readerTheme.background,
         bookTitle: String = ""
     ): String {
+        val cacheKey = buildContinuousCacheKey(
+            bookId = pages.firstOrNull()?.bookId.orEmpty(),
+            pages = pages,
+            ebookPrefs = ebookPrefs,
+            readerTheme = readerTheme,
+            highlightsByPage = highlightsByPage,
+            searchHighlightPage = searchHighlightPage,
+            searchHighlightQuery = searchHighlightQuery,
+            highlightParagraph = highlightParagraph,
+            paperBackgroundColor = paperBackgroundColor,
+            bookTitle = bookTitle
+        )
+        peekCachedContinuousHtml(cacheKey)?.let { return it }
+
         val sampleText = pages.asSequence()
             .take(6)
             .joinToString(" ") { it.textContent.take(240) }
@@ -278,7 +339,11 @@ object BookHtmlDocumentBuilder {
             horizontalPaddingPx = horizontalPaddingPx,
             topInsetPx = topInsetPx,
             bottomInsetPx = bottomInsetPx
-        )
+        ).also { compiled ->
+            synchronized(continuousHtmlCacheLock) {
+                continuousHtmlCache[cacheKey] = compiled
+            }
+        }
     }
 
     private fun wrapEditorialDocument(
@@ -484,16 +549,25 @@ object BookHtmlDocumentBuilder {
                 p.word-cell-p:last-child {
                   margin-bottom: 0;
                 }
-                h1, h2, h3, h4, h5, h6 {
+                h1, h2, h3, h4, h5, h6,
+                .word-doc-title, .word-doc-subtitle {
                   margin: 1.12em 0 0.48em 0;
+                  margin-left: 0 !important;
+                  padding-left: 0 !important;
+                  text-indent: 0 !important;
                   line-height: 1.3;
                   font-weight: 700;
                   color: var(--reader-ink);
                 }
+                h1.word-box, h2.word-box, h3.word-box, h4.word-box, h5.word-box, h6.word-box {
+                  padding-left: 12px !important;
+                }
                 main.reader-page > h1:first-child,
                 main.reader-page > h2:first-child,
                 main.reader-page > .word-cols:first-child > h1:first-child,
-                main.reader-page > .word-cols:first-child > h2:first-child {
+                main.reader-page > .word-cols:first-child > h2:first-child,
+                section.book-page-section > h1:first-child,
+                section.book-page-section > h2:first-child {
                   margin-top: 0.1em;
                 }
                 h1.word-doc-title {
@@ -813,7 +887,7 @@ object BookHtmlDocumentBuilder {
 
         val corsHeaders = mapOf(
             "Access-Control-Allow-Origin" to "https://$ASSET_HOST",
-            "Cache-Control" to "no-store"
+            "Cache-Control" to "public, max-age=31536000, immutable"
         )
 
         val path = uri.path.orEmpty()
@@ -965,6 +1039,81 @@ object BookHtmlDocumentBuilder {
         }
     }
 
+    private fun isHorizontalBlankChar(c: Char): Boolean {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+            c == '\u00A0' || c == '\u2002' || c == '\u2003' ||
+            c == '\u2007' || c == '\u2008' || c == '\u2009' ||
+            c == '\u200A' || c == '\u200B' || c == '\u3000' || c == '\uFEFF'
+    }
+
+    private fun trimLeadingHorizontalSpace(root: Element) {
+        fun trimFirst(node: Node): Boolean {
+            if (node is TextNode) {
+                val raw = node.wholeText
+                var idx = 0
+                while (idx < raw.length && isHorizontalBlankChar(raw[idx])) {
+                    idx++
+                }
+                if (idx >= raw.length) {
+                    node.remove()
+                    return false
+                }
+                if (idx > 0) {
+                    node.text(raw.substring(idx))
+                }
+                return true
+            }
+            if (node is Element) {
+                val tag = node.tagName().lowercase(Locale.US)
+                if (tag == "img" || tag == "svg" || tag == "table" || tag == "hr" || tag == "sup" || tag == "sub") {
+                    return true
+                }
+                if (node.hasClass("word-tab") || tag == "br") {
+                    node.remove()
+                    return false
+                }
+                val children = node.childNodes().toList()
+                for (child in children) {
+                    if (trimFirst(child)) {
+                        return true
+                    }
+                }
+                node.remove()
+                return false
+            }
+            return false
+        }
+
+        val children = root.childNodes().toList()
+        for (child in children) {
+            if (trimFirst(child)) break
+        }
+    }
+
+    private fun isHeadlineLikeParagraph(el: Element): Boolean {
+        if (el.selectFirst("img, svg, table, hr") != null) return false
+        val cleanText = el.text().replace('\u00A0', ' ').trim()
+        if (cleanText.length !in 2..95) return false
+        if (cleanText.endsWith(".") || cleanText.endsWith("।")) return false
+        val rawStyle = el.attr("style").lowercase(Locale.US)
+        if (rawStyle.contains("font-weight:bold") || rawStyle.contains("font-weight: bold") ||
+            rawStyle.contains("font-weight:700") || rawStyle.contains("font-weight: 700") ||
+            rawStyle.contains("font-weight:600") || rawStyle.contains("font-weight: 600")
+        ) {
+            return true
+        }
+        val boldChars = el.select("strong, b").sumOf { it.text().replace('\u00A0', ' ').trim().length }
+        if (boldChars > 0 && boldChars >= (cleanText.length * 0.8f).toInt()) {
+            return true
+        }
+        if (Regex("""^(?:chapter|unit|lesson|part|module|section|অধ্যায়|অধ্যায়|পরিচ্ছেদ|পাঠ)\b.*""", RegexOption.IGNORE_CASE)
+                .matches(cleanText)
+        ) {
+            return true
+        }
+        return false
+    }
+
     private fun normalizeEditorialDom(body: Element) {
         val allElements = body.allElements.toList()
         for (el in allElements) {
@@ -991,23 +1140,37 @@ object BookHtmlDocumentBuilder {
                 el.removeAttr("face")
             }
 
+            val isCodeOrMath = el.hasClass("word-code") || el.hasClass("word-math-inline") || el.hasClass("word-math-block")
+            val isListItem = el.hasClass("word-li")
+            val isExplicitHeading = tag in setOf("h1", "h2", "h3", "h4", "h5", "h6") ||
+                el.hasClass("word-doc-title") || el.hasClass("word-doc-subtitle")
+            val isParagraph = tag == "p"
+            val isTableCell = tag == "td" || tag == "th" || el.parents().any { it.tagName().equals("td", true) || it.tagName().equals("th", true) }
+            val isHeadlineParagraph = isParagraph && !isTableCell && isHeadlineLikeParagraph(el)
+            val isHeading = isExplicitHeading || isHeadlineParagraph
+
+            // Trim accidental leading tabs (<span class="word-tab">), &nbsp;, and spaces on headings, paragraphs, and list bodies
+            if (isHeading || (isParagraph && !isCodeOrMath) || el.hasClass("word-li-body")) {
+                trimLeadingHorizontalSpace(el)
+            }
+
             val rawStyle = el.attr("style")
             if (rawStyle.isBlank()) continue
 
-            val isCodeOrMath = el.hasClass("word-code") || el.hasClass("word-math-inline") || el.hasClass("word-math-block")
-            val isListItem = el.hasClass("word-li")
-            val isHeading = tag in setOf("h1", "h2", "h3", "h4", "h5", "h6")
-            val isParagraph = tag == "p"
-            val isTableCell = tag == "td" || tag == "th"
-
-            val cleanedDeclarations = mutableListOf<String>()
-            for (part in rawStyle.split(';')) {
+            // Detect hanging indent (negative text-indent paired with positive margin-left)
+            val declarations = rawStyle.split(';').mapNotNull { part ->
                 val colonIdx = part.indexOf(':')
-                if (colonIdx <= 0) continue
+                if (colonIdx <= 0) return@mapNotNull null
                 val prop = part.substring(0, colonIdx).trim().lowercase(Locale.US)
                 val value = part.substring(colonIdx + 1).trim()
-                if (prop.isEmpty() || value.isEmpty()) continue
+                if (prop.isEmpty() || value.isEmpty()) null else prop to value
+            }
+            val hasNegativeTextIndent = declarations.any { (p, v) ->
+                p == "text-indent" && (parseCssPoints(v) ?: 0f) < 0f
+            }
 
+            val cleanedDeclarations = mutableListOf<String>()
+            for ((prop, value) in declarations) {
                 when (prop) {
                     "font-family" -> {
                         // Strip embedded desktop/Word font families (e.g. SutonnyMJ, Sonar Bangla, Vrinda, Calibri)
@@ -1026,26 +1189,38 @@ object BookHtmlDocumentBuilder {
                         cleanedDeclarations.add("$prop:$value")
                     }
                     "padding-left" -> {
-                        if (isListItem) {
-                            val pt = parseCssPoints(value)
-                            if (pt != null) {
-                                val normalizedPx = when {
-                                    pt <= 28f -> 4
-                                    pt <= 56f -> 18
-                                    pt <= 84f -> 30
-                                    else -> 42
-                                }
-                                cleanedDeclarations.add("padding-left:${normalizedPx}px")
-                            } else {
-                                cleanedDeclarations.add("$prop:$value")
+                        if (isHeading) {
+                            // Keep callout box padding only if styled as a box; otherwise keep headings flush left
+                            if (el.hasClass("word-box")) {
+                                cleanedDeclarations.add("padding-left:12px")
                             }
+                        } else if (isListItem) {
+                            val liBody = el.selectFirst(".word-li-body")
+                            if (liBody != null && isHeadlineLikeParagraph(liBody)) {
+                                cleanedDeclarations.add("padding-left:0px")
+                            } else {
+                                val pt = parseCssPoints(value)
+                                if (pt != null) {
+                                    val normalizedPx = when {
+                                        pt <= 28f -> 4
+                                        pt <= 56f -> 18
+                                        pt <= 84f -> 30
+                                        else -> 42
+                                    }
+                                    cleanedDeclarations.add("padding-left:${normalizedPx}px")
+                                } else {
+                                    cleanedDeclarations.add("$prop:$value")
+                                }
+                            }
+                        } else if (isParagraph && !el.hasClass("word-box")) {
+                            continue
                         } else {
                             cleanedDeclarations.add("$prop:$value")
                         }
                     }
                     "margin-left" -> {
-                        if (isHeading) {
-                            // Keep headings crisp and flush with the editorial margin
+                        if (isHeading || (isParagraph && hasNegativeTextIndent)) {
+                            // Keep headings and hanging-indent paragraphs crisp and flush with the editorial margin
                             continue
                         } else if (isParagraph || isListItem) {
                             val pt = parseCssPoints(value)
@@ -1068,7 +1243,11 @@ object BookHtmlDocumentBuilder {
                         cleanedDeclarations.add("$prop:$value")
                     }
                     "text-indent" -> {
-                        if (isParagraph || isHeading || isListItem) {
+                        if (isHeading) {
+                            // Headlines never take a first-line indent gap on the left
+                            continue
+                        }
+                        if (isParagraph || isListItem) {
                             val pt = parseCssPoints(value)
                             if (pt != null && (pt < 0f || pt > 20f)) {
                                 continue
@@ -1100,6 +1279,8 @@ object BookHtmlDocumentBuilder {
         return when {
             v.endsWith("pt") -> v.removeSuffix("pt").trim().toFloatOrNull()
             v.endsWith("px") -> v.removeSuffix("px").trim().toFloatOrNull()?.times(0.75f)
+            v.endsWith("em") -> v.removeSuffix("em").trim().toFloatOrNull()?.times(12f)
+            v.endsWith("rem") -> v.removeSuffix("rem").trim().toFloatOrNull()?.times(12f)
             v.endsWith("in") -> v.removeSuffix("in").trim().toFloatOrNull()?.times(72f)
             v.endsWith("cm") -> v.removeSuffix("cm").trim().toFloatOrNull()?.times(28.35f)
             v.endsWith("mm") -> v.removeSuffix("mm").trim().toFloatOrNull()?.times(2.835f)
