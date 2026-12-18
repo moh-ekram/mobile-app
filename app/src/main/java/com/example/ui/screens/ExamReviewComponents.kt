@@ -1,10 +1,10 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.PieChartOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,11 +30,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -48,7 +53,6 @@ import com.example.data.model.ExamAggregatedReviewRow
 import com.example.data.model.ExamEntity
 import com.example.data.model.ExamQuestionEntity
 import com.example.data.model.ExamQuestionFlag
-import com.example.data.model.ExamQuestionParticipantStats
 import com.example.data.model.ExamQuestionReviewFilter
 import com.example.ui.components.ExplanationRichContent
 import com.example.ui.components.ExplanationSourceToggleButton
@@ -151,9 +155,6 @@ fun ExamMarksheetQuestionCard(
     isSkipped: Boolean,
     isExplanationExpandedByDefault: Boolean,
     flag: ExamQuestionFlag?,
-    participantStats: ExamQuestionParticipantStats?,
-    isStatsLoading: Boolean,
-    onRequestLoadStats: () -> Unit,
     onUpdateFlagTags: (List<String>) -> Unit,
     onFindBookPassages: (suspend (ExamEntity, ExamQuestionEntity) -> List<BookPassageMatch>)? = null,
     onOpenBookPassage: (BookPassageMatch) -> Unit = {},
@@ -177,9 +178,6 @@ fun ExamMarksheetQuestionCard(
 
     var isExplanationExpanded by remember(exam.id, question.id, isExplanationExpandedByDefault) {
         mutableStateOf(isExplanationExpandedByDefault)
-    }
-    var isStatsExpanded by remember(exam.id, question.id) {
-        mutableStateOf(false)
     }
     var showFlagTagDialog by remember(exam.id, question.id) {
         mutableStateOf(false)
@@ -355,8 +353,9 @@ fun ExamMarksheetQuestionCard(
                 }
             }
 
-            // Icon-only black action buttons: Explanation / Flag / Percentage
+            // Icon-only black action buttons: Explanation / Flag / Google Search
             val actionIconColor = if (n.isDark) n.textPrimary else Color.Black
+            val context = LocalContext.current
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -399,23 +398,29 @@ fun ExamMarksheetQuestionCard(
                 }
                 Surface(
                     onClick = {
-                        val opening = !isStatsExpanded
-                        isStatsExpanded = opening
-                        if (opening) onRequestLoadStats()
+                        val queryText = question.question.trim()
+                        if (queryText.isNotEmpty()) {
+                            val searchUrl = "https://www.google.com/search?q=${Uri.encode(queryText)}"
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl))
+                                if (context !is Activity) {
+                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }
+                        }
                     },
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isStatsExpanded) n.divider else n.cellFill,
+                    color = n.cellFill,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .testTag("question_action_percentage_${question.id}")
+                        .testTag("question_action_google_search_${question.id}")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.PieChartOutline,
-                            contentDescription = "Participant percentages",
+                        GoogleMonochromeGIcon(
                             tint = actionIconColor,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -442,14 +447,6 @@ fun ExamMarksheetQuestionCard(
                         )
                     }
                 }
-            }
-
-            AnimatedVisibility(visible = isStatsExpanded) {
-                ExamQuestionStatsPieCard(
-                    stats = participantStats,
-                    isLoading = isStatsLoading,
-                    testTag = "exam_stats_card_${question.id}"
-                )
             }
 
             AnimatedVisibility(visible = isExplanationExpanded) {
@@ -619,217 +616,44 @@ fun ExamMarksheetQuestionCard(
 }
 
 @Composable
-private fun ExamQuestionStatsPieCard(
-    stats: ExamQuestionParticipantStats?,
-    isLoading: Boolean,
-    testTag: String
+private fun GoogleMonochromeGIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
 ) {
-    val theme = LocalCourseTheme.current
-    val n = theme.neutrals
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = n.cellFill,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(testTag)
-    ) {
-        when {
-            isLoading && (stats == null || stats.totalCount == 0) -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = theme.accent
-                    )
-                    Text(
-                        text = "Loading participant stats...",
-                        fontFamily = InterFontFamily,
-                        fontSize = 12.5.sp,
-                        color = n.textSecondary
-                    )
-                }
-            }
-            stats == null || stats.totalCount == 0 -> {
-                Text(
-                    text = "No participant data recorded for this question yet.",
-                    fontFamily = InterFontFamily,
-                    fontSize = 12.5.sp,
-                    color = n.textSecondary,
-                    modifier = Modifier.padding(14.dp)
-                )
-            }
-            else -> {
-                val total = stats.totalCount.toFloat()
-                val rightTarget = (stats.rightCount / total) * 360f
-                val wrongTarget = (stats.wrongCount / total) * 360f
-                val skippedTarget = (360f - rightTarget - wrongTarget).coerceAtLeast(0f)
-
-                var startAnim by remember(stats) { mutableStateOf(false) }
-                LaunchedEffect(stats) { startAnim = true }
-                val progress by animateFloatAsState(
-                    targetValue = if (startAnim) 1f else 0f,
-                    animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
-                    label = "pie_sweep"
-                )
-
-                val trackColor = n.divider
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier.size(84.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val strokeWidth = 12.dp.toPx()
-                                val inset = strokeWidth / 2f
-                                val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
-                                val topLeft = Offset(inset, inset)
-
-                                drawArc(
-                                    color = trackColor,
-                                    startAngle = 0f,
-                                    sweepAngle = 360f,
-                                    useCenter = false,
-                                    topLeft = topLeft,
-                                    size = arcSize,
-                                    style = Stroke(width = strokeWidth)
-                                )
-
-                                var currentAngle = -90f
-                                if (rightTarget > 0f) {
-                                    val sweep = rightTarget * progress
-                                    drawArc(
-                                        color = n.correctText,
-                                        startAngle = currentAngle,
-                                        sweepAngle = sweep,
-                                        useCenter = false,
-                                        topLeft = topLeft,
-                                        size = arcSize,
-                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
-                                    )
-                                    currentAngle += sweep
-                                }
-                                if (wrongTarget > 0f) {
-                                    val sweep = wrongTarget * progress
-                                    drawArc(
-                                        color = n.wrongText,
-                                        startAngle = currentAngle,
-                                        sweepAngle = sweep,
-                                        useCenter = false,
-                                        topLeft = topLeft,
-                                        size = arcSize,
-                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
-                                    )
-                                    currentAngle += sweep
-                                }
-                                if (skippedTarget > 0f) {
-                                    val sweep = skippedTarget * progress
-                                    drawArc(
-                                        color = n.skippedText,
-                                        startAngle = currentAngle,
-                                        sweepAngle = sweep,
-                                        useCenter = false,
-                                        topLeft = topLeft,
-                                        size = arcSize,
-                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
-                                    )
-                                }
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "${stats.totalCount}",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = n.textPrimary
-                                )
-                                Text(
-                                    text = if (stats.totalCount == 1) "entry" else "users",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 10.sp,
-                                    color = n.textTertiary
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            PieLegendRow("Correct", stats.rightPercent, stats.rightCount, n.correctText)
-                            PieLegendRow("Wrong", stats.wrongPercent, stats.wrongCount, n.wrongText)
-                            PieLegendRow("Skipped", stats.skippedPercent, stats.skippedCount, n.skippedText)
-                        }
-                    }
-
-                    Text(
-                        text = if (stats.isGlobal) {
-                            "Based on ${stats.totalCount} participant${if (stats.totalCount == 1) "" else "s"}"
-                        } else {
-                            "Based on your attempt · Sign in for global stats"
-                        },
-                        fontFamily = InterFontFamily,
-                        fontSize = 11.sp,
-                        color = n.textTertiary
-                    )
-                }
-            }
+    Canvas(
+        modifier = modifier.semantics {
+            contentDescription = "Search question on Google"
         }
-    }
-}
-
-@Composable
-private fun PieLegendRow(
-    label: String,
-    percent: Int,
-    count: Int,
-    color: androidx.compose.ui.graphics.Color
-) {
-    val n = LocalCourseTheme.current.neutrals
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(color)
+        val diameter = size.minDimension
+        val strokeWidth = diameter * 0.105f
+        val radius = (diameter - strokeWidth) / 2f
+        val centerX = size.width / 2f
+        val centerY = size.height / 2f
+        val outerLeft = centerX - diameter / 2f
+        val outerTop = centerY - diameter / 2f
+        val arcTopLeft = Offset(centerX - radius, centerY - radius)
+        val arcSize = Size(radius * 2f, radius * 2f)
+
+        val outerCircleClip = Path().apply {
+            addOval(Rect(outerLeft, outerTop, outerLeft + diameter, outerTop + diameter))
+        }
+        clipPath(outerCircleClip) {
+            drawArc(
+                color = tint,
+                startAngle = -42f,
+                sweepAngle = -318f,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
             )
-            Text(
-                text = label,
-                fontFamily = InterFontFamily,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = n.bodyOnCell
+            drawRect(
+                color = tint,
+                topLeft = Offset(centerX, centerY - strokeWidth * 0.05f),
+                size = Size(diameter / 2f, strokeWidth)
             )
         }
-        Text(
-            text = "$percent% ($count)",
-            fontFamily = InterFontFamily,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = color
-        )
     }
 }
 
@@ -1002,7 +826,6 @@ fun ExamGlobalReviewScreen(
     isExplanationExpandedByDefault: Boolean,
     onLoadReviewRows: suspend (List<ExamEntity>) -> List<ExamAggregatedReviewRow>,
     onUpdateQuestionFlagTags: (ExamEntity, ExamQuestionEntity, List<String>) -> Unit,
-    onLoadExamQuestionStats: suspend (String) -> Map<String, ExamQuestionParticipantStats>,
     onFindBookPassages: (suspend (ExamEntity, ExamQuestionEntity) -> List<BookPassageMatch>)? = null,
     onOpenBookPassage: (BookPassageMatch) -> Unit = {},
     onClose: () -> Unit
@@ -1016,29 +839,10 @@ fun ExamGlobalReviewScreen(
     var allRows by remember(exams) { mutableStateOf<List<ExamAggregatedReviewRow>>(emptyList()) }
     var isLoading by remember(exams) { mutableStateOf(true) }
 
-    val statsByExam = remember { mutableStateMapOf<String, Map<String, ExamQuestionParticipantStats>>() }
-    val loadingStatsExams = remember { mutableStateMapOf<String, Boolean>() }
-    var pendingStatsExamId by remember { mutableStateOf<String?>(null) }
-
     LaunchedEffect(exams) {
         isLoading = true
         allRows = onLoadReviewRows(exams)
         isLoading = false
-    }
-
-    LaunchedEffect(pendingStatsExamId) {
-        val targetExamId = pendingStatsExamId ?: return@LaunchedEffect
-        if (statsByExam[targetExamId] == null && loadingStatsExams[targetExamId] != true) {
-            loadingStatsExams[targetExamId] = true
-            val loaded = try {
-                onLoadExamQuestionStats(targetExamId)
-            } catch (_: Exception) {
-                emptyMap()
-            }
-            statsByExam[targetExamId] = loaded
-            loadingStatsExams[targetExamId] = false
-        }
-        pendingStatsExamId = null
     }
 
     val availableFlagTags = remember(allRows, questionFlags) {
@@ -1169,9 +973,6 @@ fun ExamGlobalReviewScreen(
                             isSkipped = row.isSkipped,
                             isExplanationExpandedByDefault = isExplanationExpandedByDefault,
                             flag = questionFlags[row.question.id],
-                            participantStats = statsByExam[row.exam.id]?.get(row.question.id),
-                            isStatsLoading = loadingStatsExams[row.exam.id] == true,
-                            onRequestLoadStats = { pendingStatsExamId = row.exam.id },
                             onUpdateFlagTags = { nextTags -> onUpdateQuestionFlagTags(row.exam, row.question, nextTags) },
                             onFindBookPassages = onFindBookPassages,
                             onOpenBookPassage = onOpenBookPassage,

@@ -878,9 +878,6 @@ fun MemorizerApp(viewModel: MemorizerViewModel = viewModel()) {
                             onLoadAggregatedReviewRows = { exams ->
                                 viewModel.loadAggregatedExamReviewRows(exams)
                             },
-                            onLoadExamQuestionStats = { examId ->
-                                viewModel.loadExamQuestionStats(examId)
-                            },
                             onFindBookPassages = { exam, question ->
                                 viewModel.findBookPassagesForExamQuestion(exam, question)
                             },

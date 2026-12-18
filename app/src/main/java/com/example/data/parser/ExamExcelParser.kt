@@ -356,7 +356,10 @@ object ExamExcelParser {
                         stem = ImportNormalization.cleanInvisibleChars(
                             qObj.optString("stem", qObj.optString("Stem", ""))
                         ).trim().ifBlank { null },
-                        subject = qObj.optString("subject", subject).trim().ifBlank { subject },
+                        subject = listOf("subject", "Subject", "questionSubject", "qSubject", "section", "Section", "topic", "Topic", "part", "Part")
+                            .firstNotNullOfOrNull { key ->
+                                qObj.optString(key, "").trim().takeIf { it.isNotEmpty() }
+                            } ?: subject,
                         marks = qMarks
                     )
                 )
@@ -927,7 +930,7 @@ object ExamExcelParser {
         val answerCol = col("answer", "ans", "correct", "correctanswer", "key")
         val expCol = col("explanation", "solution", "note", "notes", "rationale")
         val stemCol = col("stem", "passage", "context")
-        val subjectCol = col("subject", "topic", "category", "filter1", "section")
+        val subjectCol = col("subject", "questionsubject", "qsubject", "section", "topic", "part", "category", "filter1")
         val marksCol = col("marks", "mark", "points", "point")
 
         val questions = mutableListOf<RawQuestionRow>()

@@ -51,6 +51,7 @@ class GoogleDriveBackupCoordinator(
         private const val TAG = "GDriveBackupCoord"
         private const val AUTO_BACKUP_INTERVAL_MS = 24L * 60L * 60L * 1000L
         private const val AUTO_BACKUP_DEBOUNCE_MS = 5_000L
+        private const val APP_DATA_FOLDER_SENTINEL = "__appdata__"
     }
 
     private fun loadInitialUiState(): GoogleDriveBackupUiState {
@@ -530,10 +531,13 @@ class GoogleDriveBackupCoordinator(
                 .getOrNull()
                 .orEmpty()
                 .associateBy { it.name }
+            val existingAppDataFiles = runCatching {
+                driveClient.listAppDataFiles(accessToken).getOrNull().orEmpty().associateBy { it.name }
+            }.getOrDefault(emptyMap())
 
             val existingRemotePayloads = mutableMapOf<DriveBackupDomain, String>()
             for (domain in DriveBackupDomain.entries) {
-                val remoteFile = existingFiles[domain.fileName] ?: continue
+                val remoteFile = existingFiles[domain.fileName] ?: existingAppDataFiles[domain.fileName] ?: continue
                 val remoteText = driveClient.downloadFileText(accessToken, remoteFile.id).getOrNull()
                 if (!remoteText.isNullOrBlank()) {
                     existingRemotePayloads[domain] = remoteText
@@ -619,6 +623,24 @@ class GoogleDriveBackupCoordinator(
                 return
             }
 
+            // Mirror personal progress domains & manifest to hidden appDataFolder non-blockingly
+            runCatching {
+                for ((domain, payload) in mergedPayloads) {
+                    driveClient.upsertAppDataJsonFile(
+                        accessToken = accessToken,
+                        fileName = domain.fileName,
+                        jsonContent = payload,
+                        knownFileId = existingAppDataFiles[domain.fileName]?.id
+                    )
+                }
+                driveClient.upsertAppDataJsonFile(
+                    accessToken = accessToken,
+                    fileName = GoogleDriveBackupClient.MANIFEST_FILE_NAME,
+                    jsonContent = mergedManifestJson,
+                    knownFileId = existingAppDataFiles[GoogleDriveBackupClient.MANIFEST_FILE_NAME]?.id
+                )
+            }
+
             GoogleDriveBackupPreferences.setLastBackupAt(context, mergedManifest.timestamp)
             GoogleDriveBackupPreferences.setLastSavedFileCount(context, mergedPayloads.size)
             GoogleDriveBackupPreferences.setLastRestoredManifestTimestamp(context, mergedManifest.timestamp)
@@ -654,27 +676,39 @@ class GoogleDriveBackupCoordinator(
             }
             return false
         }
-        val folderId = folderRes.getOrNull() ?: return false
-        GoogleDriveBackupPreferences.setCachedFolderId(context, folderId)
+        val folderId = folderRes.getOrNull()
+        var resolvedFolderId = folderId.orEmpty()
+        var remoteFiles: List<DriveRemoteFile> = emptyList()
 
-        val filesRes = driveClient.listFilesInFolder(accessToken, folderId)
-        if (filesRes.isFailure) {
-            val msg = filesRes.exceptionOrNull()?.message ?: "Could not list Google Drive backup files."
-            if (userInitiated) {
-                _uiState.update { it.copy(lastError = msg) }
-                onUserFacingError(msg)
+        if (!folderId.isNullOrBlank()) {
+            GoogleDriveBackupPreferences.setCachedFolderId(context, folderId)
+            val filesRes = driveClient.listFilesInFolder(accessToken, folderId)
+            if (filesRes.isFailure) {
+                val msg = filesRes.exceptionOrNull()?.message ?: "Could not list Google Drive backup files."
+                if (userInitiated) {
+                    _uiState.update { it.copy(lastError = msg) }
+                    onUserFacingError(msg)
+                }
+                return false
             }
-            return false
+            remoteFiles = filesRes.getOrNull().orEmpty()
         }
-        val remoteFiles = filesRes.getOrNull().orEmpty()
-        if (remoteFiles.isEmpty()) return false
+
+        if (remoteFiles.isEmpty()) {
+            val appDataFiles = runCatching {
+                driveClient.listAppDataFiles(accessToken).getOrNull().orEmpty()
+            }.getOrDefault(emptyList())
+            if (appDataFiles.isEmpty()) return false
+            remoteFiles = appDataFiles
+            resolvedFolderId = APP_DATA_FOLDER_SENTINEL
+        }
 
         val filesByName = remoteFiles.associateBy { it.name }
         val manifestFile = filesByName[GoogleDriveBackupClient.MANIFEST_FILE_NAME]
 
         val manifest: DriveBackupManifest? = if (manifestFile != null) {
             val textRes = driveClient.downloadFileText(accessToken, manifestFile.id)
-            textRes.getOrNull()?.let { SplitDomainBackupHelper.parseManifestJson(it, folderId) }
+            textRes.getOrNull()?.let { SplitDomainBackupHelper.parseManifestJson(it, resolvedFolderId) }
         } else {
             // Fallback if user has individual domain files without a manifest
             val detectedDomains = DriveBackupDomain.entries.filter { filesByName.containsKey(it.fileName) }.toSet()
@@ -683,7 +717,7 @@ class GoogleDriveBackupCoordinator(
                     timestamp = System.currentTimeMillis(),
                     deviceName = "Google Drive Backup",
                     availableDomains = detectedDomains,
-                    folderId = folderId
+                    folderId = resolvedFolderId
                 )
             } else {
                 null
@@ -732,21 +766,37 @@ class GoogleDriveBackupCoordinator(
                     .getOrNull()
                     .orEmpty()
             }
-            if (folderId.isBlank()) {
-                val msg = "Backup folder \"${GoogleDriveBackupClient.BACKUP_FOLDER_NAME}\" was not found in Drive."
-                _uiState.update { it.copy(isRestoring = false, lastError = msg) }
-                showFeedback(msg)
-                return
-            }
-
-            val remoteFiles = driveClient.listFilesInFolder(accessToken, folderId)
-                .getOrElse { err ->
-                    val msg = err.message ?: "Failed to read Drive backup files."
-                    _uiState.update { it.copy(isRestoring = false, lastError = msg) }
-                    showFeedback(msg)
-                    return
+            val remoteFilesList = when {
+                folderId == APP_DATA_FOLDER_SENTINEL -> {
+                    driveClient.listAppDataFiles(accessToken).getOrElse { err ->
+                        val msg = err.message ?: "Failed to read Drive app data backup files."
+                        _uiState.update { it.copy(isRestoring = false, lastError = msg) }
+                        showFeedback(msg)
+                        return
+                    }
                 }
-                .associateBy { it.name }
+                folderId.isBlank() -> {
+                    val appDataFallback = runCatching {
+                        driveClient.listAppDataFiles(accessToken).getOrNull().orEmpty()
+                    }.getOrDefault(emptyList())
+                    if (appDataFallback.isEmpty()) {
+                        val msg = "Backup folder \"${GoogleDriveBackupClient.BACKUP_FOLDER_NAME}\" was not found in Drive."
+                        _uiState.update { it.copy(isRestoring = false, lastError = msg) }
+                        showFeedback(msg)
+                        return
+                    }
+                    appDataFallback
+                }
+                else -> {
+                    driveClient.listFilesInFolder(accessToken, folderId).getOrElse { err ->
+                        val msg = err.message ?: "Failed to read Drive backup files."
+                        _uiState.update { it.copy(isRestoring = false, lastError = msg) }
+                        showFeedback(msg)
+                        return
+                    }
+                }
+            }
+            val remoteFiles = remoteFilesList.associateBy { it.name }
 
             var coursesCount = 0
             var qbCount = 0

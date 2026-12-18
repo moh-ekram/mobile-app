@@ -137,7 +137,8 @@ data class ExamLeaderboardEntry(
     val durationSecondsUsed: Int,
     val passed: Boolean,
     val attemptedAt: Long,
-    val isCurrentUser: Boolean = false
+    val isCurrentUser: Boolean = false,
+    val rank: Int = 0
 )
 
 data class ExamCourseLeaderboardEntry(

@@ -392,14 +392,36 @@ class CatalogAutoSyncCoordinator(
                             )
                             onLinksUpdated()
                         }
-                        val hasExams = matchedCourse != null &&
-                            repository.getExamsByCourseIdList(matchedCourse.id).isNotEmpty()
+                        val existingCourseExams = matchedCourse?.let {
+                            repository.getExamsByCourseIdList(it.id)
+                        }.orEmpty()
+                        val hasExams = existingCourseExams.isNotEmpty()
+                        val savedSourceStates = AdminVisibilityPrefsStore.loadExamSourceFileStates(context, item.id)
+                        val existingExamIds = existingCourseExams.map { it.id }.toSet()
+                        val effectiveSources = item.effectiveSourceFiles()
+                        val activeFileKeys = effectiveSources.map { it.fileKey() }.toSet()
+                        val activeSavedEntries = savedSourceStates.filterKeys { it in activeFileKeys }
+                        val totalSavedIdRefs = activeSavedEntries.values.sumOf { it.examIds.size }
+                        val distinctSavedIds = activeSavedEntries.values.flatMap { it.examIds }.toSet()
+                        val hasOverlappingSourceIds = totalSavedIdRefs > distinctSavedIds.size
+                        val hasSchemaUpgradePending = effectiveSources.size > 1 && activeSavedEntries.values.any {
+                            it.schemaVersion < AdminVisibilityPrefsStore.CURRENT_EXAM_SOURCE_SCHEMA_VERSION
+                        }
+                        val hasExamCountDeficit = item.examCount > 0 &&
+                            existingCourseExams.size < item.examCount &&
+                            (forceDriveProbe || activeSavedEntries.size < effectiveSources.size || effectiveSources.size > 1)
+                        val hasPendingSourceFileChanges = effectiveSources.any { sf ->
+                            val st = savedSourceStates[sf.fileKey()]
+                            st == null || st.signature != sf.fileSignature() ||
+                                (st.examIds.isNotEmpty() && st.examIds.any { it !in existingExamIds })
+                        } || hasOverlappingSourceIds || hasSchemaUpgradePending || hasExamCountDeficit
 
                         val shouldSync = when {
                             matchedCourse == null -> true
                             !hasExams && (item.effectiveDownloadTarget().isNotBlank() || item.parsedJson.isNotBlank()) -> true
                             linkMeta == null -> true
                             linkMeta.syncedFingerprint != fp -> true
+                            hasPendingSourceFileChanges -> true
                             forceDriveProbe && !item.hasInlinePayload() && item.effectiveDownloadTarget().isNotBlank() -> true
                             else -> false
                         }
@@ -410,7 +432,9 @@ class CatalogAutoSyncCoordinator(
                             item = item,
                             enroll = if (isExplicitlyEntitled) true else null,
                             existingCourseIdOverride = matchedCourse?.id,
-                            knownContentSha256 = linkMeta?.syncedContentHash
+                            knownContentSha256 = linkMeta?.syncedContentHash,
+                            forceDriveProbe = forceDriveProbe,
+                            examControls = state.examControls
                         )
                         res.onSuccess { outcome ->
                             val targetCourses = outcome.result.courses.filter { c ->

@@ -1225,11 +1225,17 @@ class MemorizerRepository(
         item: com.example.data.firebase.RemoteExamCourseItem,
         enroll: Boolean? = true,
         existingCourseIdOverride: String? = null,
-        knownContentSha256: String? = null
+        knownContentSha256: String? = null,
+        forceDriveProbe: Boolean = false,
+        examControls: List<com.example.data.firebase.RemoteExamControlItem> = emptyList()
     ): Result<CatalogExamSyncOutcome> = withContext(Dispatchers.IO) {
         try {
+            val effectiveControls = examControls.ifEmpty {
+                com.example.data.firebase.AdminCatalogCacheStore.load(context)?.examControls.orEmpty()
+            }
+            val sourceFiles = item.effectiveSourceFiles()
             val target = item.effectiveDownloadTarget()
-            if (target.isBlank() && item.parsedJson.isBlank()) {
+            if (sourceFiles.isEmpty() && target.isBlank() && item.parsedJson.isBlank()) {
                 val resolvedId = existingCourseIdOverride ?: item.id
                 val existing = database.examDao().getExamCourseById(resolvedId)
                 val courseEntity = ExamCourseEntity(
@@ -1259,30 +1265,21 @@ class MemorizerRepository(
                 )
             }
 
-            val downloaded = if (item.parsedJson.isNotBlank()) {
-                null
-            } else {
-                GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(
-                    urlOrId = target,
-                    preferredTitle = item.fileName.ifBlank { item.title }
-                )
-            }
-            val payloadSha256 = if (item.parsedJson.isNotBlank()) {
-                GoogleDriveSyncService.sha256Hex(item.parsedJson)
-            } else {
-                GoogleDriveSyncService.sha256Hex(downloaded!!.bytes)
-            }
-
             val existingCourses = database.examDao().getAllExamCoursesList()
             val matchedExisting = existingCourseIdOverride?.let { ov ->
                 existingCourses.firstOrNull { it.id == ov } ?: database.examDao().getExamCourseById(ov)
             } ?: existingCourses.firstOrNull {
                 com.example.data.firebase.AdminVisibilityFilter.matchesExamCourse(it, null, item)
             }
+            val existingExams = matchedExisting?.let { getExamsByCourseIdList(it.id) }.orEmpty()
+            val existingExamIdsSet = existingExams.map { it.id }.toSet()
 
-            if (matchedExisting != null && !knownContentSha256.isNullOrBlank() && payloadSha256 == knownContentSha256) {
-                val existingExams = getExamsByCourseIdList(matchedExisting.id)
-                if (existingExams.isNotEmpty()) {
+            // Inline parsedJson fast path (single-payload docs)
+            if (item.hasInlinePayload()) {
+                val payloadSha256 = GoogleDriveSyncService.sha256Hex(item.parsedJson)
+                if (matchedExisting != null && !knownContentSha256.isNullOrBlank() &&
+                    payloadSha256 == knownContentSha256 && existingExams.isNotEmpty()
+                ) {
                     val desiredTitle = item.title.ifBlank { matchedExisting.title }
                     val desiredSubtitle = item.subtitle.ifBlank { matchedExisting.subtitle }
                     val desiredDesc = item.description.ifBlank { matchedExisting.description }
@@ -1319,10 +1316,8 @@ class MemorizerRepository(
                         )
                     )
                 }
-            }
 
-            val parsed = if (item.parsedJson.isNotBlank()) {
-                ExamExcelParser.parseFromJson(
+                val parsed = ExamExcelParser.parseFromJson(
                     jsonStr = item.parsedJson,
                     fallbackCourseId = item.excelCourseId.ifBlank { item.id },
                     fallbackCourseTitle = item.title,
@@ -1331,144 +1326,454 @@ class MemorizerRepository(
                     fallbackSourceUrl = target.ifBlank { "catalog:${item.id}" },
                     fallbackFileName = item.fileName.ifBlank { "${item.title}.json" }
                 )
-            } else {
-                ExamExcelParser.parseFromBytes(downloaded!!.bytes, downloaded.fileName)
+                return@withContext Result.success(
+                    applyParsedExamCourseResults(
+                        item = item,
+                        enroll = enroll,
+                        matchedExisting = matchedExisting,
+                        parsedList = listOf(Triple(target.ifBlank { "catalog:${item.id}" }, item.fileName, parsed)),
+                        payloadSha256 = payloadSha256,
+                        allFilesResolved = true,
+                        cachedExamIdsUnion = emptySet(),
+                        forceMetaUpdated = false,
+                        examControls = effectiveControls
+                    )
+                )
             }
 
-            val resolvedCourses = mutableListOf<ExamCourseEntity>()
+            // Multi-file (or single Drive-backed) incremental sourceFiles[] sync
+            val savedStates = com.example.data.firebase.AdminVisibilityPrefsStore.loadExamSourceFileStates(context, item.id)
+            val activeFileKeys = sourceFiles.map { it.fileKey() }.toSet()
+            val activeSavedEntries = savedStates.filterKeys { it in activeFileKeys }
+            val totalSavedIdRefs = activeSavedEntries.values.sumOf { it.examIds.size }
+            val distinctSavedIds = activeSavedEntries.values.flatMap { it.examIds }.toSet()
+            val hasSavedIdCollision = totalSavedIdRefs > distinctSavedIds.size
+            val needsMultiFileSchemaUpgrade = sourceFiles.size > 1 && activeSavedEntries.values.any {
+                it.schemaVersion < com.example.data.firebase.AdminVisibilityPrefsStore.CURRENT_EXAM_SOURCE_SCHEMA_VERSION
+            }
+            val hasExamCountDeficit = item.examCount > 0 && existingExams.size < item.examCount
+            val forceCleanReparseAll = hasSavedIdCollision || needsMultiFileSchemaUpgrade || hasExamCountDeficit
+
+            val nextStates = LinkedHashMap<String, com.example.data.firebase.AdminVisibilityPrefsStore.ExamSourceFileState>()
+            val parsedBatches = mutableListOf<Triple<String, String, ExamExcelImportResult>>()
+            val parsedBatchMeta = mutableListOf<Pair<com.example.data.firebase.RemoteExamSourceFile, String>>() // sourceFile to bytesSha
+            val parsedBatchFileKeys = mutableListOf<String>()
+            val cachedExamIdsUnion = linkedSetOf<String>()
+            val skippedFileExamIdsByKey = linkedMapOf<String, Set<String>>()
+            var allFilesResolved = true
+            var firstFailure: Throwable? = null
+
+            for (srcFile in sourceFiles) {
+                val fKey = srcFile.fileKey()
+                val fTarget = srcFile.effectiveDownloadTarget()
+                val fSig = srcFile.fileSignature()
+                val saved = savedStates[fKey]
+                val canSkipFromSig = !forceDriveProbe &&
+                    !forceCleanReparseAll &&
+                    saved != null &&
+                    saved.signature == fSig &&
+                    saved.examIds.isNotEmpty() &&
+                    matchedExisting != null &&
+                    saved.examIds.all { it in existingExamIdsSet }
+
+                if (canSkipFromSig && saved != null) {
+                    nextStates[fKey] = saved
+                    cachedExamIdsUnion.addAll(saved.examIds)
+                    skippedFileExamIdsByKey[fKey] = saved.examIds
+                    continue
+                }
+
+                if (fTarget.isBlank()) {
+                    allFilesResolved = false
+                    continue
+                }
+
+                val dlOutcome = runCatching {
+                    val downloaded = GoogleDriveSyncService.downloadSingleCourseFromUrlOrId(
+                        urlOrId = fTarget,
+                        preferredTitle = srcFile.fileName.ifBlank { item.fileName }.ifBlank { item.title }
+                    )
+                    val bytesSha = GoogleDriveSyncService.sha256Hex(downloaded.bytes)
+                    if (!forceCleanReparseAll &&
+                        saved != null &&
+                        saved.contentSha256.isNotBlank() &&
+                        saved.contentSha256 == bytesSha &&
+                        saved.examIds.isNotEmpty() &&
+                        matchedExisting != null &&
+                        saved.examIds.all { it in existingExamIdsSet }
+                    ) {
+                        Triple<ExamExcelImportResult?, String, String>(null, bytesSha, downloaded.fileName)
+                    } else {
+                        val parsed = ExamExcelParser.parseFromBytes(downloaded.bytes, downloaded.fileName)
+                        Triple<ExamExcelImportResult?, String, String>(parsed, bytesSha, downloaded.fileName)
+                    }
+                }
+
+                dlOutcome.onSuccess { (maybeParsed, bytesSha, dlFileName) ->
+                    if (maybeParsed == null && saved != null) {
+                        nextStates[fKey] = saved.copy(
+                            signature = fSig,
+                            schemaVersion = com.example.data.firebase.AdminVisibilityPrefsStore.CURRENT_EXAM_SOURCE_SCHEMA_VERSION
+                        )
+                        cachedExamIdsUnion.addAll(saved.examIds)
+                        skippedFileExamIdsByKey[fKey] = saved.examIds
+                    } else if (maybeParsed != null) {
+                        parsedBatches.add(Triple(fTarget, dlFileName, maybeParsed))
+                        parsedBatchMeta.add(srcFile to bytesSha)
+                        parsedBatchFileKeys.add(fKey)
+                    }
+                }.onFailure { err ->
+                    allFilesResolved = false
+                    if (firstFailure == null) firstFailure = err
+                    // Do not add to nextStates so the next sync retries this missing/failed file.
+                }
+            }
+
+            if (!allFilesResolved && item.parsedJson.isNotBlank()) {
+                val jsonParsed = runCatching {
+                    ExamExcelParser.parseFromJson(
+                        jsonStr = item.parsedJson,
+                        fallbackCourseId = item.excelCourseId.ifBlank { item.id },
+                        fallbackCourseTitle = item.title,
+                        fallbackSubtitle = item.subtitle,
+                        fallbackDescription = item.description,
+                        fallbackSourceUrl = target.ifBlank { "catalog:${item.id}" },
+                        fallbackFileName = item.fileName.ifBlank { "${item.title}.json" }
+                    )
+                }.getOrNull()
+                val partialExamCount = parsedBatches.sumOf { it.third.exams.size } + cachedExamIdsUnion.size
+                if (jsonParsed != null && (jsonParsed.exams.size >= maxOf(item.examCount, 1) || jsonParsed.exams.size > partialExamCount)) {
+                    val payloadSha256 = GoogleDriveSyncService.sha256Hex(item.parsedJson)
+                    return@withContext Result.success(
+                        applyParsedExamCourseResults(
+                            item = item,
+                            enroll = enroll,
+                            matchedExisting = matchedExisting,
+                            parsedList = listOf(Triple(target.ifBlank { "catalog:${item.id}" }, item.fileName, jsonParsed)),
+                            payloadSha256 = payloadSha256,
+                            allFilesResolved = true,
+                            cachedExamIdsUnion = emptySet(),
+                            forceMetaUpdated = true,
+                            examControls = effectiveControls
+                        )
+                    )
+                }
+            }
+
+            if (parsedBatches.isEmpty() && cachedExamIdsUnion.isEmpty() && firstFailure != null) {
+                return@withContext Result.failure(firstFailure!!)
+            }
+
+            if (parsedBatches.isEmpty() && matchedExisting != null) {
+                // All resolved files matched cache — apply any course-level metadata/enrollment updates and prune if complete
+                com.example.data.firebase.AdminVisibilityPrefsStore.saveExamSourceFileStates(context, item.id, nextStates)
+                val desiredTitle = item.title.ifBlank { matchedExisting.title }
+                val desiredSubtitle = item.subtitle.ifBlank { matchedExisting.subtitle }
+                val desiredDesc = item.description.ifBlank { matchedExisting.description }
+                val desiredAccent = item.themeAccentHex.ifBlank { matchedExisting.themeAccentHex }
+                val metaChanged = matchedExisting.title != desiredTitle ||
+                    matchedExisting.subtitle != desiredSubtitle ||
+                    matchedExisting.description != desiredDesc ||
+                    matchedExisting.themeAccentHex != desiredAccent ||
+                    (enroll != null && matchedExisting.isEnrolled != enroll)
+                val updatedCourse = if (metaChanged) {
+                    matchedExisting.copy(
+                        title = desiredTitle,
+                        subtitle = desiredSubtitle,
+                        description = desiredDesc,
+                        themeAccentHex = desiredAccent,
+                        isEnrolled = enroll ?: matchedExisting.isEnrolled
+                    ).also {
+                        database.examDao().upsertExamCoursePreservingEnrollment(it, forceEnrolled = enroll)
+                    }
+                } else {
+                    matchedExisting
+                }
+                var prunedAny = false
+                if (allFilesResolved && cachedExamIdsUnion.isNotEmpty()) {
+                    prunedAny = pruneDeletedExamsInCourse(updatedCourse.id, cachedExamIdsUnion)
+                }
+                if (!allFilesResolved && firstFailure != null) {
+                    return@withContext Result.failure(firstFailure!!)
+                }
+                val combinedSha = GoogleDriveSyncService.sha256Hex(
+                    sourceFiles.joinToString("|") { nextStates[it.fileKey()]?.contentSha256.orEmpty() }
+                )
+                return@withContext Result.success(
+                    CatalogExamSyncOutcome(
+                        result = ExamExcelImportResult(
+                            courses = listOf(updatedCourse),
+                            exams = emptyList(),
+                            totalQuestions = existingExams.sumOf { it.questionCount },
+                            skippedRows = 0,
+                            warnings = emptyList()
+                        ),
+                        contentSha256 = combinedSha,
+                        updated = metaChanged || prunedAny
+                    )
+                )
+            }
+
+            // Upsert merged courses & exams across all newly downloaded files
+            val outcome = applyParsedExamCourseResults(
+                item = item,
+                enroll = enroll,
+                matchedExisting = matchedExisting,
+                parsedList = parsedBatches,
+                payloadSha256 = "",
+                allFilesResolved = allFilesResolved,
+                cachedExamIdsUnion = cachedExamIdsUnion,
+                forceMetaUpdated = true,
+                batchSourceKeys = parsedBatchFileKeys,
+                skippedFileExamIdsByKey = skippedFileExamIdsByKey,
+                onBatchExamsUpserted = { batchIdx, examIdsForBatch ->
+                    val (srcFile, bytesSha) = parsedBatchMeta[batchIdx]
+                    nextStates[srcFile.fileKey()] = com.example.data.firebase.AdminVisibilityPrefsStore.ExamSourceFileState(
+                        fileKey = srcFile.fileKey(),
+                        signature = srcFile.fileSignature(),
+                        contentSha256 = bytesSha,
+                        examIds = examIdsForBatch,
+                        schemaVersion = com.example.data.firebase.AdminVisibilityPrefsStore.CURRENT_EXAM_SOURCE_SCHEMA_VERSION
+                    )
+                },
+                examControls = effectiveControls
+            )
+            com.example.data.firebase.AdminVisibilityPrefsStore.saveExamSourceFileStates(context, item.id, nextStates)
+            if (!allFilesResolved && firstFailure != null) {
+                return@withContext Result.failure(firstFailure!!)
+            }
+            val combinedSha = GoogleDriveSyncService.sha256Hex(
+                sourceFiles.joinToString("|") { nextStates[it.fileKey()]?.contentSha256.orEmpty() }
+            )
+            Result.success(outcome.copy(contentSha256 = combinedSha))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun applyParsedExamCourseResults(
+        item: com.example.data.firebase.RemoteExamCourseItem,
+        enroll: Boolean?,
+        matchedExisting: ExamCourseEntity?,
+        parsedList: List<Triple<String, String, ExamExcelImportResult>>,
+        payloadSha256: String,
+        allFilesResolved: Boolean,
+        cachedExamIdsUnion: Set<String>,
+        forceMetaUpdated: Boolean,
+        batchSourceKeys: List<String> = emptyList(),
+        skippedFileExamIdsByKey: Map<String, Set<String>> = emptyMap(),
+        onBatchExamsUpserted: (Int, Set<String>) -> Unit = { _, _ -> },
+        examControls: List<com.example.data.firebase.RemoteExamControlItem> = emptyList()
+    ): CatalogExamSyncOutcome {
+        val resolvedCoursesById = linkedMapOf<String, ExamCourseEntity>()
+        val updatedBundles = mutableListOf<com.example.data.parser.ParsedExamBundle>()
+        val importedExamIdsByCourse = mutableMapOf<String, MutableSet<String>>()
+        val targetFallback = item.effectiveDownloadTarget().ifBlank { "catalog:${item.id}" }
+        val claimedIdsByFileKey = linkedMapOf<String, MutableSet<String>>()
+        skippedFileExamIdsByKey.forEach { (fKey, ids) ->
+            claimedIdsByFileKey[fKey] = ids.toMutableSet()
+        }
+
+        parsedList.forEachIndexed { batchIdx, (srcTarget, dlFileName, parsed) ->
+            val currentFileKey = batchSourceKeys.getOrNull(batchIdx).orEmpty().ifBlank { "batch_$batchIdx" }
             val courseIdRemap = mutableMapOf<String, String>()
-            val resolvedFileName = downloaded?.fileName ?: item.fileName
+            val resolvedFileName = dlFileName.ifBlank { item.fileName }
             val singleCourseMode = parsed.courses.size == 1
+            val batchResolvedCourses = mutableListOf<ExamCourseEntity>()
 
             for (course in parsed.courses) {
                 val matchesTargetCourse = singleCourseMode ||
                     com.example.data.firebase.AdminVisibilityFilter.matchesExamCourse(course, null, item)
                 if (!matchesTargetCourse) continue
-                val targetCourseId = if (matchedExisting != null) {
-                    matchedExisting.id
-                } else {
-                    course.id
-                }
+                val existingResolved = matchedExisting
+                    ?: resolvedCoursesById[course.id]
+                    ?: resolvedCoursesById.values.firstOrNull {
+                        com.example.data.firebase.AdminVisibilityFilter.matchesExamCourse(it, null, item)
+                    }
+                    ?: if (resolvedCoursesById.size == 1) resolvedCoursesById.values.first() else null
+                val targetCourseId = existingResolved?.id ?: course.id
                 if (targetCourseId != course.id) {
                     courseIdRemap[course.id] = targetCourseId
                 }
-                val preservedEnroll = matchedExisting?.isEnrolled ?: false
+                val preservedEnroll = existingResolved?.isEnrolled ?: false
                 val enriched = course.copy(
                     id = targetCourseId,
                     title = item.title.ifBlank { course.title },
                     subtitle = item.subtitle.ifBlank { course.subtitle },
                     description = item.description.ifBlank { course.description },
-                    sourceUrl = course.sourceUrl.ifBlank { target.ifBlank { "catalog:${item.id}" } },
+                    sourceUrl = course.sourceUrl.ifBlank { srcTarget.ifBlank { targetFallback } },
                     sourceFileName = resolvedFileName.ifBlank { course.sourceFileName },
-                    themeAccentHex = item.themeAccentHex.ifBlank { matchedExisting?.themeAccentHex.orEmpty() },
+                    themeAccentHex = item.themeAccentHex.ifBlank { existingResolved?.themeAccentHex.orEmpty() },
                     isEnrolled = enroll ?: preservedEnroll
                 )
                 database.examDao().upsertExamCoursePreservingEnrollment(enriched, forceEnrolled = enroll)
-                resolvedCourses.add(enriched)
+                resolvedCoursesById[enriched.id] = enriched
+                batchResolvedCourses.add(enriched)
             }
-            if (resolvedCourses.isEmpty()) {
-                val fallbackId = matchedExisting?.id ?: item.id
-                val fallback = ExamCourseEntity(
+            if (batchResolvedCourses.isEmpty()) {
+                val fallbackId = matchedExisting?.id
+                    ?: resolvedCoursesById.values.firstOrNull()?.id
+                    ?: item.id
+                val existingResolved = resolvedCoursesById[fallbackId]
+                val fallback = existingResolved ?: ExamCourseEntity(
                     id = fallbackId,
                     title = item.title,
                     subtitle = item.subtitle,
                     description = item.description,
                     isEnrolled = enroll ?: matchedExisting?.isEnrolled ?: false,
-                    sourceUrl = target.ifBlank { "catalog:${item.id}" },
+                    sourceUrl = srcTarget.ifBlank { targetFallback },
                     sourceFileName = resolvedFileName,
                     themeAccentHex = item.themeAccentHex.ifBlank { matchedExisting?.themeAccentHex.orEmpty() }
-                )
-                database.examDao().upsertExamCoursePreservingEnrollment(fallback, forceEnrolled = enroll)
-                resolvedCourses.add(fallback)
+                ).also {
+                    database.examDao().upsertExamCoursePreservingEnrollment(it, forceEnrolled = enroll)
+                    resolvedCoursesById[it.id] = it
+                }
+                batchResolvedCourses.add(fallback)
             }
 
-            val updatedBundles = mutableListOf<com.example.data.parser.ParsedExamBundle>()
-            val importedExamIdsByCourse = mutableMapOf<String, MutableSet<String>>()
+            val idsClaimedByOtherFiles = claimedIdsByFileKey
+                .filterKeys { it != currentFileKey }
+                .values
+                .flatten()
+                .toSet()
+            val batchExamIds = linkedSetOf<String>()
+            val fileHashTag = GoogleDriveSyncService.sha256Hex(currentFileKey).take(8)
+
             for (bundle in parsed.exams) {
                 val originalCids = bundle.exam.effectiveCourseIds().toList()
                 val remappedCids = originalCids.map { cid -> courseIdRemap[cid] ?: cid }.distinct()
-                val matchingOwners = resolvedCourses.filter { owner ->
+                val matchingOwners = batchResolvedCourses.filter { owner ->
                     owner.id in remappedCids || originalCids.any { orig ->
                         com.example.data.firebase.PackageAccessResolver.anyIdMatches(owner.id, listOf(orig))
                     }
                 }
                 val ownerCourse = matchingOwners.firstOrNull()
-                    ?: if (singleCourseMode && resolvedCourses.size == 1) resolvedCourses.first() else continue
+                    ?: batchResolvedCourses.firstOrNull()
+                    ?: continue
 
-                val existingExam = database.examDao().getExamById(bundle.exam.id)
+                val resolvedExamId = if (bundle.exam.id !in idsClaimedByOtherFiles && bundle.exam.id !in batchExamIds) {
+                    bundle.exam.id
+                } else {
+                    var candidate = "${bundle.exam.id}_f_$fileHashTag"
+                    var suffixIdx = 2
+                    while (candidate in idsClaimedByOtherFiles || candidate in batchExamIds) {
+                        candidate = "${bundle.exam.id}_f_${fileHashTag}_$suffixIdx"
+                        suffixIdx++
+                    }
+                    candidate
+                }
+                val resolvedQuestions = if (resolvedExamId == bundle.exam.id) {
+                    bundle.questions
+                } else {
+                    bundle.questions.mapIndexed { qIdx, q ->
+                        val qSuffix = q.id.substringAfter("_q_", (qIdx + 1).toString())
+                        q.copy(
+                            id = "${resolvedExamId}_q_$qSuffix",
+                            examId = resolvedExamId
+                        )
+                    }
+                }
+
+                val existingExam = database.examDao().getExamById(resolvedExamId)
                 val preservedFromExisting = existingExam?.effectiveCourseIds()?.filter { oldCid ->
                     originalCids.any { orig ->
                         com.example.data.firebase.PackageAccessResolver.anyIdMatches(oldCid, listOf(orig))
                     }
                 }.orEmpty()
-                val mergedCids = (matchingOwners.map { it.id } + remappedCids + preservedFromExisting).distinct()
+                val mergedCids = (listOf(ownerCourse.id) + matchingOwners.map { it.id } + remappedCids + preservedFromExisting).distinct()
                 val primaryCid = if (existingExam != null && existingExam.courseId in mergedCids) {
                     existingExam.courseId
                 } else {
                     ownerCourse.id
                 }
-                val fixedExam = bundle.exam.copy(
+                val rawFixedExam = bundle.exam.copy(
+                    id = resolvedExamId,
                     courseId = primaryCid,
                     courseTitle = ownerCourse.title,
                     courseIds = mergedCids.joinToString(",")
                 )
-                database.examDao().upsertExamWithQuestions(fixedExam, bundle.questions)
+                val matchedControl = com.example.data.firebase.AdminVisibilityFilter
+                    .findMatchingExamControl(rawFixedExam, examControls)
+                val fixedExam = if (matchedControl != null) {
+                    com.example.data.firebase.AdminVisibilityFilter.applyExamControlPatch(rawFixedExam, matchedControl)
+                } else {
+                    rawFixedExam
+                }
+                database.examDao().upsertExamWithQuestions(fixedExam, resolvedQuestions)
                 matchingOwners.forEach { owner ->
                     importedExamIdsByCourse.getOrPut(owner.id) { mutableSetOf() }.add(fixedExam.id)
                 }
                 importedExamIdsByCourse.getOrPut(ownerCourse.id) { mutableSetOf() }.add(fixedExam.id)
-                updatedBundles.add(bundle.copy(exam = fixedExam))
+                batchExamIds.add(fixedExam.id)
+                claimedIdsByFileKey.getOrPut(currentFileKey) { mutableSetOf() }.add(fixedExam.id)
+                updatedBundles.add(bundle.copy(exam = fixedExam, questions = resolvedQuestions))
             }
+            onBatchExamsUpserted(batchIdx, batchExamIds)
+        }
 
-            // Safely prune deleted exams within updated courses without cascading-wiping existing marksheets
+        val resolvedCourses = resolvedCoursesById.values.toList()
+        if (allFilesResolved) {
             for (c in resolvedCourses) {
-                val activeIdsForCourse = importedExamIdsByCourse[c.id].orEmpty()
+                val activeIdsForCourse = importedExamIdsByCourse[c.id].orEmpty() + cachedExamIdsUnion
                 if (activeIdsForCourse.isNotEmpty()) {
-                    val existingExams = getExamsByCourseIdList(c.id)
-                    for (oldExam in existingExams) {
-                        if (oldExam.id !in activeIdsForCourse) {
-                            val remainingCids = oldExam.effectiveCourseIds()
-                                .filterNot { cid ->
-                                    cid == c.id || com.example.data.firebase.PackageAccessResolver.anyIdMatches(c.id, listOf(cid))
-                                }
-                            if (remainingCids.isNotEmpty()) {
-                                val nextPrimary = if (oldExam.courseId in remainingCids) oldExam.courseId else remainingCids.first()
-                                database.examDao().updateExam(
-                                    oldExam.copy(
-                                        courseId = nextPrimary,
-                                        courseIds = remainingCids.joinToString(",")
-                                    )
-                                )
-                            } else {
-                                val attemptCount = database.examDao().getAttemptsCountForExam(oldExam.id)
-                                if (attemptCount == 0) {
-                                    database.examDao().deleteExamById(oldExam.id)
-                                } else if (!oldExam.status.equals("Archive", ignoreCase = true)) {
-                                    database.examDao().updateExamStatus(oldExam.id, "Archive")
-                                }
-                            }
-                        }
+                    pruneDeletedExamsInCourse(c.id, activeIdsForCourse)
+                }
+            }
+        }
+
+        if (enroll == true) {
+            resolvedCourses.forEach { rc ->
+                com.example.data.backup.DeletedProgressTombstones.clearExamCourseDeleted(context, rc.id)
+            }
+        }
+        val allImportedIds = updatedBundles.map { it.exam.id }.toSet()
+        backupManager.restoreSavedExamAttemptsForExamIds(allImportedIds)
+
+        val totalQuestions = updatedBundles.sumOf { it.questions.size }
+        val totalSkipped = parsedList.sumOf { it.third.skippedRows }
+        val allWarnings = parsedList.flatMap { it.third.warnings }.distinct()
+        return CatalogExamSyncOutcome(
+            result = ExamExcelImportResult(
+                courses = resolvedCourses,
+                exams = updatedBundles,
+                totalQuestions = totalQuestions,
+                skippedRows = totalSkipped,
+                warnings = allWarnings
+            ),
+            contentSha256 = payloadSha256,
+            updated = forceMetaUpdated || updatedBundles.isNotEmpty()
+        )
+    }
+
+    private suspend fun pruneDeletedExamsInCourse(courseId: String, activeExamIds: Set<String>): Boolean {
+        var pruned = false
+        val existingExams = getExamsByCourseIdList(courseId)
+        for (oldExam in existingExams) {
+            if (oldExam.id !in activeExamIds) {
+                val remainingCids = oldExam.effectiveCourseIds()
+                    .filterNot { cid ->
+                        cid == courseId || com.example.data.firebase.PackageAccessResolver.anyIdMatches(courseId, listOf(cid))
+                    }
+                if (remainingCids.isNotEmpty()) {
+                    val nextPrimary = if (oldExam.courseId in remainingCids) oldExam.courseId else remainingCids.first()
+                    database.examDao().updateExam(
+                        oldExam.copy(
+                            courseId = nextPrimary,
+                            courseIds = remainingCids.joinToString(",")
+                        )
+                    )
+                } else {
+                    val attemptCount = database.examDao().getAttemptsCountForExam(oldExam.id)
+                    if (attemptCount == 0) {
+                        database.examDao().deleteExamById(oldExam.id)
+                    } else if (!oldExam.status.equals("Archive", ignoreCase = true)) {
+                        database.examDao().updateExamStatus(oldExam.id, "Archive")
                     }
                 }
+                pruned = true
             }
-
-            if (enroll == true) {
-                resolvedCourses.forEach { rc ->
-                    com.example.data.backup.DeletedProgressTombstones.clearExamCourseDeleted(context, rc.id)
-                }
-            }
-            val allImportedIds = updatedBundles.map { it.exam.id }.toSet()
-            backupManager.restoreSavedExamAttemptsForExamIds(allImportedIds)
-            Result.success(
-                CatalogExamSyncOutcome(
-                    result = parsed.copy(courses = resolvedCourses, exams = updatedBundles),
-                    contentSha256 = payloadSha256,
-                    updated = true
-                )
-            )
-        } catch (e: Exception) {
-            Result.failure(e)
         }
+        return pruned
     }
 
     suspend fun importQuestionBankFile(content: String, clearExisting: Boolean = false, bankName: String = "General QB"): Result<Int> = withContext(Dispatchers.IO) {

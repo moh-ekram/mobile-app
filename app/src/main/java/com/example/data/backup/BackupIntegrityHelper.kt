@@ -398,7 +398,10 @@ object BackupIntegrityHelper {
                     continue
                 }
                 val ex = mergedAttempts[id]
-                if (ex == null || obj.optInt("answeredCount", 0) >= ex.optInt("answeredCount", 0)) {
+                val ans = obj.optInt("answeredCount", 0)
+                val exAns = ex?.optInt("answeredCount", 0) ?: -1
+                val exTs = ex?.optLong("attemptedAt", 0L) ?: 0L
+                if (ex == null || ans > exAns || (ans == exAns && attTs >= exTs)) {
                     mergedAttempts[id] = JSONObject(obj.toString())
                 }
             }

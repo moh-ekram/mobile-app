@@ -248,4 +248,69 @@ object AdminVisibilityPrefsStore {
             false
         }
     }
+
+    data class ExamSourceFileState(
+        val fileKey: String,
+        val signature: String,
+        val contentSha256: String,
+        val examIds: Set<String>,
+        val schemaVersion: Int = 1
+    )
+
+    const val CURRENT_EXAM_SOURCE_SCHEMA_VERSION = 2
+    private const val KEY_EXAM_SOURCE_FILES_JSON = "exam_source_files_state_json"
+
+    fun loadExamSourceFileStates(context: Context, catalogId: String): Map<String, ExamSourceFileState> {
+        if (catalogId.isBlank()) return emptyMap()
+        val raw = prefs(context).getString(KEY_EXAM_SOURCE_FILES_JSON, null) ?: return emptyMap()
+        return try {
+            val root = JSONObject(raw)
+            val courseObj = root.optJSONObject(catalogId) ?: return emptyMap()
+            val out = linkedMapOf<String, ExamSourceFileState>()
+            val keys = courseObj.keys()
+            while (keys.hasNext()) {
+                val fileKey = keys.next()
+                val obj = courseObj.optJSONObject(fileKey) ?: continue
+                val sig = obj.optString("signature", "")
+                val sha = obj.optString("contentSha256", "")
+                val ids = readJsonStringList(obj, "examIds").toSet()
+                val schema = obj.optInt("schemaVersion", 1)
+                out[fileKey] = ExamSourceFileState(
+                    fileKey = fileKey,
+                    signature = sig,
+                    contentSha256 = sha,
+                    examIds = ids,
+                    schemaVersion = schema
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun saveExamSourceFileStates(
+        context: Context,
+        catalogId: String,
+        states: Map<String, ExamSourceFileState>
+    ) {
+        if (catalogId.isBlank()) return
+        val p = prefs(context)
+        val root = try {
+            JSONObject(p.getString(KEY_EXAM_SOURCE_FILES_JSON, "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val courseObj = JSONObject()
+        states.forEach { (fileKey, st) ->
+            courseObj.put(fileKey, JSONObject().apply {
+                put("signature", st.signature)
+                put("contentSha256", st.contentSha256)
+                put("schemaVersion", st.schemaVersion)
+                put("examIds", org.json.JSONArray().apply { st.examIds.forEach { put(it) } })
+            })
+        }
+        root.put(catalogId, courseObj)
+        p.edit().putString(KEY_EXAM_SOURCE_FILES_JSON, root.toString()).apply()
+    }
 }

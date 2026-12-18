@@ -81,24 +81,6 @@ data class ExamQuestionFlag(
     val isFlagged: Boolean get() = tags.isNotEmpty()
 }
 
-data class ExamQuestionParticipantStats(
-    val rightCount: Int = 0,
-    val wrongCount: Int = 0,
-    val skippedCount: Int = 0,
-    val isGlobal: Boolean = false
-) {
-    val totalCount: Int get() = (rightCount + wrongCount + skippedCount).coerceAtLeast(0)
-
-    val rightPercent: Int
-        get() = if (totalCount > 0) ((rightCount * 100.0) / totalCount).toInt() else 0
-
-    val wrongPercent: Int
-        get() = if (totalCount > 0) ((wrongCount * 100.0) / totalCount).toInt() else 0
-
-    val skippedPercent: Int
-        get() = if (totalCount > 0) (100 - rightPercent - wrongPercent).coerceAtLeast(0) else 0
-}
-
 data class ExamAggregatedReviewRow(
     val index: Int,
     val exam: ExamEntity,

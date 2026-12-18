@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.roundToInt
 
 data class RemoteCatalogItem(
     val id: String,
@@ -70,6 +71,34 @@ data class RemoteCatalogItem(
     }
 }
 
+data class RemoteExamSourceFile(
+    val driveFileId: String = "",
+    val sourceUrl: String = "",
+    val fileName: String = "",
+    val modifiedTime: String = "",
+    val contentHash: String = "",
+    val revision: Long = 0L
+) {
+    fun fileKey(): String =
+        driveFileId.trim().ifBlank { sourceUrl.trim() }.ifBlank { fileName.trim() }
+
+    fun effectiveDownloadTarget(): String {
+        if (sourceUrl.isNotBlank()) return sourceUrl
+        if (driveFileId.isNotBlank()) {
+            return "https://drive.google.com/file/d/$driveFileId/view"
+        }
+        return ""
+    }
+
+    fun fileSignature(): String = listOf(
+        driveFileId.trim(),
+        sourceUrl.trim(),
+        modifiedTime.trim(),
+        contentHash.trim(),
+        revision.toString()
+    ).joinToString("|")
+}
+
 data class RemoteExamCourseItem(
     val id: String,
     val title: String,
@@ -88,19 +117,38 @@ data class RemoteExamCourseItem(
     val examCount: Int = 0,
     val linkedBookIds: List<String> = emptyList(),
     val linkedBookTitles: List<String> = emptyList(),
-    val themeAccentHex: String = ""
+    val themeAccentHex: String = "",
+    val sourceFiles: List<RemoteExamSourceFile> = emptyList()
 ) {
+    fun effectiveSourceFiles(): List<RemoteExamSourceFile> {
+        if (sourceFiles.isNotEmpty()) return sourceFiles
+        if (sourceUrl.isNotBlank() || driveFileId.isNotBlank()) {
+            return listOf(
+                RemoteExamSourceFile(
+                    driveFileId = driveFileId,
+                    sourceUrl = sourceUrl,
+                    fileName = fileName,
+                    modifiedTime = driveModifiedTime,
+                    contentHash = contentHash,
+                    revision = revision
+                )
+            )
+        }
+        return emptyList()
+    }
+
     fun effectiveDownloadTarget(): String {
         if (sourceUrl.isNotBlank()) return sourceUrl
         if (driveFileId.isNotBlank()) {
             return "https://drive.google.com/file/d/$driveFileId/view"
         }
-        return ""
+        return effectiveSourceFiles().firstOrNull()?.effectiveDownloadTarget().orEmpty()
     }
 
-    fun hasInlinePayload(): Boolean = parsedJson.isNotBlank()
+    fun hasInlinePayload(): Boolean = parsedJson.isNotBlank() && effectiveSourceFiles().size <= 1
 
     fun syncFingerprint(): String {
+        val sourceSig = effectiveSourceFiles().joinToString(";") { "${it.fileKey()}:${it.fileSignature()}" }
         val raw = listOf(
             id,
             title.trim(),
@@ -116,6 +164,7 @@ data class RemoteExamCourseItem(
             updatedAt.toString(),
             examCount.toString(),
             themeAccentHex.trim(),
+            sourceSig,
             if (parsedJson.isNotBlank()) GoogleDriveSyncService.sha256Hex(parsedJson) else ""
         ).joinToString("|")
         return GoogleDriveSyncService.sha256Hex(raw)
@@ -128,11 +177,15 @@ data class RemoteExamControlItem(
     val courseId: String = "",
     val title: String = "",
     val isActive: Boolean = true,
+    val isPublished: Boolean = true,
     val examDate: String? = null,
+    val hasExplicitDate: Boolean = false,
     val status: String? = null,
     val startTime: String? = null,
     val endTime: String? = null,
     val durationMinutes: Int? = null,
+    val marksPerQuestion: Double? = null,
+    val negativeMarkPerWrong: Double? = null,
     val syllabus: String? = null,
     val updatedAt: Long = 0L,
     val instruction: String = ""
@@ -576,26 +629,130 @@ object AdminCatalogParser {
                 listOf("themeAccent", "themeAccentHex", "accentColor", "accentColorHex", "themeColor", "accent")
             ) ?: ""
 
+        val sourceFiles = extractExamSourceFiles(data)
+        val firstSource = sourceFiles.firstOrNull()
+        val effectiveFileName = rawFileName.ifBlank { firstSource?.fileName.orEmpty() }
+        val effectiveSourceUrl = sourceUrl.ifBlank { firstSource?.sourceUrl.orEmpty() }
+        val effectiveDriveId = driveFileId.ifBlank { firstSource?.driveFileId.orEmpty() }
+
         return RemoteExamCourseItem(
             id = docId,
             title = title,
             excelCourseId = excelCourseId,
             subtitle = subtitle,
             description = description,
-            driveFileId = driveFileId,
-            sourceUrl = sourceUrl,
-            fileName = rawFileName,
+            driveFileId = effectiveDriveId,
+            sourceUrl = effectiveSourceUrl,
+            fileName = effectiveFileName,
             isActive = isDocActive(data),
             updatedAt = updatedAt,
-            contentHash = contentHash,
-            revision = revision,
-            driveModifiedTime = driveModifiedTime,
+            contentHash = contentHash.ifBlank { firstSource?.contentHash.orEmpty() },
+            revision = if (revision > 0L) revision else (firstSource?.revision ?: 0L),
+            driveModifiedTime = driveModifiedTime.ifBlank { firstSource?.modifiedTime.orEmpty() },
             parsedJson = parsedJson,
             examCount = examCount,
             linkedBookIds = linkedBookIds,
             linkedBookTitles = linkedBookTitles,
-            themeAccentHex = themeAccentHex
+            themeAccentHex = themeAccentHex,
+            sourceFiles = sourceFiles
         )
+    }
+
+    private fun extractExamSourceFiles(data: Map<String, Any?>): List<RemoteExamSourceFile> {
+        val result = mutableListOf<RemoteExamSourceFile>()
+        fun addFromMap(m: Map<*, *>) {
+            val sUrl = (m["sourceUrl"] ?: m["driveUrl"] ?: m["driveLink"] ?: m["url"] ?: m["link"]
+                ?: m["sheetUrl"] ?: m["workbookUrl"] ?: m["excelUrl"] ?: m["fileUrl"] ?: m["downloadUrl"])
+                ?.toString()?.trim().orEmpty()
+            val explicitId = (m["driveFileId"] ?: m["fileId"] ?: m["googleDriveId"] ?: m["sheetId"])
+                ?.toString()?.trim().orEmpty()
+            val dId = explicitId.ifBlank { extractDriveIdFromAny(sUrl) ?: "" }
+            val fName = (m["fileName"] ?: m["filename"] ?: m["name"] ?: m["sourceFileName"])
+                ?.toString()?.trim().orEmpty()
+            val modTime = (m["modifiedTime"] ?: m["driveModifiedTime"] ?: m["lastModified"])
+                ?.toString()?.trim().orEmpty()
+            val hash = (m["contentHash"] ?: m["fileHash"] ?: m["sha256"] ?: m["checksum"] ?: m["md5"] ?: m["etag"])
+                ?.toString()?.trim().orEmpty()
+            val rev = when (val rawRev = m["revision"] ?: m["version"] ?: m["syncVersion"]) {
+                is Number -> rawRev.toLong()
+                is String -> rawRev.trim().toLongOrNull() ?: 0L
+                else -> 0L
+            }
+            if (dId.isNotBlank() || sUrl.isNotBlank() || fName.isNotBlank()) {
+                result.add(
+                    RemoteExamSourceFile(
+                        driveFileId = dId,
+                        sourceUrl = sUrl,
+                        fileName = fName,
+                        modifiedTime = modTime,
+                        contentHash = hash,
+                        revision = rev
+                    )
+                )
+            }
+        }
+        val rawSourceContainer = data["sourceFiles"]
+            ?: data["excelFiles"]
+            ?: data["files"]
+            ?: data["sources"]
+        when (rawSourceContainer) {
+            is List<*> -> {
+                rawSourceContainer.forEach { entry ->
+                    when (entry) {
+                        is Map<*, *> -> addFromMap(entry)
+                        is String -> {
+                            val trimmedUrl = entry.trim()
+                            if (trimmedUrl.isNotBlank()) {
+                                val dId = extractDriveIdFromAny(trimmedUrl).orEmpty()
+                                result.add(
+                                    RemoteExamSourceFile(
+                                        driveFileId = dId,
+                                        sourceUrl = trimmedUrl,
+                                        fileName = ""
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            is String -> {
+                val trimmed = rawSourceContainer.trim()
+                if (trimmed.startsWith("[")) {
+                    try {
+                        val arr = JSONArray(trimmed)
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i)
+                            if (obj != null) {
+                                val sUrl = obj.optString(
+                                    "sourceUrl",
+                                    obj.optString("driveUrl", obj.optString("url", ""))
+                                ).trim()
+                                val dId = obj.optString("driveFileId", obj.optString("fileId", "")).trim()
+                                    .ifBlank { extractDriveIdFromAny(sUrl) ?: "" }
+                                val fName = obj.optString(
+                                    "fileName",
+                                    obj.optString("filename", obj.optString("name", ""))
+                                ).trim()
+                                val modTime = obj.optString("modifiedTime", obj.optString("driveModifiedTime", "")).trim()
+                                val hash = obj.optString("contentHash", obj.optString("sha256", obj.optString("hash", ""))).trim()
+                                val rev = obj.optLong("revision", obj.optLong("version", 0L))
+                                if (dId.isNotBlank() || sUrl.isNotBlank() || fName.isNotBlank()) {
+                                    result.add(RemoteExamSourceFile(dId, sUrl, fName, modTime, hash, rev))
+                                }
+                            } else {
+                                val strVal = arr.optString(i, "").trim()
+                                if (strVal.isNotBlank()) {
+                                    val dId = extractDriveIdFromAny(strVal).orEmpty()
+                                    result.add(RemoteExamSourceFile(driveFileId = dId, sourceUrl = strVal))
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+        return result.distinctBy { it.fileKey() }
     }
 
     private fun countExamsFromParsedJson(parsedJson: String): Int {
@@ -618,22 +775,77 @@ object AdminCatalogParser {
         }
     }
 
+    private fun extractDouble(data: Map<String, Any?>, keys: List<String>): Double? {
+        for (key in keys) {
+            val raw = data[key] ?: continue
+            val parsed = when (raw) {
+                is Number -> raw.toDouble()
+                is String -> raw.trim().toDoubleOrNull()
+                else -> null
+            }
+            if (parsed != null && !parsed.isNaN() && !parsed.isInfinite()) {
+                return parsed
+            }
+        }
+        return null
+    }
+
+    private fun extractPositiveInt(data: Map<String, Any?>, keys: List<String>): Int? {
+        for (key in keys) {
+            val raw = data[key] ?: continue
+            val parsed = when (raw) {
+                is Number -> raw.toInt()
+                is String -> raw.trim().toDoubleOrNull()?.toInt()
+                else -> null
+            }
+            if (parsed != null && parsed > 0) return parsed
+        }
+        return null
+    }
+
+    private fun extractBooleanDefaultTrue(data: Map<String, Any?>, keys: List<String>): Boolean {
+        for (key in keys) {
+            when (val raw = data[key]) {
+                is Boolean -> return raw
+                is Number -> return raw.toInt() != 0
+                is String -> {
+                    val norm = raw.trim().lowercase(Locale.US)
+                    if (norm in setOf("false", "0", "no", "inactive", "disabled", "unpublished")) return false
+                    if (norm in setOf("true", "1", "yes", "active", "enabled", "published")) return true
+                }
+            }
+        }
+        return true
+    }
+
     fun parseExamControlItem(docId: String, data: Map<String, Any?>): RemoteExamControlItem {
         val examId = firstNonBlankString(data, listOf("examId", "rawExamId", "id")) ?: docId
         val courseId = firstNonBlankString(data, listOf("courseId", "examCourseId")) ?: ""
         val title = firstNonBlankString(data, listOf("title", "examTitle", "name")) ?: ""
+        val hasExplicitDate = data.containsKey("runningDate") ||
+            data.containsKey("examDate") ||
+            data.containsKey("scheduledDate") ||
+            data.containsKey("date")
         val examDate = firstNonBlankString(data, listOf("runningDate", "examDate", "scheduledDate", "date"))
         val rawStatus = firstNonBlankString(data, listOf("examStatus", "lifecycleStatus", "status"))
         val lifecycleStatus = rawStatus?.takeIf { it.trim().lowercase(Locale.US) in lifecycleExamStatuses }
         val startTime = firstNonBlankString(data, listOf("startTime", "startsAt"))
         val endTime = firstNonBlankString(data, listOf("endTime", "endsAt"))
-        val duration = (data["durationMinutes"] as? Number)?.toInt()
-            ?: (data["duration"] as? Number)?.toInt()
+        val duration = extractPositiveInt(data, listOf("durationMinutes", "duration"))
+        val marksPerQuestion = extractDouble(
+            data,
+            listOf("marksPerQuestion", "markPerQuestion", "marksPerQ", "markPerQ")
+        )?.takeIf { it > 0.0 }
+        val negativeMarkPerWrong = extractDouble(
+            data,
+            listOf("negativeMark", "negativeMarks", "negativeMarkPerWrong", "negativeMarking", "negMark")
+        )?.takeIf { it >= 0.0 }
         val syllabus = firstNonBlankString(data, listOf("syllabus", "description"))
         val instruction = firstNonBlankString(
             data,
             listOf("instruction", "instructions", "examInstruction", "examInstructions", "notice", "guidelines")
         ) ?: ""
+        val isPublished = extractBooleanDefaultTrue(data, listOf("isPublished", "published"))
         val updatedAt = extractTimestampMs(data["updatedAt"] ?: data["updatedAtMs"] ?: data["modifiedAt"])
 
         return RemoteExamControlItem(
@@ -641,12 +853,16 @@ object AdminCatalogParser {
             examId = examId,
             courseId = courseId,
             title = title,
-            isActive = isDocActive(data),
+            isActive = isDocActive(data) && isPublished,
+            isPublished = isPublished,
             examDate = examDate,
+            hasExplicitDate = hasExplicitDate,
             status = lifecycleStatus,
             startTime = startTime,
             endTime = endTime,
             durationMinutes = duration,
+            marksPerQuestion = marksPerQuestion,
+            negativeMarkPerWrong = negativeMarkPerWrong,
             syllabus = syllabus,
             updatedAt = updatedAt,
             instruction = instruction
@@ -1224,12 +1440,15 @@ object AdminVisibilityFilter {
         if (normCourseFile.isNotBlank() && normFile.isNotBlank() && normCourseFile == normFile) return true
 
         val refDriveId = AdminCatalogParser.extractDriveIdFromAny(course.sourceUrl)
-        if (!refDriveId.isNullOrBlank() && item.driveFileId.isNotBlank() && refDriveId == item.driveFileId) {
+        val allSourceDriveIds = (listOf(item.driveFileId) + item.sourceFiles.map { it.driveFileId })
+            .filter { it.isNotBlank() }
+        if (!refDriveId.isNullOrBlank() && refDriveId in allSourceDriveIds) {
             return true
         }
-        if (course.sourceUrl.isNotBlank() && item.sourceUrl.isNotBlank() &&
-            course.sourceUrl.trim() == item.sourceUrl.trim()
-        ) {
+        val allSourceUrls = (listOf(item.sourceUrl) + item.sourceFiles.map { it.sourceUrl })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        if (course.sourceUrl.isNotBlank() && course.sourceUrl.trim() in allSourceUrls) {
             return true
         }
         return false
@@ -1432,6 +1651,62 @@ object AdminVisibilityFilter {
         }
     }
 
+    fun findMatchingExamControl(
+        exam: ExamEntity,
+        controls: List<RemoteExamControlItem>
+    ): RemoteExamControlItem? {
+        if (controls.isEmpty()) return null
+        val examCids = exam.effectiveCourseIds()
+        return controls.firstOrNull { ctrl ->
+            ctrl.id == exam.id ||
+                ctrl.examId == exam.id ||
+                ctrl.id == sanitizeForId(exam.id)
+        } ?: controls.firstOrNull { ctrl ->
+            ctrl.title.isNotBlank() &&
+                AdminCatalogParser.normalizeComparableTitle(ctrl.title) ==
+                AdminCatalogParser.normalizeComparableTitle(exam.title) &&
+                (ctrl.courseId.isBlank() || ctrl.courseId in examCids || examCids.any { PackageAccessResolver.anyIdMatches(ctrl.courseId, listOf(it)) })
+        }
+    }
+
+    fun applyExamControlPatch(
+        exam: ExamEntity,
+        matchedControl: RemoteExamControlItem
+    ): ExamEntity {
+        val patchedDate = when {
+            !matchedControl.examDate.isNullOrBlank() -> matchedControl.examDate
+            matchedControl.hasExplicitDate -> ""
+            else -> exam.examDate
+        }
+        val patchedMarksPerQ = matchedControl.marksPerQuestion?.takeIf { it > 0.0 } ?: exam.marksPerQuestion
+        val patchedNegativeMark = matchedControl.negativeMarkPerWrong?.takeIf { it >= 0.0 } ?: exam.negativeMarkPerWrong
+        val patchedTotalMarks = if (matchedControl.marksPerQuestion != null && exam.questionCount > 0) {
+            ((exam.questionCount * patchedMarksPerQ) * 100.0).roundToInt() / 100.0
+        } else {
+            exam.totalMarks
+        }
+        val patchedPassMarks = if (matchedControl.marksPerQuestion != null && exam.questionCount > 0 && patchedTotalMarks > 0.0) {
+            val ratio = if (exam.totalMarks > 0.0 && exam.passMarks > 0.0) (exam.passMarks / exam.totalMarks) else 0.40
+            ((patchedTotalMarks * ratio) * 100.0).roundToInt() / 100.0
+        } else {
+            exam.passMarks
+        }
+        return exam.copy(
+            title = matchedControl.title.ifBlank { null } ?: exam.title,
+            examDate = patchedDate,
+            status = matchedControl.status?.ifBlank { null } ?: exam.status,
+            startTime = matchedControl.startTime?.ifBlank { null } ?: exam.startTime,
+            endTime = matchedControl.endTime?.ifBlank { null } ?: exam.endTime,
+            durationMinutes = matchedControl.durationMinutes ?: exam.durationMinutes,
+            marksPerQuestion = patchedMarksPerQ,
+            negativeMarkPerWrong = patchedNegativeMark,
+            totalMarks = patchedTotalMarks,
+            passMarks = patchedPassMarks,
+            syllabus = matchedControl.syllabus?.ifBlank { null } ?: exam.syllabus,
+            instruction = matchedControl.instruction.ifBlank { null } ?: exam.instruction
+        )
+    }
+
     fun filterAndPatchVisibleExams(
         localExams: List<ExamEntity>,
         visibleExamCourses: List<ExamCourseEntity>,
@@ -1443,34 +1718,20 @@ object AdminVisibilityFilter {
         val controls = state.examControls
         return localExams.mapNotNull { exam ->
             val examCids = exam.effectiveCourseIds()
-            if (examCids.none { it in visibleCourseIds }) return@mapNotNull null
-
-            val matchedControl = controls.firstOrNull { ctrl ->
-                ctrl.id == exam.id ||
-                    ctrl.examId == exam.id ||
-                    ctrl.id == sanitizeForId(exam.id)
-            } ?: controls.firstOrNull { ctrl ->
-                ctrl.title.isNotBlank() &&
-                    AdminCatalogParser.normalizeComparableTitle(ctrl.title) ==
-                    AdminCatalogParser.normalizeComparableTitle(exam.title) &&
-                    (ctrl.courseId.isBlank() || ctrl.courseId in examCids)
+            val matchesVisible = examCids.any { cid ->
+                cid in visibleCourseIds || visibleCourseIds.any { vcId ->
+                    PackageAccessResolver.anyIdMatches(vcId, listOf(cid))
+                }
             }
+            if (!matchesVisible) return@mapNotNull null
 
-            if (matchedControl != null && !matchedControl.isActive) {
+            val matchedControl = findMatchingExamControl(exam, controls)
+            if (matchedControl != null && (!matchedControl.isActive || !matchedControl.isPublished)) {
                 return@mapNotNull null
             }
 
             if (matchedControl != null) {
-                exam.copy(
-                    title = matchedControl.title.ifBlank { null } ?: exam.title,
-                    examDate = matchedControl.examDate?.ifBlank { null } ?: exam.examDate,
-                    status = matchedControl.status?.ifBlank { null } ?: exam.status,
-                    startTime = matchedControl.startTime?.ifBlank { null } ?: exam.startTime,
-                    endTime = matchedControl.endTime?.ifBlank { null } ?: exam.endTime,
-                    durationMinutes = matchedControl.durationMinutes ?: exam.durationMinutes,
-                    syllabus = matchedControl.syllabus?.ifBlank { null } ?: exam.syllabus,
-                    instruction = matchedControl.instruction.ifBlank { null } ?: exam.instruction
-                )
+                applyExamControlPatch(exam, matchedControl)
             } else {
                 exam
             }
@@ -1691,12 +1952,12 @@ object PackageAccessResolver {
                 AdminVisibilityFilter.matchesExamCourse(local, examLinks[local.id], item)
             }
         } else null
-        val keys = listOfNotNull(
+        val keys = (listOfNotNull(
             item.id.takeIf { it.isNotBlank() },
             item.excelCourseId.takeIf { it.isNotBlank() },
             item.driveFileId.takeIf { it.isNotBlank() },
             matchedLocal?.id?.takeIf { it.isNotBlank() }
-        )
+        ) + item.sourceFiles.mapNotNull { it.driveFileId.takeIf(String::isNotBlank) }).distinct()
         if (keys.any { anyIdMatches(it, accessible.examCourseIds) }) return true
         if (accessible.examIds.isNotEmpty()) {
             if (matchedLocal != null && localExams.isNotEmpty()) {
@@ -1798,14 +2059,14 @@ object PackageAccessResolver {
             val matchedRemote = state.activeExamCourses.firstOrNull {
                 AdminVisibilityFilter.matchesExamCourse(course, linkMeta, it)
             } ?: return false
-            val keys = listOfNotNull(
+            val keys = (listOfNotNull(
                 matchedRemote.id.takeIf { it.isNotBlank() },
                 matchedRemote.excelCourseId.takeIf { it.isNotBlank() },
                 matchedRemote.driveFileId.takeIf { it.isNotBlank() },
                 course.id.takeIf { it.isNotBlank() },
                 linkMeta?.catalogId?.takeIf { it.isNotBlank() },
                 linkMeta?.driveFileId?.takeIf { it.isNotBlank() }
-            )
+            ) + matchedRemote.sourceFiles.mapNotNull { it.driveFileId.takeIf(String::isNotBlank) }).distinct()
             if (keys.any { anyIdMatches(it, accessible.examCourseIds) }) return true
             return localExamsForCourse.any { anyIdMatches(it.id, accessible.examIds) }
         }
@@ -1843,6 +2104,9 @@ object PackageAccessResolver {
                     add(r.id)
                     if (r.excelCourseId.isNotBlank()) add(r.excelCourseId)
                     if (r.driveFileId.isNotBlank()) add(r.driveFileId)
+                    r.sourceFiles.forEach { sf ->
+                        if (sf.driveFileId.isNotBlank()) add(sf.driveFileId)
+                    }
                 }
             }
             if (courseKeys.any { anyIdMatches(it, accessible.examCourseIds) }) return true
@@ -1904,7 +2168,7 @@ object PackageAccessResolver {
                     AdminCatalogParser.normalizeComparableTitle(c.title) == AdminCatalogParser.normalizeComparableTitle(exam.title) &&
                     (c.courseId.isBlank() || c.courseId in examCids)
             }
-            return ctrl?.isActive != false
+            return ctrl == null || (ctrl.isActive && ctrl.isPublished)
         }
 
         pkg.examCourseIds.forEach { rawId ->

@@ -12,8 +12,6 @@ import com.example.data.model.ExamCourseEntity
 import com.example.data.model.ExamCourseLeaderboardEntry
 import com.example.data.model.ExamEntity
 import com.example.data.model.ExamLeaderboardEntry
-import com.example.data.model.ExamQuestionEntity
-import com.example.data.model.ExamQuestionParticipantStats
 import com.example.data.model.ManagedUserRecord
 import com.example.data.model.QuestionBankEntity
 import com.example.data.model.UserProgressEntity
@@ -33,7 +31,9 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
@@ -359,6 +359,141 @@ class FirestoreSyncRepository(
     // Remote Catalogs & Exam Controls (Managed from Web Admin Console)
     // -------------------------------------------------------------------------
 
+    private fun formatDocVersionToken(data: Map<String, Any?>?): String? {
+        if (data.isNullOrEmpty()) return null
+        return data.entries
+            .sortedBy { it.key }
+            .joinToString("|") { (k, v) ->
+                val valStr = when (v) {
+                    is com.google.firebase.Timestamp -> v.toDate().time.toString()
+                    else -> v?.toString().orEmpty()
+                }
+                "$k=$valStr"
+            }
+            .takeIf { it.isNotBlank() }
+    }
+
+    private fun extractSourcesVersionString(data: Map<String, Any?>?): String? {
+        if (data.isNullOrEmpty()) return null
+        val explicit = data["catalogVersion"] ?: data["version"] ?: data["sourcesVersion"]
+        if (explicit != null) {
+            val formatted = when (explicit) {
+                is com.google.firebase.Timestamp -> explicit.toDate().time.toString()
+                else -> explicit.toString().trim()
+            }
+            if (formatted.isNotBlank()) return formatted
+        }
+        return formatDocVersionToken(data)
+    }
+
+    suspend fun fetchSourcesCatalogVersionOnce(): Result<String?> = withContext(Dispatchers.IO) {
+        val path = "appConfig/sources"
+        try {
+            val snap = firestore.collection("appConfig").document("sources").get().await()
+            if (!snap.exists()) return@withContext Result.success(null)
+            Result.success(extractSourcesVersionString(snap.data))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, path, auth)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchCatalogVersionToken(): Result<String?> = withContext(Dispatchers.IO) {
+        val path = "appConfig/catalog"
+        try {
+            coroutineScope {
+                val catalogDeferred = async {
+                    firestore.collection("appConfig").document("catalog").get().await()
+                }
+                val sourcesDeferred = async {
+                    runCatching {
+                        firestore.collection("appConfig").document("sources").get().await()
+                    }.getOrNull()
+                }
+                val catalogSnap = catalogDeferred.await()
+                val sourcesSnap = sourcesDeferred.await()
+                val catalogPart = if (catalogSnap.exists()) formatDocVersionToken(catalogSnap.data) else null
+                val sourcesPart = if (sourcesSnap?.exists() == true) extractSourcesVersionString(sourcesSnap.data) else null
+                val combined = listOfNotNull(
+                    catalogPart?.let { "catalog:$it" },
+                    sourcesPart?.let { "sources:$it" }
+                ).joinToString("||").takeIf { it.isNotBlank() }
+                Result.success(combined)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, path, auth)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchContentCatalogOnce(): Result<List<RemoteCatalogItem>> = withContext(Dispatchers.IO) {
+        try {
+            val snapshot = firestore.collection("contentCatalog").get().await()
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                AdminCatalogParser.parseCatalogItem(doc.id, data)
+            }
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "contentCatalog", auth)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchExamCourseCatalogOnce(): Result<List<RemoteExamCourseItem>> = withContext(Dispatchers.IO) {
+        try {
+            val snapshot = firestore.collection("examCourseCatalog").get().await()
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                AdminCatalogParser.parseExamCourseItem(doc.id, data)
+            }
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "examCourseCatalog", auth)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchExamControlsOnce(): Result<List<RemoteExamControlItem>> = withContext(Dispatchers.IO) {
+        try {
+            val snapshot = firestore.collection("examControls").get().await()
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                AdminCatalogParser.parseExamControlItem(doc.id, data)
+            }
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "examControls", auth)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchPackageAdsOnce(): Result<List<RemotePackageAdItem>> = withContext(Dispatchers.IO) {
+        try {
+            val snapshot = firestore.collection("packages").get().await()
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                AdminCatalogParser.parsePackageAdItem(doc.id, data)
+            }
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, "packages", auth)
+            Result.failure(e)
+        }
+    }
+
     fun observeContentCatalog(): Flow<Result<List<RemoteCatalogItem>>> = callbackFlow {
         val listener = firestore.collection("contentCatalog")
             .addSnapshotListener { snapshot, error ->
@@ -406,6 +541,22 @@ class FirestoreSyncRepository(
                     AdminCatalogParser.parseExamControlItem(doc.id, data)
                 }.orEmpty()
                 trySend(Result.success(items))
+            }
+        awaitClose { listener.remove() }
+    }.flowOn(Dispatchers.IO)
+
+    fun observeSourcesCatalogVersion(): Flow<Result<String?>> = callbackFlow {
+        val listener = firestore.collection("appConfig").document("sources")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    FirestoreErrorHandler.handleFirestoreError(error, OperationType.GET, "appConfig/sources", auth)
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val ver = if (snapshot?.exists() == true) {
+                    extractSourcesVersionString(snapshot.data)
+                } else null
+                trySend(Result.success(ver))
             }
         awaitClose { listener.remove() }
     }.flowOn(Dispatchers.IO)
@@ -1261,8 +1412,7 @@ class FirestoreSyncRepository(
         exam: ExamEntity,
         attempt: ExamAttemptEntity,
         participantName: String,
-        courseAttemptsForUser: List<ExamAttemptEntity>,
-        examQuestions: List<ExamQuestionEntity> = emptyList()
+        courseAttemptsForUser: List<ExamAttemptEntity>
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val uid = requireUid() ?: return@withContext Result.success(Unit)
         val safeName = participantName.trim().ifBlank {
@@ -1274,13 +1424,17 @@ class FirestoreSyncRepository(
         val cleanExamId = sanitizeDocId(exam.id)
         val lbPath = "examLeaderboards/$cleanExamId/entries/$uid"
         try {
-            // Only globally shared Running-exam data (leaderboard rankings & aggregate per-question
-            // percentages) is written to Firestore. Personal marksheet/answer scripts stay local
-            // and are backed up to the user's Google Drive.
+            // Only globally shared Running-exam leaderboard entries are written to Firestore in ONE
+            // atomic WriteBatch (at most 2 ops in 1 commit).
+            // Personal marksheet/answer scripts stay local and are backed up to the user's Google Drive.
             if (attempt.isRunningAttempt) {
                 val entryRef = firestore.collection("examLeaderboards").document(cleanExamId)
                     .collection("entries").document(uid)
                 val existingSnap = entryRef.get().await()
+
+                val batch = firestore.batch()
+                var hasBatchOps = false
+
                 if (!existingSnap.exists()) {
                     val lbPayload = linkedMapOf<String, Any>(
                         "userId" to uid,
@@ -1298,49 +1452,11 @@ class FirestoreSyncRepository(
                         "attemptedAt" to attempt.attemptedAt,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                    entryRef.set(lbPayload, SetOptions.merge()).await()
-
-                    // 2b. Record aggregate per-question Right/Wrong/Skipped counters in a SINGLE
-                    // document per exam (1 write instead of Q writes) once per user's first Running attempt.
-                    if (examQuestions.isNotEmpty()) {
-                        try {
-                            val decodedAnswers = ExamCodec.decodeAnswersJson(attempt.answersJson)
-                            val statsMap = linkedMapOf<String, Any>()
-                            examQuestions.forEach { q ->
-                                val statKey = sanitizeStatsMapKey(q.id)
-                                val chosen = decodedAnswers[q.id]?.trim().orEmpty()
-                                val isSkip = chosen.isBlank()
-                                val isRight = !isSkip && chosen.equals(q.answer.trim(), ignoreCase = true)
-                                val qEntry = linkedMapOf<String, Any>("q" to q.id)
-                                when {
-                                    isRight -> qEntry["r"] = FieldValue.increment(1L)
-                                    !isSkip -> qEntry["w"] = FieldValue.increment(1L)
-                                    else -> qEntry["s"] = FieldValue.increment(1L)
-                                }
-                                statsMap[statKey] = qEntry
-                            }
-                            val examStatsPayload = linkedMapOf<String, Any>(
-                                "examId" to cleanExamId,
-                                "rawExamId" to exam.id,
-                                "totalSubmissions" to FieldValue.increment(1L),
-                                "stats" to statsMap,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                            firestore.collection("examQuestionStats")
-                                .document(cleanExamId)
-                                .set(examStatsPayload, SetOptions.merge())
-                                .await()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Skipping aggregate question stats update: ${e.message}")
-                        }
-                    }
+                    batch.set(entryRef, lbPayload, SetOptions.merge())
+                    hasBatchOps = true
                 }
-            }
 
-            // 3. Update Course-level Leaderboard entry using Running attempts only (Archive attempts stay excluded)
-            if (attempt.isRunningAttempt) {
+                // Update Course-level Leaderboard entry in the same WriteBatch
                 val cleanCourseId = sanitizeDocId(exam.courseId)
                 val courseEntryRef = firestore.collection("examCourseLeaderboards").document(cleanCourseId)
                     .collection("entries").document(uid)
@@ -1370,7 +1486,12 @@ class FirestoreSyncRepository(
                         "totalDurationSeconds" to totalTime,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                    courseEntryRef.set(coursePayload, SetOptions.merge()).await()
+                    batch.set(courseEntryRef, coursePayload, SetOptions.merge())
+                    hasBatchOps = true
+                }
+
+                if (hasBatchOps) {
+                    batch.commit().await()
                 }
             }
 
@@ -1388,16 +1509,19 @@ class FirestoreSyncRepository(
         val cleanExamId = sanitizeDocId(examId)
         val path = "examLeaderboards/$cleanExamId/entries"
         try {
-            val snap = firestore.collection("examLeaderboards")
+            val entriesCol = firestore.collection("examLeaderboards")
                 .document(cleanExamId)
                 .collection("entries")
+            val snap = entriesCol
+                .orderBy("obtainedMarks", Query.Direction.DESCENDING)
+                .limit(50)
                 .get()
                 .await()
 
-            val entries = snap.documents.mapNotNull { doc ->
+            fun mapExamEntry(doc: DocumentSnapshot): ExamLeaderboardEntry {
                 val userId = doc.getString("userId") ?: doc.id
                 val name = doc.getString("participantName")?.takeIf { it.isNotBlank() } ?: "Learner"
-                ExamLeaderboardEntry(
+                return ExamLeaderboardEntry(
                     userId = userId,
                     examId = doc.getString("rawExamId") ?: examId,
                     examCourseId = doc.getString("examCourseId") ?: "",
@@ -1412,12 +1536,28 @@ class FirestoreSyncRepository(
                     attemptedAt = (doc.get("attemptedAt") as? Number)?.toLong() ?: 0L,
                     isCurrentUser = userId == uid
                 )
-            }.sortedWith(
-                compareByDescending<ExamLeaderboardEntry> { it.obtainedMarks }
-                    .thenBy { it.durationSecondsUsed }
-                    .thenByDescending { it.correctCount }
-            )
-            Result.success(entries)
+            }
+
+            val topEntries = snap.documents
+                .map { mapExamEntry(it) }
+                .sortedWith(
+                    compareByDescending<ExamLeaderboardEntry> { it.obtainedMarks }
+                        .thenBy { it.durationSecondsUsed }
+                        .thenByDescending { it.correctCount }
+                )
+                .mapIndexed { idx, entry -> entry.copy(rank = idx + 1) }
+                .toMutableList()
+
+            if (topEntries.none { it.isCurrentUser }) {
+                try {
+                    val ownSnap = entriesCol.document(uid).get().await()
+                    if (ownSnap.exists()) {
+                        topEntries.add(mapExamEntry(ownSnap).copy(rank = -1, isCurrentUser = true))
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            Result.success(topEntries)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1431,16 +1571,19 @@ class FirestoreSyncRepository(
         val cleanCourseId = sanitizeDocId(courseId)
         val path = "examCourseLeaderboards/$cleanCourseId/entries"
         try {
-            val snap = firestore.collection("examCourseLeaderboards")
+            val entriesCol = firestore.collection("examCourseLeaderboards")
                 .document(cleanCourseId)
                 .collection("entries")
+            val snap = entriesCol
+                .orderBy("totalObtainedMarks", Query.Direction.DESCENDING)
+                .limit(50)
                 .get()
                 .await()
 
-            val sorted = snap.documents.mapNotNull { doc ->
+            fun mapCourseEntry(doc: DocumentSnapshot): ExamCourseLeaderboardEntry {
                 val userId = doc.getString("userId") ?: doc.id
                 val name = doc.getString("participantName")?.takeIf { it.isNotBlank() } ?: "Learner"
-                ExamCourseLeaderboardEntry(
+                return ExamCourseLeaderboardEntry(
                     rank = 0,
                     userId = userId,
                     participantName = name,
@@ -1451,11 +1594,27 @@ class FirestoreSyncRepository(
                     totalDurationSeconds = (doc.get("totalDurationSeconds") as? Number)?.toInt() ?: 0,
                     isCurrentUser = userId == uid
                 )
-            }.sortedWith(
-                compareByDescending<ExamCourseLeaderboardEntry> { it.totalObtainedMarks }
-                    .thenByDescending { it.avgAccuracyPercent }
-                    .thenBy { it.totalDurationSeconds }
-            ).mapIndexed { idx, item -> item.copy(rank = idx + 1) }
+            }
+
+            val sorted = snap.documents
+                .map { mapCourseEntry(it) }
+                .sortedWith(
+                    compareByDescending<ExamCourseLeaderboardEntry> { it.totalObtainedMarks }
+                        .thenByDescending { it.avgAccuracyPercent }
+                        .thenBy { it.totalDurationSeconds }
+                )
+                .mapIndexed { idx, item -> item.copy(rank = idx + 1) }
+                .toMutableList()
+
+            if (sorted.none { it.isCurrentUser }) {
+                try {
+                    val ownSnap = entriesCol.document(uid).get().await()
+                    if (ownSnap.exists()) {
+                        sorted.add(mapCourseEntry(ownSnap).copy(rank = -1, isCurrentUser = true))
+                    }
+                } catch (_: Exception) {
+                }
+            }
 
             Result.success(sorted)
         } catch (e: CancellationException) {
@@ -1465,74 +1624,6 @@ class FirestoreSyncRepository(
             Result.failure(e)
         }
     }
-
-    suspend fun fetchAllQuestionStatsForExam(examId: String): Result<Map<String, ExamQuestionParticipantStats>> =
-        withContext(Dispatchers.IO) {
-            val uid = requireUid() ?: return@withContext Result.success(emptyMap())
-            val cleanExamId = sanitizeDocId(examId)
-            val path = "examQuestionStats/$cleanExamId"
-            try {
-                // Single-document read (1 read instead of Q reads)
-                val singleSnap = firestore.collection("examQuestionStats")
-                    .document(cleanExamId)
-                    .get()
-                    .await()
-                val result = linkedMapOf<String, ExamQuestionParticipantStats>()
-                if (singleSnap.exists()) {
-                    val rawStats = singleSnap.get("stats") as? Map<*, *>
-                    rawStats?.forEach { (k, v) ->
-                        val key = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
-                        val entry = v as? Map<*, *> ?: return@forEach
-                        val rawQId = (entry["q"] as? String)?.takeIf { it.isNotBlank() } ?: key
-                        val rightCount = (entry["r"] as? Number)?.toInt() ?: 0
-                        val wrongCount = (entry["w"] as? Number)?.toInt() ?: 0
-                        val skippedCount = (entry["s"] as? Number)?.toInt() ?: 0
-                        if (rightCount + wrongCount + skippedCount > 0) {
-                            val stats = ExamQuestionParticipantStats(
-                                rightCount = rightCount.coerceAtLeast(0),
-                                wrongCount = wrongCount.coerceAtLeast(0),
-                                skippedCount = skippedCount.coerceAtLeast(0),
-                                isGlobal = true
-                            )
-                            result[rawQId] = stats
-                            result[key] = stats
-                        }
-                    }
-                    if (result.isNotEmpty()) {
-                        return@withContext Result.success(result)
-                    }
-                }
-
-                // Legacy fallback for older exams that only wrote to examQuestionStats/{examId}/questions
-                val legacySnap = firestore.collection("examQuestionStats")
-                    .document(cleanExamId)
-                    .collection("questions")
-                    .get()
-                    .await()
-                legacySnap.documents.forEach { doc ->
-                    val rawQId = doc.getString("rawQuestionId")?.takeIf { it.isNotBlank() } ?: doc.id
-                    val rightCount = (doc.get("rightCount") as? Number)?.toInt() ?: 0
-                    val wrongCount = (doc.get("wrongCount") as? Number)?.toInt() ?: 0
-                    val skippedCount = (doc.get("skippedCount") as? Number)?.toInt() ?: 0
-                    if (rightCount + wrongCount + skippedCount > 0) {
-                        val stats = ExamQuestionParticipantStats(
-                            rightCount = rightCount.coerceAtLeast(0),
-                            wrongCount = wrongCount.coerceAtLeast(0),
-                            skippedCount = skippedCount.coerceAtLeast(0),
-                            isGlobal = true
-                        )
-                        result[rawQId] = stats
-                        result[doc.id] = stats
-                    }
-                }
-                Result.success(result)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, path, auth)
-                Result.failure(e)
-            }
-        }
 
     // Exam question flags are personal data and are backed up to Google Drive (not Firestore).
     suspend fun syncExamQuestionFlags(flagsJson: String): Result<Unit> =
@@ -1683,18 +1774,6 @@ class FirestoreSyncRepository(
     private fun sanitizeDocId(raw: String): String {
         val cleaned = raw.replace("/", "_").replace("..", "_").trim()
         return cleaned.ifBlank { "doc_${System.currentTimeMillis()}" }.take(140)
-    }
-
-    private fun sanitizeStatsMapKey(raw: String): String {
-        val cleaned = raw
-            .replace("/", "_")
-            .replace(".", "_")
-            .replace("[", "_")
-            .replace("]", "_")
-            .replace("*", "_")
-            .replace("`", "_")
-            .trim()
-        return cleaned.ifBlank { "q_${System.currentTimeMillis()}" }.take(140)
     }
 
     companion object {

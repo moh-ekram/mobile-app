@@ -45,7 +45,6 @@ import com.example.data.model.ExamEntity
 import com.example.data.model.ExamLeaderboardEntry
 import com.example.data.model.ExamQuestionEntity
 import com.example.data.model.ExamQuestionFlag
-import com.example.data.model.ExamQuestionParticipantStats
 import com.example.data.model.ExamQuestionReviewFilter
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.EmeraldSuccess
@@ -86,7 +85,6 @@ fun ExamScreen(
     questionFlags: Map<String, ExamQuestionFlag> = emptyMap(),
     onUpdateQuestionFlagTags: (ExamEntity, ExamQuestionEntity, List<String>) -> Unit = { _, _, _ -> },
     onLoadAggregatedReviewRows: suspend (List<ExamEntity>) -> List<ExamAggregatedReviewRow> = { emptyList() },
-    onLoadExamQuestionStats: (suspend (String) -> Map<String, ExamQuestionParticipantStats>)? = null,
     onFindBookPassages: (suspend (ExamEntity, ExamQuestionEntity) -> List<BookPassageMatch>)? = null,
     onOpenBookPassage: (BookPassageMatch) -> Unit = {},
     onActiveExamStateChange: (Boolean) -> Unit = {},
@@ -180,7 +178,6 @@ fun ExamScreen(
                 isExplanationExpandedByDefault = isExamExplanationExpandedByDefault,
                 questionFlags = questionFlags,
                 onUpdateQuestionFlagTags = onUpdateQuestionFlagTags,
-                onLoadExamQuestionStats = onLoadExamQuestionStats,
                 onFindBookPassages = onFindBookPassages,
                 onOpenBookPassage = onOpenBookPassage,
                 onExit = {
@@ -194,17 +191,17 @@ fun ExamScreen(
 
     if (marksheetTarget != null) {
         val (mExam, mQuestions) = marksheetTarget!!
-        val (accentHex, courseIdx) = resolveAccentForExam(mExam)
+        val liveExam = exams.firstOrNull { it.id == mExam.id } ?: mExam
+        val (accentHex, courseIdx) = resolveAccentForExam(liveExam)
         ProvideCourseTheme(accentHex = accentHex, courseIndex = courseIdx) {
             ExamMarksheetScreen(
-                exam = mExam,
+                exam = liveExam,
                 questions = mQuestions,
-                attempts = attempts.filter { it.examId == mExam.id },
-                onRetakeExam = { launchExam(mExam) },
+                attempts = attempts.filter { it.examId == liveExam.id },
+                onRetakeExam = { launchExam(liveExam) },
                 isExplanationExpandedByDefault = isExamExplanationExpandedByDefault,
                 questionFlags = questionFlags,
                 onUpdateQuestionFlagTags = onUpdateQuestionFlagTags,
-                onLoadExamQuestionStats = onLoadExamQuestionStats,
                 onFindBookPassages = onFindBookPassages,
                 onOpenBookPassage = onOpenBookPassage,
                 onClose = { marksheetTarget = null }
@@ -225,7 +222,6 @@ fun ExamScreen(
                 isExplanationExpandedByDefault = isExamExplanationExpandedByDefault,
                 onLoadReviewRows = onLoadAggregatedReviewRows,
                 onUpdateQuestionFlagTags = onUpdateQuestionFlagTags,
-                onLoadExamQuestionStats = { examId -> onLoadExamQuestionStats?.invoke(examId).orEmpty() },
                 onFindBookPassages = onFindBookPassages,
                 onOpenBookPassage = onOpenBookPassage,
                 onClose = { reviewTarget = null }
@@ -236,12 +232,13 @@ fun ExamScreen(
 
     if (leaderboardExam != null) {
         val lExam = leaderboardExam!!
-        val (accentHex, courseIdx) = resolveAccentForExam(lExam)
+        val liveExam = exams.firstOrNull { it.id == lExam.id } ?: lExam
+        val (accentHex, courseIdx) = resolveAccentForExam(liveExam)
         ProvideCourseTheme(accentHex = accentHex, courseIndex = courseIdx) {
             ExamLeaderboardScreen(
-                exam = lExam,
+                exam = liveExam,
                 onLoadLeaderboard = onLoadExamLeaderboard,
-                onStartExam = { launchExam(lExam) },
+                onStartExam = { launchExam(liveExam) },
                 onClose = { leaderboardExam = null }
             )
         }
@@ -301,14 +298,15 @@ fun ExamScreen(
                 )
                 val detailExam = selectedExamForDetail
                 if (detailExam != null) {
+                    val liveDetailExam = exams.firstOrNull { it.id == detailExam.id } ?: detailExam
                     ExamDetailPopup(
-                        exam = detailExam,
-                        attempts = attemptsByExam[detailExam.id].orEmpty(),
+                        exam = liveDetailExam,
+                        attempts = attemptsByExam[liveDetailExam.id].orEmpty(),
                         onDismiss = { selectedExamForDetail = null },
-                        onStartExam = { launchExam(detailExam) },
+                        onStartExam = { launchExam(liveDetailExam) },
                         onOpenMarksheet = {
                             selectedExamForDetail = null
-                            openMarksheet(detailExam)
+                            openMarksheet(liveDetailExam)
                         }
                     )
                 }

@@ -2755,7 +2755,7 @@ private fun BackupSettingsTab(
                     IconButton(
                         onClick = {
                             activeInfoDialog = "Google Drive & Firebase Storage" to
-                                "Your personal data (exam records, answers, flagged questions, words, notes, articles & settings) is saved strictly to your Google Drive (${googleDriveBackupState.folderName}).\n\nFirebase stores only globally shared data: leaderboards, ranks, and aggregate question percentages.\n\nSeparate Drive backup files:\n• $driveFilesDetails"
+                                "Your personal data (exam records, answers, flagged questions, words, notes, articles & settings) is saved strictly to your Google Drive (${googleDriveBackupState.folderName}).\n\nFirebase stores only globally shared data: leaderboards and ranks.\n\nSeparate Drive backup files:\n• $driveFilesDetails"
                         },
                         modifier = Modifier
                             .size(48.dp)
@@ -2946,7 +2946,7 @@ private fun BackupSettingsTab(
                         infoTestTag = "backup_now_info_button",
                         onInfoClick = {
                             activeInfoDialog = "Backup Now" to
-                                "Saves a local backup immediately and, when signed in, uploads all your personal data (exam records, answers, question flags, courses, notes & settings) to Google Drive (${googleDriveBackupState.folderName}). Firebase keeps only global leaderboards, ranks & aggregate percentages."
+                                "Saves a local backup immediately and, when signed in, uploads all your personal data (exam records, answers, question flags, courses, notes & settings) to Google Drive (${googleDriveBackupState.folderName}). Firebase keeps only global leaderboards & ranks."
                         },
                         onClick = {
                             onManualBackup()

@@ -531,49 +531,77 @@ object GoogleDriveSyncService {
         return downloaded
     }
 
+    private fun isHtmlPayload(contentType: String?, bytes: ByteArray): Boolean {
+        if (contentType != null && contentType.contains("text/html", ignoreCase = true)) return true
+        if (bytes.size >= 15) {
+            val head = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart().lowercase()
+            if (head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head")) {
+                return true
+            }
+        }
+        return false
+    }
+
     /**
      * Downloads a file from Google Drive by its file ID.
      */
     private fun downloadDriveFile(fileId: String, preferredTitle: String? = null): DownloadedCourseFile {
-        val downloadUrl = "https://drive.google.com/uc?export=download&id=$fileId&confirm=t"
-        val request = buildFreshRequest(downloadUrl, withCacheBuster = true)
+        val candidateUrls = listOf(
+            "https://drive.usercontent.google.com/download?id=$fileId&export=download&confirm=t",
+            "https://drive.google.com/uc?export=download&id=$fileId&confirm=t"
+        )
+        var lastError: IOException? = null
+        for (downloadUrl in candidateUrls) {
+            try {
+                val request = buildFreshRequest(downloadUrl, withCacheBuster = true)
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        lastError = IOException("Failed to download file from Google Drive (HTTP ${response.code}).")
+                        return@use
+                    }
+                    val contentType = response.header("Content-Type")
+                    val bodyBytes = response.body?.bytes() ?: run {
+                        lastError = IOException("Empty file received from Google Drive.")
+                        return@use
+                    }
+                    if (isHtmlPayload(contentType, bodyBytes)) {
+                        lastError = IOException("Google Drive returned an HTML page instead of the file. Ensure sharing is set to 'Anyone with the link'.")
+                        return@use
+                    }
 
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("Failed to download file from Google Drive (HTTP ${response.code}).")
-            }
+                    // Determine filename from Content-Disposition header if available
+                    val disposition = response.header("Content-Disposition")
+                    var resolvedName = preferredTitle
+                    if (resolvedName.isNullOrBlank() && disposition != null) {
+                        val fnMatch = Regex("""filename\*?=['"]?(?:UTF-\d['"]*)?([^'";]+)""").find(disposition)
+                        if (fnMatch != null) {
+                            resolvedName = fnMatch.groupValues[1].trim()
+                        }
+                    }
 
-            val bodyBytes = response.body?.bytes() ?: throw IOException("Empty file received from Google Drive.")
+                    if (resolvedName.isNullOrBlank()) {
+                        val isZip = bodyBytes.size > 4 && bodyBytes[0] == 0x50.toByte() && bodyBytes[1] == 0x4B.toByte()
+                        resolvedName = if (isZip) "Course_$fileId.xlsx" else "Course_$fileId.csv"
+                    }
 
-            // Determine filename from Content-Disposition header if available
-            val disposition = response.header("Content-Disposition")
-            var resolvedName = preferredTitle
-            if (resolvedName.isNullOrBlank() && disposition != null) {
-                val fnMatch = Regex("""filename\*?=['"]?(?:UTF-\d['"]*)?([^'";]+)""").find(disposition)
-                if (fnMatch != null) {
-                    resolvedName = fnMatch.groupValues[1].trim()
+                    val isXlsx = (bodyBytes.size > 4 && bodyBytes[0] == 0x50.toByte() && bodyBytes[1] == 0x4B.toByte()) ||
+                        resolvedName.endsWith(".xlsx", ignoreCase = true)
+                    val isCsv = !isXlsx && (resolvedName.endsWith(".csv", ignoreCase = true) || resolvedName.endsWith(".tsv", ignoreCase = true))
+                    val isJson = !isXlsx && resolvedName.endsWith(".json", ignoreCase = true)
+
+                    return DownloadedCourseFile(
+                        fileName = resolvedName,
+                        bytes = bodyBytes,
+                        isExcel = isXlsx,
+                        isCsv = isCsv,
+                        isJson = isJson
+                    )
                 }
+            } catch (e: IOException) {
+                lastError = e
             }
-
-            if (resolvedName.isNullOrBlank()) {
-                // Inspect header bytes to detect zip/xlsx
-                val isZip = bodyBytes.size > 4 && bodyBytes[0] == 0x50.toByte() && bodyBytes[1] == 0x4B.toByte()
-                resolvedName = if (isZip) "Course_$fileId.xlsx" else "Course_$fileId.csv"
-            }
-
-            val isXlsx = resolvedName.endsWith(".xlsx", ignoreCase = true) ||
-                (bodyBytes.size > 4 && bodyBytes[0] == 0x50.toByte() && bodyBytes[1] == 0x4B.toByte())
-            val isCsv = resolvedName.endsWith(".csv", ignoreCase = true) || resolvedName.endsWith(".tsv", ignoreCase = true)
-            val isJson = resolvedName.endsWith(".json", ignoreCase = true)
-
-            return DownloadedCourseFile(
-                fileName = resolvedName,
-                bytes = bodyBytes,
-                isExcel = isXlsx,
-                isCsv = isCsv,
-                isJson = isJson
-            )
         }
+        throw lastError ?: IOException("Failed to download file from Google Drive.")
     }
 
     /**
@@ -585,10 +613,14 @@ object GoogleDriveSyncService {
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                // Try CSV fallback if xlsx export fails
                 return downloadGoogleSheetAsCsv(sheetId, preferredTitle)
             }
+            val contentType = response.header("Content-Type")
             val bodyBytes = response.body?.bytes() ?: throw IOException("Empty spreadsheet received from Google Sheets.")
+            val isZip = bodyBytes.size > 4 && bodyBytes[0] == 0x50.toByte() && bodyBytes[1] == 0x4B.toByte()
+            if (!isZip || isHtmlPayload(contentType, bodyBytes)) {
+                return downloadGoogleSheetAsCsv(sheetId, preferredTitle)
+            }
             val finalName = if (!preferredTitle.isNullOrBlank()) {
                 if (preferredTitle.endsWith(".xlsx", ignoreCase = true)) preferredTitle else "$preferredTitle.xlsx"
             } else {
@@ -616,7 +648,11 @@ object GoogleDriveSyncService {
             if (!response.isSuccessful) {
                 throw IOException("Failed to export Google Sheet (HTTP ${response.code}). Ensure it is shared with 'Anyone with the link'.")
             }
+            val contentType = response.header("Content-Type")
             val bodyBytes = response.body?.bytes() ?: throw IOException("Empty response from Google Sheets.")
+            if (isHtmlPayload(contentType, bodyBytes)) {
+                throw IOException("Google Sheets returned HTML instead of CSV. Ensure sharing is set to 'Anyone with the link'.")
+            }
             val finalName = if (!preferredTitle.isNullOrBlank()) {
                 if (preferredTitle.endsWith(".csv", ignoreCase = true)) preferredTitle else "$preferredTitle.csv"
             } else {

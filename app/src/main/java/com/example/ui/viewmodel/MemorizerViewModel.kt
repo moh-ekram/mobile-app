@@ -13,6 +13,7 @@ import com.example.data.backup.GoogleDriveBackupUiState
 import com.example.data.cache.HomeStatsCacheStore
 import com.example.data.cache.HomeStatsCalculator
 import com.example.data.cache.HomeStatsSnapshot
+import com.example.data.firebase.AdminCatalogCacheStore
 import com.example.data.firebase.AdminVisibilityFilter
 import com.example.data.firebase.AdminVisibilityPrefsStore
 import com.example.data.firebase.AdminVisibilityState
@@ -40,6 +41,8 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -97,6 +100,9 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _catalogLoadError = MutableStateFlow<String?>(null)
     val catalogLoadError: StateFlow<String?> = _catalogLoadError.asStateFlow()
+
+    @Volatile private var lastKnownSourcesVersion: String? = null
+    @Volatile private var lastKnownCatalogVersionToken: String? = null
 
     private val _cachedPackageAds = MutableStateFlow<List<RemotePackageAdItem>>(
         HomeStatsCacheStore.loadPackageAds(application)
@@ -196,6 +202,7 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     private var pendingForceDriveProbe = false
     private var pendingIncludeHeavyBooks = false
     private var lastForegroundProbeAt: Long = 0L
+    private var lastCatalogVersionCheckAt: Long = 0L
     private var lastEntitlementFetchAt: Long = 0L
 
     // Admin User Directory State (retained only for internal session tracking)
@@ -933,7 +940,101 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     val driveQBFiles = MutableStateFlow<List<DiscoveredDriveFile>>(emptyList())
     val isRefreshingDriveQB = MutableStateFlow(false)
 
-    private fun startAdminCatalogObservers() {
+    private fun applyAdminCatalogSnapshot(
+        contentCatalog: List<RemoteCatalogItem>,
+        examCourseCatalog: List<RemoteExamCourseItem>,
+        examControls: List<RemoteExamControlItem>,
+        packageAds: List<RemotePackageAdItem>
+    ) {
+        val app = getApplication<Application>()
+        val isSignedIn = firebaseAuthManager.currentUser != null
+        _adminVisibilityState.update { cur ->
+            cur.copy(
+                isAuthenticated = isSignedIn,
+                hasContentCatalogLoaded = true,
+                hasExamCatalogLoaded = true,
+                hasExamControlsLoaded = true,
+                hasPackagesLoaded = true,
+                contentCatalog = contentCatalog,
+                examCourseCatalog = examCourseCatalog,
+                examControls = examControls,
+                packageAds = packageAds
+            )
+        }
+        val activePkgs = packageAds.filter { it.isActive }
+            .sortedWith(compareBy<RemotePackageAdItem> { it.displayOrder }.thenByDescending { it.updatedAt })
+        _cachedPackageAds.value = activePkgs
+        HomeStatsCacheStore.savePackageAds(app, activePkgs)
+        if (isSignedIn) {
+            schedulePackageEntitlementReconcile()
+        }
+    }
+
+    private suspend fun fetchAndApplyAdminCatalogs(
+        remoteVersionToken: String?,
+        forceDriveProbe: Boolean,
+        includeHeavyBooks: Boolean
+    ): Boolean = coroutineScope {
+        val app = getApplication<Application>()
+        val contentDeferred = async { firestoreSyncRepository.fetchContentCatalogOnce() }
+        val examCourseDeferred = async { firestoreSyncRepository.fetchExamCourseCatalogOnce() }
+        val examControlsDeferred = async { firestoreSyncRepository.fetchExamControlsOnce() }
+        val packagesDeferred = async { firestoreSyncRepository.fetchPackageAdsOnce() }
+
+        val contentRes = contentDeferred.await()
+        val examCourseRes = examCourseDeferred.await()
+        val examControlsRes = examControlsDeferred.await()
+        val packagesRes = packagesDeferred.await()
+
+        val cur = _adminVisibilityState.value
+        val contentItems = contentRes.getOrElse { cur.contentCatalog }
+        val examCourseItems = examCourseRes.getOrElse { cur.examCourseCatalog }
+        val examControls = examControlsRes.getOrElse { cur.examControls }
+        val packageItems = packagesRes.getOrElse { cur.packageAds }
+
+        val firstFailure = contentRes.exceptionOrNull() ?: examCourseRes.exceptionOrNull()
+        if (contentRes.isSuccess || examCourseRes.isSuccess || examControlsRes.isSuccess || packagesRes.isSuccess) {
+            if (contentRes.isSuccess && examCourseRes.isSuccess) {
+                _catalogLoadError.value = null
+            } else if (firstFailure != null) {
+                _catalogLoadError.value = FirestoreErrorHandler.toUserFriendlyMessage(
+                    firstFailure,
+                    "Unable to load active Admin catalog"
+                )
+            }
+            applyAdminCatalogSnapshot(
+                contentCatalog = contentItems,
+                examCourseCatalog = examCourseItems,
+                examControls = examControls,
+                packageAds = packageItems
+            )
+            if (contentRes.isSuccess && examCourseRes.isSuccess && examControlsRes.isSuccess && packagesRes.isSuccess) {
+                AdminCatalogCacheStore.save(
+                    context = app,
+                    versionToken = remoteVersionToken.orEmpty(),
+                    contentCatalog = contentItems,
+                    examCourseCatalog = examCourseItems,
+                    examControls = examControls,
+                    packageAds = packageItems
+                )
+            }
+            triggerBackgroundCatalogSync(
+                forceDriveProbe = forceDriveProbe,
+                includeHeavyBooks = includeHeavyBooks
+            )
+            true
+        } else {
+            firstFailure?.let { err ->
+                _catalogLoadError.value = FirestoreErrorHandler.toUserFriendlyMessage(
+                    err,
+                    "Unable to load active Admin catalog"
+                )
+            }
+            false
+        }
+    }
+
+    private fun startAdminCatalogObservers(forceCloudRefresh: Boolean = false) {
         catalogObserverJob?.cancel()
         autoSyncJob?.cancel()
         val fbUser = firebaseAuthManager.currentUser
@@ -956,79 +1057,100 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
         catalogObserverJob = viewModelScope.launch {
             launch {
-                firestoreSyncRepository.observeContentCatalog().collect { result ->
+                val cached = AdminCatalogCacheStore.load(app)
+                if (cached != null) {
+                    applyAdminCatalogSnapshot(
+                        contentCatalog = cached.contentCatalog,
+                        examCourseCatalog = cached.examCourseCatalog,
+                        examControls = cached.examControls,
+                        packageAds = cached.packageAds
+                    )
+                }
+
+                val versionRes = firestoreSyncRepository.fetchCatalogVersionToken()
+                val remoteVersion = versionRes.getOrNull()
+                val initialSourcesVer = firestoreSyncRepository.fetchSourcesCatalogVersionOnce().getOrNull()
+                lastCatalogVersionCheckAt = System.currentTimeMillis()
+                if (!remoteVersion.isNullOrBlank()) {
+                    lastKnownCatalogVersionToken = remoteVersion
+                } else if (!cached?.versionToken.isNullOrBlank()) {
+                    lastKnownCatalogVersionToken = cached?.versionToken
+                }
+                if (!initialSourcesVer.isNullOrBlank()) {
+                    lastKnownSourcesVersion = initialSourcesVer
+                }
+
+                val canUseCacheOnly = !forceCloudRefresh &&
+                    cached != null &&
+                    !remoteVersion.isNullOrBlank() &&
+                    remoteVersion == cached.versionToken
+
+                if (canUseCacheOnly) {
                     _isRefreshingCatalog.value = false
-                    result.onSuccess { items ->
-                        _catalogLoadError.value = null
-                        _adminVisibilityState.update { cur ->
-                            cur.copy(
-                                isAuthenticated = firebaseAuthManager.currentUser != null,
-                                hasContentCatalogLoaded = true,
-                                contentCatalog = items
-                            )
-                        }
-                        triggerBackgroundCatalogSync(forceDriveProbe = false, includeHeavyBooks = false)
-                    }.onFailure { err ->
-                        _catalogLoadError.value = FirestoreErrorHandler.toUserFriendlyMessage(
-                            err,
-                            "Unable to load active Admin catalog"
-                        )
-                    }
+                    triggerBackgroundCatalogSync(forceDriveProbe = false, includeHeavyBooks = false)
+                } else {
+                    fetchAndApplyAdminCatalogs(
+                        remoteVersionToken = remoteVersion,
+                        forceDriveProbe = forceCloudRefresh,
+                        includeHeavyBooks = false
+                    )
+                    _isRefreshingCatalog.value = false
                 }
-            }
-            launch {
-                firestoreSyncRepository.observeExamCourseCatalog().collect { result ->
-                    result.onSuccess { items ->
-                        _adminVisibilityState.update { cur ->
-                            cur.copy(
-                                isAuthenticated = firebaseAuthManager.currentUser != null,
-                                hasExamCatalogLoaded = true,
-                                examCourseCatalog = items
-                            )
-                        }
-                        triggerBackgroundCatalogSync(forceDriveProbe = false, includeHeavyBooks = false)
-                    }.onFailure { err ->
-                        if (_catalogLoadError.value == null) {
-                            _catalogLoadError.value = FirestoreErrorHandler.toUserFriendlyMessage(
-                                err,
-                                "Unable to load active Exam catalog"
-                            )
-                        }
-                    }
-                }
-            }
-            launch {
-                firestoreSyncRepository.observeExamControls().collect { result ->
-                    result.onSuccess { controls ->
-                        _adminVisibilityState.update { cur ->
-                            cur.copy(
-                                isAuthenticated = firebaseAuthManager.currentUser != null,
-                                hasExamControlsLoaded = true,
-                                examControls = controls
-                            )
+
+                // Real-time metadata-only listener on examControls (never re-downloads Drive question files)
+                launch {
+                    var isFirstControlsSnapshot = true
+                    firestoreSyncRepository.observeExamControls().collect { result ->
+                        result.onSuccess { liveControls ->
+                            val cur = _adminVisibilityState.value
+                            if (isFirstControlsSnapshot && liveControls == cur.examControls && cur.hasExamControlsLoaded) {
+                                isFirstControlsSnapshot = false
+                                return@onSuccess
+                            }
+                            isFirstControlsSnapshot = false
+                            _adminVisibilityState.update { state ->
+                                state.copy(
+                                    hasExamControlsLoaded = true,
+                                    examControls = liveControls
+                                )
+                            }
+                            val updatedState = _adminVisibilityState.value
+                            if (updatedState.hasContentCatalogLoaded && updatedState.hasExamCatalogLoaded) {
+                                AdminCatalogCacheStore.save(
+                                    context = app,
+                                    versionToken = lastKnownCatalogVersionToken.orEmpty(),
+                                    contentCatalog = updatedState.contentCatalog,
+                                    examCourseCatalog = updatedState.examCourseCatalog,
+                                    examControls = liveControls,
+                                    packageAds = updatedState.packageAds
+                                )
+                            }
                         }
                     }
                 }
-            }
-            launch {
-                firestoreSyncRepository.observePackageAds().collect { result ->
-                    result.onSuccess { items ->
-                        _adminVisibilityState.update { cur ->
-                            cur.copy(
-                                isAuthenticated = firebaseAuthManager.currentUser != null,
-                                hasPackagesLoaded = true,
-                                packageAds = items
-                            )
-                        }
-                        val active = items.filter { it.isActive }
-                            .sortedWith(compareBy<RemotePackageAdItem> { it.displayOrder }.thenByDescending { it.updatedAt })
-                        _cachedPackageAds.value = active
-                        HomeStatsCacheStore.savePackageAds(app, active)
-                        if (firebaseAuthManager.currentUser != null) {
-                            schedulePackageEntitlementReconcile()
-                        }
-                        if (_adminVisibilityState.value.hasContentCatalogLoaded || _adminVisibilityState.value.hasExamCatalogLoaded) {
-                            triggerBackgroundCatalogSync(forceDriveProbe = false, includeHeavyBooks = false)
+
+                // Real-time listener on appConfig/sources.catalogVersion: refreshes examControls & catalog metadata without re-downloading unchanged Drive files
+                launch {
+                    firestoreSyncRepository.observeSourcesCatalogVersion().collect { result ->
+                        result.onSuccess { sourcesVer ->
+                            if (sourcesVer.isNullOrBlank()) return@onSuccess
+                            val prev = lastKnownSourcesVersion
+                            if (prev == null) {
+                                lastKnownSourcesVersion = sourcesVer
+                                return@onSuccess
+                            }
+                            if (sourcesVer != prev) {
+                                lastKnownSourcesVersion = sourcesVer
+                                val nextToken = firestoreSyncRepository.fetchCatalogVersionToken().getOrNull()
+                                if (!nextToken.isNullOrBlank()) {
+                                    lastKnownCatalogVersionToken = nextToken
+                                }
+                                fetchAndApplyAdminCatalogs(
+                                    remoteVersionToken = nextToken ?: lastKnownCatalogVersionToken,
+                                    forceDriveProbe = false,
+                                    includeHeavyBooks = false
+                                )
+                            }
                         }
                     }
                 }
@@ -1260,7 +1382,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                         val res = repository.syncCatalogExamCourseItem(
                             item = item,
                             enroll = if (isFullRemoteCourse || hasPartialLocal) true else null,
-                            existingCourseIdOverride = matchedLocal?.id
+                            existingCourseIdOverride = matchedLocal?.id,
+                            examControls = _adminVisibilityState.value.examControls
                         )
                         res.onSuccess { outcome ->
                             outcome.result.courses.forEach { course ->
@@ -1440,10 +1563,15 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             reconcilePackageEntitlements()
             _isRefreshingCatalog.value = false
             if (showCompletionToast) {
-                _statusMessage.value = if (summary.totalUpdated > 0) {
-                    "Synced ${summary.totalUpdated} update(s) from Drive & Admin Console!"
-                } else {
-                    "All Admin courses & Drive files are up to date."
+                _statusMessage.value = when {
+                    summary.errors.isNotEmpty() && summary.totalUpdated > 0 ->
+                        "Synced ${summary.totalUpdated} update(s), but some files failed: ${summary.errors.first()}"
+                    summary.errors.isNotEmpty() ->
+                        "Sync failed: ${summary.errors.first()}"
+                    summary.totalUpdated > 0 ->
+                        "Synced ${summary.totalUpdated} update(s) from Drive & Admin Console!"
+                    else ->
+                        "All Admin courses & Drive files are up to date."
                 }
             }
         }
@@ -1459,7 +1587,25 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         lastForegroundProbeAt = now
         val visState = _adminVisibilityState.value
         if (visState.hasContentCatalogLoaded || visState.hasExamCatalogLoaded) {
-            triggerBackgroundCatalogSync(forceDriveProbe = true, includeHeavyBooks = false)
+            if (now - lastCatalogVersionCheckAt >= FOREGROUND_PROBE_INTERVAL_MS) {
+                lastCatalogVersionCheckAt = now
+                viewModelScope.launch {
+                    val app = getApplication<Application>()
+                    val cached = AdminCatalogCacheStore.load(app)
+                    val remoteVersion = firestoreSyncRepository.fetchCatalogVersionToken().getOrNull()
+                    if (cached == null || remoteVersion.isNullOrBlank() || remoteVersion != cached.versionToken) {
+                        fetchAndApplyAdminCatalogs(
+                            remoteVersionToken = remoteVersion,
+                            forceDriveProbe = true,
+                            includeHeavyBooks = false
+                        )
+                    } else {
+                        triggerBackgroundCatalogSync(forceDriveProbe = true, includeHeavyBooks = false)
+                    }
+                }
+            } else {
+                triggerBackgroundCatalogSync(forceDriveProbe = true, includeHeavyBooks = false)
+            }
         } else if (catalogObserverJob == null || catalogObserverJob?.isActive != true) {
             startAdminCatalogObservers()
         }
@@ -1468,18 +1614,29 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshAdminCatalogs(showToast: Boolean = false) {
         _isRefreshingCatalog.value = true
         lastForegroundProbeAt = System.currentTimeMillis()
-        if (catalogObserverJob == null || catalogObserverJob?.isActive != true) {
-            startAdminCatalogObservers()
+        lastCatalogVersionCheckAt = System.currentTimeMillis()
+        viewModelScope.launch {
+            if (catalogObserverJob == null || catalogObserverJob?.isActive != true) {
+                startAdminCatalogObservers(forceCloudRefresh = true)
+            } else {
+                val remoteVersion = firestoreSyncRepository.fetchCatalogVersionToken().getOrNull()
+                fetchAndApplyAdminCatalogs(
+                    remoteVersionToken = remoteVersion,
+                    forceDriveProbe = true,
+                    includeHeavyBooks = true
+                )
+            }
+            if (firebaseAuthManager.currentUser != null) {
+                refreshPackageEntitlementsFromCloud(showToastOnUnlock = showToast)
+            }
+            triggerBackgroundCatalogSync(
+                forceDriveProbe = true,
+                includeHeavyBooks = true,
+                immediate = true,
+                showCompletionToast = showToast
+            )
+            _isRefreshingCatalog.value = false
         }
-        if (firebaseAuthManager.currentUser != null) {
-            refreshPackageEntitlementsFromCloud(showToastOnUnlock = showToast)
-        }
-        triggerBackgroundCatalogSync(
-            forceDriveProbe = true,
-            includeHeavyBooks = true,
-            immediate = true,
-            showCompletionToast = showToast
-        )
         if (showToast) {
             _statusMessage.value = "Checking Google Drive & Admin catalog for updates..."
         }
@@ -1965,9 +2122,6 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     // Durable Exam Question Flag Tags (local SharedPreferences + background Firestore sync)
     val examQuestionFlags = MutableStateFlow(ExamQuestionFlagsStore.load(getApplication()))
-
-    // Session cache of aggregate per-question participant stats keyed by examId
-    private val examQuestionStatsCache = mutableMapOf<String, Pair<Long, Map<String, ExamQuestionParticipantStats>>>()
 
     // Home Widget State
     val widgetCategory = MutableStateFlow("all") // "all", "know", "almost_learned", "confusion", "dont_know", "unrated"
@@ -2693,7 +2847,12 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
         val accessible = PackageAccessResolver.collectAccessibleKeys(pkgs, entitlements)
         AdminVisibilityFilter.filterAndPatchVisibleExams(exams, visibleCourses, visState)
             .filter { exam ->
-                val matchingCourses = exam.effectiveCourseIds().mapNotNull { courseById[it] }
+                val examCids = exam.effectiveCourseIds()
+                val matchingCourses = visibleCourses.filter { vc ->
+                    vc.id in examCids || examCids.any { cid ->
+                        PackageAccessResolver.anyIdMatches(vc.id, listOf(cid))
+                    }
+                }
                 if (matchingCourses.isNotEmpty()) {
                     matchingCourses.any { matchedCourse ->
                         PackageAccessResolver.isExamEntityAccessible(
@@ -4674,7 +4833,8 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             val result = repository.syncCatalogExamCourseItem(
                 item = item,
                 enroll = nextEnroll,
-                existingCourseIdOverride = existingCourse?.id
+                existingCourseIdOverride = existingCourse?.id,
+                examControls = _adminVisibilityState.value.examControls
             )
             _isImportingExams.value = false
             enrollingExamCourseIds.value = enrollingExamCourseIds.value - eid
@@ -4776,15 +4936,12 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
                 participantName = participantName
             )
             repository.recordExamAttempt(enriched)
-            examQuestionStatsCache.remove(exam.id)
             val courseAttempts = repository.getAttemptsForCourseList(exam.courseId)
-            val examQuestions = repository.getQuestionsForExamList(exam.id)
             firestoreSyncRepository.syncExamAttemptAndLeaderboard(
                 exam = exam,
                 attempt = enriched,
                 participantName = participantName,
-                courseAttemptsForUser = courseAttempts,
-                examQuestions = examQuestions
+                courseAttemptsForUser = courseAttempts
             )
             // Back up personal exam attempt/marksheet to user's Google Drive (not Firestore)
             googleDriveBackupCoordinator.scheduleAutoBackupIfConnected(
@@ -4866,50 +5023,6 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             rows
         }
 
-    suspend fun loadExamQuestionStats(examId: String): Map<String, ExamQuestionParticipantStats> =
-        withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
-            val cached = examQuestionStatsCache[examId]
-            if (cached != null && now - cached.first < 60_000L && cached.second.isNotEmpty()) {
-                return@withContext cached.second
-            }
-
-            // Build real local stats fallback from user's own attempt (never fake data)
-            val localStats = linkedMapOf<String, ExamQuestionParticipantStats>()
-            val attempts = allExamAttempts.value.filter { it.examId == examId }
-            val latest = attempts.firstOrNull { it.isRunningAttempt } ?: attempts.maxByOrNull { it.attemptedAt }
-            if (latest != null) {
-                val questions = repository.getQuestionsForExamList(examId)
-                val answers = ExamCodec.decodeAnswersJson(latest.answersJson)
-                questions.forEach { q ->
-                    val chosen = answers[q.id]?.trim().orEmpty()
-                    val isSkip = chosen.isBlank()
-                    val isRight = !isSkip && chosen.equals(q.answer.trim(), ignoreCase = true)
-                    localStats[q.id] = ExamQuestionParticipantStats(
-                        rightCount = if (isRight) 1 else 0,
-                        wrongCount = if (!isSkip && !isRight) 1 else 0,
-                        skippedCount = if (isSkip) 1 else 0,
-                        isGlobal = false
-                    )
-                }
-            }
-
-            if (firebaseAuthManager.currentUser != null) {
-                val remote = firestoreSyncRepository.fetchAllQuestionStatsForExam(examId).getOrNull()
-                if (!remote.isNullOrEmpty()) {
-                    val merged = LinkedHashMap(localStats)
-                    merged.putAll(remote)
-                    examQuestionStatsCache[examId] = now to merged
-                    return@withContext merged
-                }
-            }
-
-            if (localStats.isNotEmpty()) {
-                examQuestionStatsCache[examId] = now to localStats
-            }
-            localStats
-        }
-
     suspend fun loadExamLeaderboard(exam: ExamEntity): Pair<List<ExamLeaderboardEntry>, String?> {
         val currentUid = firebaseAuthManager.currentUser?.uid ?: _currentUser.value?.userId ?: "local_user"
         val currentName = _currentUser.value?.displayName?.takeIf { it.isNotBlank() && it != "Guest" }
@@ -4949,12 +5062,15 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
 
-        val sorted = merged.sortedWith(
-            compareByDescending<ExamLeaderboardEntry> { it.obtainedMarks }
-                .thenBy { it.durationSecondsUsed }
-                .thenByDescending { it.correctCount }
-        )
-        return sorted to note
+        val outsideTop50 = merged.filter { it.rank < 0 }
+        val rankedTop = merged.filter { it.rank >= 0 }
+            .sortedWith(
+                compareByDescending<ExamLeaderboardEntry> { it.obtainedMarks }
+                    .thenBy { it.durationSecondsUsed }
+                    .thenByDescending { it.correctCount }
+            )
+            .mapIndexed { idx, entry -> entry.copy(rank = idx + 1) }
+        return (rankedTop + outsideTop50) to note
     }
 
     suspend fun loadCourseLeaderboard(courseId: String): Pair<List<ExamCourseLeaderboardEntry>, String?> {
@@ -5001,12 +5117,15 @@ class MemorizerViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
 
-        val sorted = merged.sortedWith(
-            compareByDescending<ExamCourseLeaderboardEntry> { it.totalObtainedMarks }
-                .thenByDescending { it.avgAccuracyPercent }
-                .thenBy { it.totalDurationSeconds }
-        ).mapIndexed { idx, item -> item.copy(rank = idx + 1) }
+        val outsideTop50 = merged.filter { it.rank < 0 }
+        val rankedTop = merged.filter { it.rank >= 0 }
+            .sortedWith(
+                compareByDescending<ExamCourseLeaderboardEntry> { it.totalObtainedMarks }
+                    .thenByDescending { it.avgAccuracyPercent }
+                    .thenBy { it.totalDurationSeconds }
+            )
+            .mapIndexed { idx, item -> item.copy(rank = idx + 1) }
 
-        return sorted to note
+        return (rankedTop + outsideTop50) to note
     }
 }

@@ -31,10 +31,7 @@ import com.example.data.model.ExamCodec
 import com.example.data.model.ExamEntity
 import com.example.data.model.ExamQuestionEntity
 import com.example.data.model.ExamQuestionFlag
-import com.example.data.model.ExamQuestionParticipantStats
 import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.IndigoPrimary
-import com.example.ui.theme.IndigoSecondary
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.LocalCourseTheme
@@ -61,6 +58,57 @@ data class ExamReviewRow(
     val isSkipped: Boolean
 )
 
+data class SubjectResultSummary(
+    val subject: String,
+    val totalQuestions: Int,
+    val correctCount: Int,
+    val wrongCount: Int,
+    val skippedCount: Int,
+    val obtainedMarks: Double,
+    val totalMarks: Double,
+    val percentage: Int
+)
+
+private fun resolveEffectiveQuestionSubject(exam: ExamEntity, question: ExamQuestionEntity): String {
+    return question.subject.trim()
+        .ifBlank { exam.subject.trim() }
+        .ifBlank { "General" }
+}
+
+private fun computeSubjectResultSummaries(
+    exam: ExamEntity,
+    reviewRows: List<ExamReviewRow>
+): List<SubjectResultSummary> {
+    if (reviewRows.isEmpty()) return emptyList()
+    val perQMark = if (exam.marksPerQuestion > 0.0) exam.marksPerQuestion else 1.0
+    val negMark = exam.negativeMarkPerWrong.coerceAtLeast(0.0)
+    val grouped = LinkedHashMap<String, MutableList<ExamReviewRow>>()
+    reviewRows.forEach { row ->
+        val subj = resolveEffectiveQuestionSubject(exam, row.question)
+        grouped.getOrPut(subj) { mutableListOf() }.add(row)
+    }
+    return grouped.entries.map { (subj, rows) ->
+        val correct = rows.count { it.isCorrect }
+        val wrong = rows.count { !it.isSkipped && !it.isCorrect }
+        val skipped = rows.count { it.isSkipped }
+        val totalQ = rows.size
+        val rawObtained = (correct * perQMark) - (wrong * negMark)
+        val obtained = (rawObtained * 100.0).roundToInt() / 100.0
+        val total = ((totalQ * perQMark) * 100.0).roundToInt() / 100.0
+        val pct = if (total > 0.0) ((obtained.coerceAtLeast(0.0) / total) * 100.0).roundToInt().coerceIn(0, 100) else 0
+        SubjectResultSummary(
+            subject = subj,
+            totalQuestions = totalQ,
+            correctCount = correct,
+            wrongCount = wrong,
+            skippedCount = skipped,
+            obtainedMarks = obtained,
+            totalMarks = total,
+            percentage = pct
+        )
+    }
+}
+
 @Composable
 fun ExamRunnerScreen(
     exam: ExamEntity,
@@ -69,7 +117,6 @@ fun ExamRunnerScreen(
     isExplanationExpandedByDefault: Boolean = false,
     questionFlags: Map<String, ExamQuestionFlag> = emptyMap(),
     onUpdateQuestionFlagTags: (ExamEntity, ExamQuestionEntity, List<String>) -> Unit = { _, _, _ -> },
-    onLoadExamQuestionStats: (suspend (String) -> Map<String, ExamQuestionParticipantStats>)? = null,
     onFindBookPassages: (suspend (ExamEntity, ExamQuestionEntity) -> List<BookPassageMatch>)? = null,
     onOpenBookPassage: (BookPassageMatch) -> Unit = {},
     onExit: () -> Unit
@@ -98,7 +145,7 @@ fun ExamRunnerScreen(
         val rows = mutableListOf<ExamReviewRow>()
 
         questions.forEachIndexed { idx, q ->
-            val qMark = if (q.marks > 0.0) q.marks else exam.marksPerQuestion
+            val qMark = if (exam.marksPerQuestion > 0.0) exam.marksPerQuestion else if (q.marks > 0.0) q.marks else 1.0
             totalMarks += qMark
             val chosen = selectedAnswers[q.id]
             val isSkip = chosen.isNullOrBlank()
@@ -191,21 +238,11 @@ fun ExamRunnerScreen(
                 reviewRows = reviewRows,
                 reviewFilter = reviewFilter,
                 onChangeFilter = { reviewFilter = it },
-                onRetake = {
-                    selectedAnswers.clear()
-                    remainingSeconds = totalSeconds
-                    submittedAttempt = null
-                    reviewRows = emptyList()
-                    reviewFilter = "all"
-                    coroutineScope.launch { listState.scrollToItem(0) }
-                },
                 isExplanationExpandedByDefault = isExplanationExpandedByDefault,
                 questionFlags = questionFlags,
                 onUpdateQuestionFlagTags = onUpdateQuestionFlagTags,
-                onLoadExamQuestionStats = onLoadExamQuestionStats,
                 onFindBookPassages = onFindBookPassages,
-                onOpenBookPassage = onOpenBookPassage,
-                onExit = onExit
+                onOpenBookPassage = onOpenBookPassage
             )
         }
         return
@@ -603,14 +640,11 @@ private fun ExamScorecardAndReview(
     reviewRows: List<ExamReviewRow>,
     reviewFilter: String,
     onChangeFilter: (String) -> Unit,
-    onRetake: () -> Unit,
     isExplanationExpandedByDefault: Boolean = false,
     questionFlags: Map<String, ExamQuestionFlag> = emptyMap(),
     onUpdateQuestionFlagTags: (ExamEntity, ExamQuestionEntity, List<String>) -> Unit = { _, _, _ -> },
-    onLoadExamQuestionStats: (suspend (String) -> Map<String, ExamQuestionParticipantStats>)? = null,
     onFindBookPassages: (suspend (ExamEntity, ExamQuestionEntity) -> List<BookPassageMatch>)? = null,
-    onOpenBookPassage: (BookPassageMatch) -> Unit = {},
-    onExit: () -> Unit
+    onOpenBookPassage: (BookPassageMatch) -> Unit = {}
 ) {
     val theme = LocalCourseTheme.current
     val n = theme.neutrals
@@ -618,31 +652,25 @@ private fun ExamScorecardAndReview(
     val flaggedCount = remember(reviewRows, questionFlags) {
         reviewRows.count { questionFlags[it.question.id]?.isFlagged == true }
     }
-    var statsMap by remember(exam.id, attempt.id) {
-        mutableStateOf<Map<String, ExamQuestionParticipantStats>>(emptyMap())
-    }
-    var isStatsLoading by remember(exam.id, attempt.id) { mutableStateOf(false) }
-    var statsRequested by remember(exam.id, attempt.id) { mutableStateOf(false) }
 
-    LaunchedEffect(statsRequested, exam.id, attempt.id) {
-        if (statsRequested && onLoadExamQuestionStats != null && statsMap.isEmpty()) {
-            isStatsLoading = true
-            statsMap = try {
-                onLoadExamQuestionStats(exam.id)
-            } catch (_: Exception) {
-                emptyMap()
-            }
-            isStatsLoading = false
-        }
+    val subjectSummaries = remember(exam, reviewRows) {
+        computeSubjectResultSummaries(exam, reviewRows)
     }
+    val hasMultipleSubjects = subjectSummaries.size > 1
+    var selectedSubject by remember(exam.id, attempt.id) { mutableStateOf("all") }
 
-    val filteredRows = remember(reviewRows, reviewFilter, questionFlags) {
-        when (reviewFilter) {
+    val filteredRows = remember(reviewRows, reviewFilter, selectedSubject, questionFlags, hasMultipleSubjects) {
+        val statusFiltered = when (reviewFilter) {
             "wrong" -> reviewRows.filter { !it.isSkipped && !it.isCorrect }
             "skipped" -> reviewRows.filter { it.isSkipped }
             "correct" -> reviewRows.filter { it.isCorrect }
             "flagged" -> reviewRows.filter { questionFlags[it.question.id]?.isFlagged == true }
             else -> reviewRows
+        }
+        if (!hasMultipleSubjects || selectedSubject == "all") {
+            statusFiltered
+        } else {
+            statusFiltered.filter { resolveEffectiveQuestionSubject(exam, it.question) == selectedSubject }
         }
     }
 
@@ -751,44 +779,18 @@ private fun ExamScorecardAndReview(
                             modifier = Modifier.weight(1f)
                         )
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = onRetake,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (palette.isDark) palette.background else Color(0xFFF2F2F7),
-                                contentColor = palette.textPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("exam_retake_button")
-                        ) {
-                            Icon(Icons.Outlined.Replay, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Retake", fontFamily = PoppinsFontFamily, fontSize = 13.sp, color = palette.textPrimary, fontWeight = FontWeight.SemiBold)
-                        }
-                        Button(
-                            onClick = onExit,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
-                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                            contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .clip(CircleShape)
-                                .background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoSecondary)))
-                                .testTag("exam_done_button")
-                        ) {
-                            Text("Done", fontFamily = PoppinsFontFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
                 }
+            }
+        }
+
+        if (hasMultipleSubjects) {
+            item(key = "subject_wise_breakdown") {
+                ExamSubjectWiseResultCard(
+                    summaries = subjectSummaries,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("marksheet_subject_breakdown_card")
+                )
             }
         }
 
@@ -818,7 +820,7 @@ private fun ExamScorecardAndReview(
                         shadowElevation = 0.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("marksheet_filter_$key")
                     ) {
                         Column(
@@ -857,6 +859,56 @@ private fun ExamScorecardAndReview(
             }
         }
 
+        if (hasMultipleSubjects) {
+            item(key = "subject_filter_row") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val subjectTabs = buildList {
+                        add("all" to "All Subjects")
+                        subjectSummaries.forEach { add(it.subject to "${it.subject} (${it.totalQuestions})") }
+                    }
+                    subjectTabs.forEach { (key, label) ->
+                        val isSelected = selectedSubject == key
+                        ExamFilterChip(
+                            label = label,
+                            selected = isSelected,
+                            onClick = { selectedSubject = key },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("marksheet_subject_filter_${key.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_")}")
+                        )
+                    }
+                }
+            }
+        }
+
+        if (filteredRows.isEmpty()) {
+            item(key = "marksheet_empty_filter_state") {
+                val palette = LocalAppPalette.current
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No questions match the selected filter.",
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.sp,
+                        color = palette.textMuted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 22.dp)
+                    )
+                }
+            }
+        }
+
         itemsIndexed(filteredRows, key = { _, row -> row.question.id }) { _, row ->
             ExamMarksheetQuestionCard(
                 displayIndex = row.index,
@@ -867,15 +919,163 @@ private fun ExamScorecardAndReview(
                 isSkipped = row.isSkipped,
                 isExplanationExpandedByDefault = isExplanationExpandedByDefault,
                 flag = questionFlags[row.question.id],
-                participantStats = statsMap[row.question.id],
-                isStatsLoading = isStatsLoading,
-                onRequestLoadStats = { statsRequested = true },
                 onUpdateFlagTags = { nextTags -> onUpdateQuestionFlagTags(exam, row.question, nextTags) },
                 onFindBookPassages = onFindBookPassages,
                 onOpenBookPassage = onOpenBookPassage,
                 showExamBadge = false,
                 testTag = "marksheet_question_card_${row.index + 1}"
             )
+        }
+    }
+}
+
+@Composable
+private fun ExamSubjectWiseResultCard(
+    summaries: List<SubjectResultSummary>,
+    modifier: Modifier = Modifier
+) {
+    val theme = LocalCourseTheme.current
+    val palette = LocalAppPalette.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.surface,
+        shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Subject-wise Result",
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary
+                )
+                ExamScorePill(
+                    text = "${summaries.size} Subjects",
+                    textColor = theme.accent,
+                    backgroundColor = theme.tint
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                summaries.forEach { summary ->
+                    val ratio = if (summary.totalMarks > 0.0) {
+                        (summary.obtainedMarks.coerceAtLeast(0.0) / summary.totalMarks).toFloat().coerceIn(0f, 1f)
+                    } else 0f
+                    val pctColor = when {
+                        summary.percentage >= 70 -> EmeraldSuccess
+                        summary.percentage >= 40 -> theme.accent
+                        else -> RoseError
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = theme.neutrals.cellFill,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = summary.subject,
+                                    fontFamily = selectFontForText(summary.subject),
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${formatExamMark(summary.obtainedMarks)} / ${formatExamMark(summary.totalMarks)}",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.textPrimary
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = pctColor.copy(alpha = if (palette.isDark) 0.20f else 0.12f)
+                                    ) {
+                                        Text(
+                                            text = "${summary.percentage}%",
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = pctColor,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            LinearProgressIndicator(
+                                progress = { ratio },
+                                color = pctColor,
+                                trackColor = theme.neutrals.divider,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${summary.totalQuestions} Qs",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textMuted
+                                )
+                                Text(
+                                    text = "${summary.correctCount} Correct",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = EmeraldSuccess
+                                )
+                                Text(
+                                    text = "${summary.wrongCount} Wrong",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = RoseError
+                                )
+                                Text(
+                                    text = "${summary.skippedCount} Skipped",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFFF59E0B)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -889,7 +1089,6 @@ fun ExamMarksheetScreen(
     isExplanationExpandedByDefault: Boolean = false,
     questionFlags: Map<String, ExamQuestionFlag> = emptyMap(),
     onUpdateQuestionFlagTags: (ExamEntity, ExamQuestionEntity, List<String>) -> Unit = { _, _, _ -> },
-    onLoadExamQuestionStats: (suspend (String) -> Map<String, ExamQuestionParticipantStats>)? = null,
     onFindBookPassages: (suspend (ExamEntity, ExamQuestionEntity) -> List<BookPassageMatch>)? = null,
     onOpenBookPassage: (BookPassageMatch) -> Unit = {},
     onClose: () -> Unit
@@ -1021,14 +1220,11 @@ fun ExamMarksheetScreen(
             reviewRows = reviewRows,
             reviewFilter = reviewFilter,
             onChangeFilter = { reviewFilter = it },
-            onRetake = onRetakeExam,
             isExplanationExpandedByDefault = isExplanationExpandedByDefault,
             questionFlags = questionFlags,
             onUpdateQuestionFlagTags = onUpdateQuestionFlagTags,
-            onLoadExamQuestionStats = onLoadExamQuestionStats,
             onFindBookPassages = onFindBookPassages,
-            onOpenBookPassage = onOpenBookPassage,
-            onExit = onClose
+            onOpenBookPassage = onOpenBookPassage
         )
     }
 }

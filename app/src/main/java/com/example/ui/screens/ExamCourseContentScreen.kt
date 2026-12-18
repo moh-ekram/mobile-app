@@ -748,7 +748,7 @@ private fun CourseLeaderboardView(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "#${item.rank}",
+                                    text = if (item.rank < 0) "50+" else "#${item.rank}",
                                     fontFamily = InterFontFamily,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,
@@ -915,7 +915,11 @@ fun ExamLeaderboardScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "#${idx + 1}",
+                                    text = when {
+                                        entry.rank < 0 -> "50+"
+                                        entry.rank > 0 -> "#${entry.rank}"
+                                        else -> "#${idx + 1}"
+                                    },
                                     fontFamily = InterFontFamily,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,

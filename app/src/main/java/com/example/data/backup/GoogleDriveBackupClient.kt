@@ -55,6 +55,7 @@ class GoogleDriveBackupClient(
     companion object {
         private const val TAG = "GoogleDriveBackupClient"
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+        const val DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
         const val BACKUP_FOLDER_NAME = "Memorizer Backup"
         const val MANIFEST_FILE_NAME = "backup_manifest.json"
         private const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
@@ -126,7 +127,7 @@ class GoogleDriveBackupClient(
     ): DriveAuthOutcome = withContext(Dispatchers.IO) {
         try {
             val builder = AuthorizationRequest.builder()
-                .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
+                .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE), Scope(DRIVE_APPDATA_SCOPE)))
             val cleanEmail = accountEmail?.trim().orEmpty()
             if (cleanEmail.isNotBlank() && cleanEmail.contains("@")) {
                 builder.setAccount(Account(cleanEmail, "com.google"))
@@ -400,6 +401,132 @@ class GoogleDriveBackupClient(
     }
 
     /**
+     * Lists all non-trashed files inside the hidden Google Drive `appDataFolder` space.
+     */
+    suspend fun listAppDataFiles(
+        accessToken: String
+    ): Result<List<DriveRemoteFile>> = withContext(Dispatchers.IO) {
+        try {
+            val url = DRIVE_FILES_BASE.toHttpUrl().newBuilder()
+                .addQueryParameter("spaces", "appDataFolder")
+                .addQueryParameter("q", "trashed = false")
+                .addQueryParameter("orderBy", "modifiedTime desc")
+                .addQueryParameter("pageSize", "50")
+                .addQueryParameter("fields", "files(id,name,modifiedTime,size)")
+                .build()
+
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IOException(formatDriveHttpError(resp.code, body)))
+                }
+                val result = mutableListOf<DriveRemoteFile>()
+                val arr = JSONObject(body).optJSONArray("files") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "")
+                    val name = obj.optString("name", "")
+                    if (id.isNotBlank() && name.isNotBlank()) {
+                        result.add(
+                            DriveRemoteFile(
+                                id = id,
+                                name = name,
+                                modifiedTime = obj.optString("modifiedTime", ""),
+                                sizeBytes = obj.optString("size", "0").toLongOrNull() ?: 0L
+                            )
+                        )
+                    }
+                }
+                Result.success(result)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Uploads or overwrites a UTF-8 JSON file by exact [fileName] inside Drive's `appDataFolder`.
+     */
+    suspend fun upsertAppDataJsonFile(
+        accessToken: String,
+        fileName: String,
+        jsonContent: String,
+        knownFileId: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val existingFileId = knownFileId?.takeIf { it.isNotBlank() }
+                ?: findFileIdInAppData(accessToken, fileName)
+
+            if (!existingFileId.isNullOrBlank()) {
+                val url = "$DRIVE_UPLOAD_BASE/$existingFileId".toHttpUrl().newBuilder()
+                    .addQueryParameter("uploadType", "media")
+                    .addQueryParameter("fields", "id,name,modifiedTime")
+                    .build()
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $accessToken")
+                    .patch(jsonContent.toRequestBody(JSON_MIME_TYPE.toMediaType()))
+                    .build()
+
+                httpClient.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(IOException(formatDriveHttpError(resp.code, body)))
+                    }
+                    return@withContext Result.success(existingFileId)
+                }
+            } else {
+                val boundary = "memorizer_${UUID.randomUUID().toString().replace("-", "")}"
+                val metadata = JSONObject().apply {
+                    put("name", fileName)
+                    put("mimeType", "application/json")
+                    put("parents", JSONArray().put("appDataFolder"))
+                }
+                val multipartPayload = buildString {
+                    append("--").append(boundary).append("\r\n")
+                    append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                    append(metadata.toString()).append("\r\n")
+                    append("--").append(boundary).append("\r\n")
+                    append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                    append(jsonContent).append("\r\n")
+                    append("--").append(boundary).append("--\r\n")
+                }
+
+                val url = DRIVE_UPLOAD_BASE.toHttpUrl().newBuilder()
+                    .addQueryParameter("uploadType", "multipart")
+                    .addQueryParameter("fields", "id,name,modifiedTime")
+                    .build()
+
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $accessToken")
+                    .post(multipartPayload.toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
+                    .build()
+
+                httpClient.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(IOException(formatDriveHttpError(resp.code, body)))
+                    }
+                    val newId = JSONObject(body).optString("id", "")
+                    if (newId.isBlank()) {
+                        return@withContext Result.failure(IOException("Failed to create $fileName in appDataFolder."))
+                    }
+                    return@withContext Result.success(newId)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Downloads a UTF-8 JSON file by Drive [fileId], enforcing a max size safety limit.
      */
     suspend fun downloadFileText(
@@ -460,6 +587,28 @@ class GoogleDriveBackupClient(
         val url = DRIVE_FILES_BASE.toHttpUrl().newBuilder()
             .addQueryParameter("q", buildFileInFolderQuery(folderId, fileName))
             .addQueryParameter("spaces", "drive")
+            .addQueryParameter("orderBy", "modifiedTime desc")
+            .addQueryParameter("pageSize", "1")
+            .addQueryParameter("fields", "files(id,name)")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val files = JSONObject(resp.body?.string().orEmpty()).optJSONArray("files") ?: return null
+            if (files.length() == 0) return null
+            return files.optJSONObject(0)?.optString("id", "")?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun findFileIdInAppData(accessToken: String, fileName: String): String? {
+        val safeName = escapeDriveQueryLiteral(fileName)
+        val url = DRIVE_FILES_BASE.toHttpUrl().newBuilder()
+            .addQueryParameter("q", "name = '$safeName' and trashed = false")
+            .addQueryParameter("spaces", "appDataFolder")
             .addQueryParameter("orderBy", "modifiedTime desc")
             .addQueryParameter("pageSize", "1")
             .addQueryParameter("fields", "files(id,name)")
